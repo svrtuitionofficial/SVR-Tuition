@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react'
-import { StyleSheet, View } from 'react-native'
+import React, { useEffect, useRef, useState } from 'react'
+import { BackHandler, StyleSheet, View } from 'react-native'
 import { WebView } from 'react-native-webview'
 import type { NativeStackScreenProps } from '@react-navigation/native-stack'
 import { ExternalLink } from 'lucide-react-native'
@@ -13,6 +13,8 @@ import type { SharedStackParams } from '../../navigation/types'
 export default function WebViewerScreen({ route, navigation }: NativeStackScreenProps<SharedStackParams, 'WebViewer'>) {
   const { url, title, resolve = true } = route.params
   const { colors } = useTheme()
+  const webViewRef = useRef<WebView>(null)
+  const [canGoBack, setCanGoBack] = useState(false)
   const [finalUrl, setFinalUrl] = useState<string | null>(null)
   const [error, setError] = useState<unknown>(null)
   const [loading, setLoading] = useState(true)
@@ -36,6 +38,18 @@ export default function WebViewerScreen({ route, navigation }: NativeStackScreen
     return () => { active = false }
   }, [url, resolve])
 
+  // Handle Android hardware back press to go back inside webview history if available
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (canGoBack && webViewRef.current) {
+        webViewRef.current.goBack()
+        return true
+      }
+      return false
+    })
+    return () => sub.remove()
+  }, [canGoBack])
+
   if (loading && !finalUrl) return <LoadingState label="Opening document…" />
   if (error || !finalUrl) return <View style={{ padding: spacing.lg, backgroundColor: colors.background, flex: 1 }}><ErrorState error={error} title="Unable to open document" onRetry={() => { setLoading(true); setError(null); resolveFileUrl(url).then(setFinalUrl).catch(setError).finally(() => setLoading(false)) }} /></View>
 
@@ -45,7 +59,18 @@ export default function WebViewerScreen({ route, navigation }: NativeStackScreen
         <Text variant="small" tone="muted" numberOfLines={1} style={{ flex: 1 }}>{finalUrl}</Text>
         <Button size="sm" variant="ghost" title="Open" icon={<ExternalLink size={14} color={colors.primary} />} onPress={() => openExternal(finalUrl)} />
       </View>
-      <WebView source={{ uri: finalUrl }} style={{ flex: 1 }} startInLoadingState renderLoading={() => <LoadingState />} allowsInlineMediaPlayback setSupportMultipleWindows={false} onError={() => setError(new Error('The document could not be loaded.'))} />
+      <WebView
+        ref={webViewRef}
+        source={{ uri: finalUrl }}
+        style={{ flex: 1 }}
+        startInLoadingState
+        renderLoading={() => <LoadingState />}
+        allowsInlineMediaPlayback
+        setSupportMultipleWindows={false}
+        originWhitelist={['https://*', 'http://*']}
+        onNavigationStateChange={(navState) => setCanGoBack(navState.canGoBack)}
+        onError={() => setError(new Error('The document could not be loaded.'))}
+      />
     </View>
   )
 }

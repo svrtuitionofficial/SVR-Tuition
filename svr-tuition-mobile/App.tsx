@@ -14,6 +14,10 @@ import { ErrorBoundary } from './src/components/shell/ErrorBoundary'
 import { BiometricGate } from './src/components/shell/BiometricGate'
 import { UploadProgressBanner } from './src/components/shell/UploadProgressBanner'
 
+import { View } from 'react-native'
+import { isSupabaseConfigured } from './src/lib/env'
+import { ErrorState } from './src/components/ui'
+
 // Inactive tab/stack screens stop re-rendering until they regain focus (react-native-screens freeze).
 enableFreeze(true)
 
@@ -34,15 +38,26 @@ function Shell() {
 }
 
 export default function App() {
+  const configured = isSupabaseConfigured()
+
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
       <SafeAreaProvider>
         <ThemeProvider>
           <ToastProvider>
             <ErrorBoundary>
-              <AuthProvider>
-                <Shell />
-              </AuthProvider>
+              {!configured ? (
+                <View style={{ flex: 1, justifyContent: 'center', padding: 24 }}>
+                  <ErrorState
+                    title="Configuration Required"
+                    error="Supabase project credentials are not configured. Please supply EXPO_PUBLIC_SUPABASE_URL and EXPO_PUBLIC_SUPABASE_ANON_KEY in your environment or eas.json."
+                  />
+                </View>
+              ) : (
+                <AuthProvider>
+                  <Shell />
+                </AuthProvider>
+              )}
             </ErrorBoundary>
           </ToastProvider>
         </ThemeProvider>

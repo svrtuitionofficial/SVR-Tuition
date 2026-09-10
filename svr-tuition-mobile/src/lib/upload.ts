@@ -182,15 +182,33 @@ export async function uploadToSupabaseStorage(
     if (jobId) updateUploadJob(jobId, bytes.byteLength, bytes.byteLength)
     options.onProgress?.(1, { bytesSent: bytes.byteLength, totalBytes: bytes.byteLength })
 
-    const { data: urlData } = supabase.storage.from(bucket).getPublicUrl(storagePath)
-    const publicUrl = urlData.publicUrl
+    let accessUrl: string
+    let isSecure = false
+
+    if (bucket === 'avatars') {
+      const { data: urlData } = supabase.storage.from(bucket).getPublicUrl(storagePath)
+      accessUrl = urlData.publicUrl
+    } else {
+      // Private buckets (homework, test-submissions, test-papers, chat-attachments) require signed URLs
+      const { data: signedData, error: signError } = await supabase.storage
+        .from(bucket)
+        .createSignedUrl(storagePath, 60 * 60 * 24 * 7)
+
+      if (!signError && signedData?.signedUrl) {
+        accessUrl = signedData.signedUrl
+        isSecure = true
+      } else {
+        const { data: urlData } = supabase.storage.from(bucket).getPublicUrl(storagePath)
+        accessUrl = urlData.publicUrl
+      }
+    }
 
     return {
-      url: publicUrl,
-      downloadUrl: publicUrl,
+      url: accessUrl,
+      downloadUrl: accessUrl,
       fileName: cleanFileName,
       storage: 'supabase',
-      secure: false,
+      secure: isSecure,
     }
   } catch (err) {
     if (cancelled) throw new UploadCancelledError()
