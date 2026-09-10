@@ -1,14 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Pressable, StyleSheet, View } from 'react-native'
-import { Award, Calendar, ClipboardCheck, FileImage, Save, Trash2, Upload, Users, X } from 'lucide-react-native'
-import { Button, Card, EmptyState, IconButton, Input, LoadingState, Screen, Select, Text, useToast } from '../../components/ui'
+import { Award, Calendar, ClipboardCheck, FileImage, FileSpreadsheet, Save, Trash2, Upload, Users, X } from 'lucide-react-native'
+import { Button, Card, EmptyState, IconButton, Input, LoadingState, Screen, Select, Sheet, Text, useToast } from '../../components/ui'
 import { useAuth } from '../../auth/AuthProvider'
 import { isOnlineNow } from '../../hooks/useOnline'
 import { supabase } from '../../lib/supabase'
 import { api } from '../../lib/api'
 import { confirm } from '../../lib/confirm'
 import { openExternal } from '../../lib/files'
-import { pickImage, uploadFile } from '../../lib/upload'
+import { pickDocument, pickImage, uploadFile } from '../../lib/upload'
+import { parseMarksCsv, readTextFile, type CsvMarkRow } from '../../lib/marks-csv'
 import { onQueueEvent, sendOrQueue } from '../../lib/offline-queue'
 import { storage, KEYS } from '../../lib/storage'
 import { parseScoreExpression } from '../../lib/marks'
@@ -63,6 +64,7 @@ export default function MarksScreen(_props: TutorTabProps<'TutorMarks'>) {
   const [currentExam, setCurrentExam] = useState<Exam | null>(null)
   const [editingScores, setEditingScores] = useState<Record<string, string>>({})
   const [pendingSync, setPendingSync] = useState(false)
+  const [csvRows, setCsvRows] = useState<CsvMarkRow[] | null>(null)
   const [syncFailure, setSyncFailure] = useState(false)
   const [lastSavedAt, setLastSavedAt] = useState<string | null>(null)
   const selectedExamRef = useRef(selectedExam)
@@ -220,6 +222,28 @@ export default function MarksScreen(_props: TutorTabProps<'TutorMarks'>) {
     }
   }
 
+  const importCsv = async () => {
+    if (!currentExam) { toast.error('Select an exam first'); return }
+    const file = await pickDocument()
+    if (!file) return
+    try {
+      const text = await readTextFile(file.uri)
+      const rows = parseMarksCsv(text, students.map((s) => ({ id: s.student_id, full_name: s.full_name, email: s.email })), currentExam.total_marks || 100)
+      if (rows.length === 0) { toast.error('No rows found. Expected columns: name or email, marks'); return }
+      setCsvRows(rows)
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Could not read CSV file')
+    }
+  }
+
+  const applyCsv = () => {
+    const rows = (csvRows || []).filter((r) => r.studentId && r.include && r.score !== null)
+    setStudents((prev) => prev.map((s) => { const r = rows.find((x) => x.studentId === s.student_id); return r ? { ...s, score: r.score } : s }))
+    setEditingScores({})
+    setCsvRows(null)
+    toast.success(`${rows.length} mark${rows.length === 1 ? '' : 's'} filled in. Review and tap Save Marks.`)
+  }
+
   const removePhoto = (studentId: string, url: string) => setStudents((prev) => prev.map((e) => (e.student_id === studentId ? { ...e, marksheet_photos: e.marksheet_photos.filter((p) => p.url !== url) } : e)))
 
   const saveMarks = async () => {
@@ -310,7 +334,10 @@ export default function MarksScreen(_props: TutorTabProps<'TutorMarks'>) {
                 <View style={styles.meta}><Users size={13} color={colors.mutedForeground} /><Text variant="small" tone="muted">{students.length} students</Text></View>
               </View>
               <View style={{ marginTop: spacing.md, gap: 4 }}>
-                <Button title={saving ? 'Saving...' : syncFailure ? 'Retry Save' : pendingSync ? 'Queued' : 'Save Marks'} onPress={saveMarks} loading={saving} disabled={saving || students.length === 0} icon={<Save size={16} color={palette.white} />} />
+                <View style={styles.row}>
+                  <Button title={saving ? 'Saving...' : syncFailure ? 'Retry Save' : pendingSync ? 'Queued' : 'Save Marks'} onPress={saveMarks} loading={saving} disabled={saving || students.length === 0} icon={<Save size={16} color={palette.white} />} style={{ flex: 1 }} />
+                  <Button title="Import CSV" variant="outline" onPress={importCsv} disabled={saving || students.length === 0} icon={<FileSpreadsheet size={16} color={colors.foreground} />} />
+                </View>
                 {pendingSync ? <Text variant="small" style={{ color: palette.amber[600], textAlign: 'center' }}>Queued for sync</Text> : syncFailure ? <Text variant="small" tone="destructive" style={{ textAlign: 'center' }}>Sync failed. Review and save again.</Text> : lastSavedAt ? <Text variant="small" tone="muted" style={{ textAlign: 'center' }}>Saved {new Date(lastSavedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</Text> : null}
               </View>
 
@@ -360,6 +387,22 @@ export default function MarksScreen(_props: TutorTabProps<'TutorMarks'>) {
           ) : null}
         </>
       )}
+
+      <Sheet visible={!!csvRows} onClose={() => setCsvRows(null)} title="Review imported marks" subtitle="Tap a row to exclude it. Unmatched names are skipped."
+        footer={<><Button title="Cancel" variant="outline" onPress={() => setCsvRows(null)} style={{ flex: 1 }} /><Button title={`Apply ${(csvRows || []).filter((r) => r.studentId && r.include && r.score !== null).length}`} onPress={applyCsv} style={{ flex: 1 }} /></>}>
+        {(csvRows || []).map((r, i) => {
+          const ok = !!r.studentId && r.score !== null
+          return (
+            <Pressable key={`${r.raw}-${i}`} disabled={!ok} onPress={() => setCsvRows((prev) => (prev || []).map((x, j) => (j === i ? { ...x, include: !x.include } : x)))} style={[styles.csvRow, { borderColor: colors.border, opacity: ok && r.include ? 1 : 0.5 }]}>
+              <View style={{ flex: 1 }}>
+                <Text variant="label" numberOfLines={1}>{r.studentName || r.raw}</Text>
+                <Text variant="small" tone={ok ? 'muted' : 'destructive'}>{!r.studentId ? 'No matching student' : r.score === null ? 'Invalid marks' : r.include ? 'Will apply' : 'Excluded'}</Text>
+              </View>
+              <Text variant="heading" style={{ color: ok ? palette.green[600] : colors.mutedForeground }}>{r.score ?? '—'}</Text>
+            </Pressable>
+          )
+        })}
+      </Sheet>
     </Screen>
   )
 }
@@ -372,4 +415,5 @@ const styles = StyleSheet.create({
   studentCard: { borderWidth: 1, borderRadius: radius.lg, padding: spacing.md },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   chip: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 10, paddingVertical: 6, borderRadius: radius.full },
+  csvRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingVertical: spacing.sm, borderBottomWidth: 1 },
 })

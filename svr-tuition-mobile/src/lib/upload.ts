@@ -24,7 +24,7 @@ export interface UploadResult {
   secure?: boolean
 }
 
-export type UploadEntityType = 'test_paper' | 'test_submission' | 'marksheet' | 'homework' | 'homework_submission' | 'chat_attachment' | 'avatar'
+export type UploadEntityType = 'test_paper' | 'test_submission' | 'marksheet' | 'homework' | 'homework_submission' | 'chat_attachment' | 'avatar' | 'payment_proof' | 'material'
 
 const EXT_TO_MIME: Record<string, string[]> = {
   pdf: ['application/pdf'],
@@ -39,6 +39,8 @@ const EXT_TO_MIME: Record<string, string[]> = {
 const BUCKET_MAP: Record<UploadEntityType, string> = {
   avatar: 'avatars',
   chat_attachment: 'chat-attachments',
+  payment_proof: 'payment-proofs',
+  material: 'homework',
   homework: 'homework',
   homework_submission: 'homework',
   marksheet: 'homework',

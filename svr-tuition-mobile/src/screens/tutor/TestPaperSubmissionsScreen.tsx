@@ -25,13 +25,15 @@ export default function TestPaperSubmissionsScreen({ route, navigation }: TutorS
   const [saving, setSaving] = useState(false)
 
   const { data, loading, error, refetch, refreshing, refresh } = useAsyncData<Data>(async () => {
-    const { data: paper } = await supabase.from('test_papers').select('*').eq('id', testPaperId).single()
+    const [{ data: paper }, { data: subs }] = await Promise.all([
+      supabase.from('test_papers').select('*').eq('id', testPaperId).single(),
+      supabase.from('test_submissions').select('*').eq('test_paper_id', testPaperId).order('submitted_at', { ascending: false }),
+    ])
     let paperWithBatch: Data['paper'] = paper as TestPaper | null
     if (paper?.batch_id) {
       const { data: batch } = await supabase.from('batches').select('*').eq('id', paper.batch_id).single()
       paperWithBatch = { ...(paper as TestPaper), batch: (batch as Batch) || undefined }
     }
-    const { data: subs } = await supabase.from('test_submissions').select('*').eq('test_paper_id', testPaperId).order('submitted_at', { ascending: false })
     let submissions: SubmissionWithStudent[] = []
     if (subs?.length) {
       const { data: profiles } = await supabase.from('profiles').select('*').in('id', [...new Set(subs.map((s) => s.student_id))])

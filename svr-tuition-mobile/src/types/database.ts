@@ -480,6 +480,39 @@ export type Database = {
         }
         Relationships: []
       }
+      batch_materials: {
+        Row: {
+          id: string
+          batch_id: string
+          uploaded_by: string
+          title: string
+          description: string | null
+          file_url: string
+          file_name: string | null
+          created_at: string
+        }
+        Insert: {
+          id?: string
+          batch_id: string
+          uploaded_by: string
+          title: string
+          description?: string | null
+          file_url: string
+          file_name?: string | null
+          created_at?: string
+        }
+        Update: {
+          id?: string
+          batch_id?: string
+          uploaded_by?: string
+          title?: string
+          description?: string | null
+          file_url?: string
+          file_name?: string | null
+          created_at?: string
+        }
+        Relationships: []
+      }
       homework: {
         Row: {
           id: string
@@ -641,6 +674,12 @@ export type Database = {
           waived_by: string | null
           waived_at: string | null
           waived_reason: string | null
+          paid_by: string | null
+          reference_id: string | null
+          verified_by: string | null
+          verified_at: string | null
+          notes: string | null
+          proof_url: string | null
           created_at: string
           updated_at: string
         }
@@ -666,6 +705,12 @@ export type Database = {
           waived_by?: string | null
           waived_at?: string | null
           waived_reason?: string | null
+          paid_by?: string | null
+          reference_id?: string | null
+          verified_by?: string | null
+          verified_at?: string | null
+          notes?: string | null
+          proof_url?: string | null
           created_at?: string
           updated_at?: string
         }
@@ -691,6 +736,12 @@ export type Database = {
           waived_by?: string | null
           waived_at?: string | null
           waived_reason?: string | null
+          paid_by?: string | null
+          reference_id?: string | null
+          verified_by?: string | null
+          verified_at?: string | null
+          notes?: string | null
+          proof_url?: string | null
           created_at?: string
           updated_at?: string
         }
@@ -1219,6 +1270,7 @@ export type ProfileInsert = Database['public']['Tables']['profiles']['Insert']
 export type ProfileUpdate = Database['public']['Tables']['profiles']['Update']
 
 export type Batch = Database['public']['Tables']['batches']['Row']
+export type BatchMaterial = Database['public']['Tables']['batch_materials']['Row']
 export type BatchInsert = Database['public']['Tables']['batches']['Insert']
 export type BatchUpdate = Database['public']['Tables']['batches']['Update']
 

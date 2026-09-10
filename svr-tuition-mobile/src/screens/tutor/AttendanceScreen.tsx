@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Pressable, StyleSheet, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { AlertCircle, Calendar, Check, Clock, RefreshCcw, Save, Search, Users, X } from 'lucide-react-native'
@@ -62,6 +62,8 @@ export default function AttendanceScreen({ route }: TutorScreenProps<'TutorAtten
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
+  // Dashboard "Quick mark": pre-set everyone present once, tutor only unticks absentees.
+  const presetApplied = useRef(false)
 
   const cacheKey = `${KEYS.cachePrefix}attendance:${userId}:${selectedBatch}:${selectedDate}`
 
@@ -115,6 +117,13 @@ export default function AttendanceScreen({ route }: TutorScreenProps<'TutorAtten
   // navigate() to an already-mounted TutorAttendance only updates params; keep the picker in sync.
   useEffect(() => { if (route.params?.batchId) setSelectedBatch(route.params.batchId) }, [route.params?.batchId])
   useEffect(() => { if (selectedBatch && selectedDate) void fetchStudentsAndAttendance() }, [selectedBatch, selectedDate, fetchStudentsAndAttendance])
+  useEffect(() => {
+    if (route.params?.preset !== 'present' || presetApplied.current || students.length === 0 || selectedBatch !== route.params?.batchId) return
+    presetApplied.current = true
+    setStudents((prev) => prev.map((s) => ({ ...s, status: 'present' })))
+    toast.info('Everyone marked present. Tap absentees, then save.')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [students.length, route.params?.preset, route.params?.batchId, selectedBatch])
 
   const filteredStudents = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()

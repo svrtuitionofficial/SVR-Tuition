@@ -27,6 +27,7 @@ export const ROLE_NAV: Record<UserRole, RoleNavItem[]> = {
     { label: 'Exam Timetable', icon: 'ClipboardList', screen: 'StudentExams' },
     { label: 'Test Papers', icon: 'FileText', screen: 'StudentTestPapers' },
     { label: 'Question Papers', icon: 'FolderOpen', screen: 'StudentQuestionPapers' },
+    { label: 'Class Materials', icon: 'FolderDown', screen: 'StudentMaterials' },
   ],
   tutor: [
     { label: 'Dashboard', icon: 'LayoutDashboard', screen: 'TutorTabs', tab: 'TutorDashboard' },
@@ -34,6 +35,8 @@ export const ROLE_NAV: Record<UserRole, RoleNavItem[]> = {
     { label: 'Calendar', icon: 'CalendarDays', screen: 'TutorCalendar' },
     { label: 'My Batches', icon: 'Calendar', screen: 'TutorBatches' },
     { label: 'Attendance', icon: 'ClipboardCheck', screen: 'TutorAttendance' },
+    { label: 'Fee Collection', icon: 'IndianRupee', screen: 'TutorFees' },
+    { label: 'Class Materials', icon: 'FolderUp', screen: 'TutorMaterials' },
     { label: 'Test Papers', icon: 'FileText', screen: 'TutorTabs', tab: 'TutorTestPapers' },
     { label: 'Quiz Builder', icon: 'ListChecks', screen: 'TutorQuizBuilder' },
     { label: 'Marks Entry', icon: 'Award', screen: 'TutorTabs', tab: 'TutorMarks' },

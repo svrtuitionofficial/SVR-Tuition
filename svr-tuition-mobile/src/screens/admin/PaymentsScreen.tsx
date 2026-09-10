@@ -1,11 +1,12 @@
 import React, { useMemo, useState } from 'react'
 import { StyleSheet, View } from 'react-native'
-import { Calendar, Clock, IndianRupee, Pencil, Plus, Receipt, Search, SendHorizontal } from 'lucide-react-native'
+import { BadgeCheck, Calendar, Clock, ImageIcon, IndianRupee, Pencil, Plus, Receipt, Search, SendHorizontal } from 'lucide-react-native'
 import { Badge, Button, Card, CardHeader, EmptyState, ErrorState, IconButton, Input, LoadingState, Screen, Select, Sheet, Text, useToast, type BadgeTone } from '../../components/ui'
 import { useAsyncData } from '../../hooks/useAsyncData'
 import { api, ApiError } from '../../lib/api'
 import { formatRupees, MONTH_NAMES } from '../../lib/date-utils'
 import { formatPaymentStatusLabel, isPaidLikePaymentStatus, normalizePaymentStatus } from '../../lib/payment-status'
+import { openFile } from '../../lib/files'
 import { supabase } from '../../lib/supabase'
 import type { AdminTabProps } from '../../navigation/types'
 import { palette, radius, spacing, useTheme } from '../../theme'
@@ -46,6 +47,7 @@ export default function PaymentsScreen(_props: AdminTabProps<'AdminPayments'>) {
   const [summary, setSummary] = useState<string[]>([])
   const [saving, setSaving] = useState(false)
   const [sendingReminders, setSendingReminders] = useState(false)
+  const [verifying, setVerifying] = useState<string | null>(null)
 
   const payments = data?.payments || []
   const studentMap = useMemo(() => new Map((data?.students || []).map((s) => [s.id, s])), [data])
@@ -104,6 +106,17 @@ export default function PaymentsScreen(_props: AdminTabProps<'AdminPayments'>) {
     } catch (err) {
       toast.error(err instanceof ApiError && err.message ? err.message : editing ? 'Failed to update payment record' : 'Failed to create payment record')
     } finally { setSaving(false) }
+  }
+
+  const verify = async (p: Payment) => {
+    setVerifying(p.id)
+    try {
+      await api('/api/payments/record', { method: 'PATCH', body: { paymentId: p.id, status: 'paid' } })
+      toast.success('Payment verified')
+      await refetch()
+    } catch (err) {
+      toast.error(err instanceof ApiError && err.message ? err.message : 'Failed to verify payment')
+    } finally { setVerifying(null) }
   }
 
   const sendReminders = async () => {
@@ -174,7 +187,14 @@ export default function PaymentsScreen(_props: AdminTabProps<'AdminPayments'>) {
                     <View style={styles.chips}>
                       <Badge label={p.payment_method || 'cash'} icon={<Receipt size={12} color={isDark ? palette.slate[200] : palette.slate[700]} />} />
                       {p.payment_method === 'gpay' && p.transaction_id ? <Badge label={p.transaction_id} icon={<IndianRupee size={12} color={isDark ? palette.slate[200] : palette.slate[700]} />} style={{ maxWidth: 200 }} /> : null}
+                      {p.paid_by && p.paid_by !== p.student_id && !p.verified_by ? <Badge label="Staff entry · unverified" tone="warning" /> : null}
                     </View>
+                    {p.proof_url || (p.paid_by && p.paid_by !== p.student_id && !p.verified_by) ? (
+                      <View style={styles.chips}>
+                        {p.proof_url ? <Button title="View screenshot" size="sm" variant="outline" onPress={() => openFile(p.proof_url!).catch(() => toast.error('Could not open screenshot'))} icon={<ImageIcon size={14} color={colors.foreground} />} /> : null}
+                        {p.paid_by && p.paid_by !== p.student_id && !p.verified_by ? <Button title={verifying === p.id ? 'Verifying...' : 'Verify'} size="sm" onPress={() => verify(p)} loading={verifying === p.id} disabled={!!verifying} icon={<BadgeCheck size={14} color={palette.white} />} style={{ backgroundColor: palette.green[600] }} /> : null}
+                      </View>
+                    ) : null}
                   </View>
                 </View>
               )

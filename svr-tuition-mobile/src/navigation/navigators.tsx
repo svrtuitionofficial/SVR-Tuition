@@ -34,6 +34,7 @@ import StudentCalendarScreen from '../screens/student/CalendarScreen'
 import StudentExamsScreen from '../screens/student/ExamsScreen'
 import StudentTestPapersScreen from '../screens/student/TestPapersScreen'
 import StudentQuestionPapersScreen from '../screens/student/QuestionPapersScreen'
+import StudentMaterialsScreen from '../screens/student/MaterialsScreen'
 
 // Tutor
 import TutorDashboardScreen from '../screens/tutor/DashboardScreen'
@@ -41,6 +42,8 @@ import TutorTimingsScreen from '../screens/tutor/TimingsScreen'
 import TutorCalendarScreen from '../screens/tutor/CalendarScreen'
 import TutorBatchesScreen from '../screens/tutor/BatchesScreen'
 import TutorAttendanceScreen from '../screens/tutor/AttendanceScreen'
+import TutorFeesScreen from '../screens/tutor/FeesScreen'
+import TutorMaterialsScreen from '../screens/tutor/MaterialsScreen'
 import TutorTestPapersScreen from '../screens/tutor/TestPapersScreen'
 import TutorTestPaperUploadScreen from '../screens/tutor/TestPaperUploadScreen'
 import TutorTestPaperSubmissionsScreen from '../screens/tutor/TestPaperSubmissionsScreen'
@@ -305,6 +308,7 @@ export function StudentNavigator() {
       <StudentStack.Screen name="StudentExams" component={StudentExamsScreen} options={{ title: 'Exam Timetable' }} />
       <StudentStack.Screen name="StudentTestPapers" component={StudentTestPapersScreen} options={{ title: 'Test Papers' }} />
       <StudentStack.Screen name="StudentQuestionPapers" component={StudentQuestionPapersScreen} options={{ title: 'Question Papers' }} />
+      <StudentStack.Screen name="StudentMaterials" component={StudentMaterialsScreen} options={{ title: 'Class Materials' }} />
       <StudentStack.Screen
         name="StudentHomeworkView"
         component={StudentHomeworkViewScreen}
@@ -359,6 +363,8 @@ export function TutorNavigator() {
       <TutorStack.Screen name="TutorCalendar" component={TutorCalendarScreen} options={{ title: 'Calendar' }} />
       <TutorStack.Screen name="TutorBatches" component={TutorBatchesScreen} options={{ title: 'My Batches' }} />
       <TutorStack.Screen name="TutorAttendance" component={TutorAttendanceScreen} options={{ title: 'Attendance' }} />
+      <TutorStack.Screen name="TutorFees" component={TutorFeesScreen} options={{ title: 'Fee Collection' }} />
+      <TutorStack.Screen name="TutorMaterials" component={TutorMaterialsScreen} options={{ title: 'Class Materials' }} />
       <TutorStack.Screen name="TutorQuizBuilder" component={TutorQuizBuilderScreen} options={{ title: 'Quiz Builder' }} />
       <TutorStack.Screen name="TutorTestPaperUpload" component={TutorTestPaperUploadScreen} options={{ title: 'Assign New Test' }} />
       <TutorStack.Screen name="TutorTestPaperSubmissions" component={TutorTestPaperSubmissionsScreen} options={{ title: 'Submissions' }} />

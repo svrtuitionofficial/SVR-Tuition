@@ -45,5 +45,7 @@ yarn-error.*
 
 # env / native prebuild output (managed workflow)
 .env
+*.env
+app.env
 android/
 ios/

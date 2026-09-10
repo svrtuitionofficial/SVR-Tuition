@@ -29,12 +29,14 @@ export default function BatchesScreen({ navigation }: TutorScreenProps<'TutorBat
     if (linkErr) throw linkErr
     const ids = (links || []).map((l) => l.batch_id)
     if (ids.length === 0) return []
-    const { data: batches, error: bErr } = await supabase.from('batches').select('*').in('id', ids)
+    const [{ data: batches, error: bErr }, { data: enr }] = await Promise.all([
+      supabase.from('batches').select('*').in('id', ids).order('name'),
+      supabase.from('enrollments').select('batch_id').in('batch_id', ids).eq('is_active', true),
+    ])
     if (bErr) throw bErr
-    return Promise.all((batches || []).map(async (b) => {
-      const { count } = await supabase.from('enrollments').select('id', { count: 'exact' }).eq('batch_id', b.id).eq('is_active', true)
-      return { ...(b as Batch), student_count: count || 0 }
-    }))
+    const counts = new Map<string, number>()
+    for (const e of enr || []) counts.set(e.batch_id, (counts.get(e.batch_id) || 0) + 1)
+    return (batches || []).map((b) => ({ ...(b as Batch), student_count: counts.get(b.id) || 0 }))
   }, { cacheKey: `tutor-batches:${uid}`, deps: [uid] })
 
   return (

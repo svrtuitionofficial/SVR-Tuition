@@ -1,7 +1,8 @@
 import React, { useMemo, useState } from 'react'
 import { FlatList, StyleSheet, View } from 'react-native'
-import { MessageSquare, Search, Users, X } from 'lucide-react-native'
+import { Info, MessageSquare, Search, Users, X } from 'lucide-react-native'
 import { Avatar, Badge, EmptyState, ErrorState, IconButton, Input, ListRow, Screen, SkeletonList, Text } from '../../components/ui'
+import { StudentQuickSheet, type QuickStudent } from '../../components/students/StudentQuickSheet'
 import { useAuth } from '../../auth/AuthProvider'
 import { useAsyncData } from '../../hooks/useAsyncData'
 import { supabase } from '../../lib/supabase'
@@ -16,6 +17,7 @@ export default function ChatListScreen({ navigation }: TutorTabProps<'TutorMessa
   const { profile } = useAuth()
   const uid = profile!.id
   const [searchQuery, setSearchQuery] = useState('')
+  const [quick, setQuick] = useState<QuickStudent | null>(null)
 
   const { data, loading, refreshing, error, refresh, refetch } = useAsyncData<StudentLite[]>(async () => {
     const { data: batchTutors, error: bErr } = await supabase.from('batch_tutors').select('batch_id').eq('tutor_id', uid)
@@ -68,10 +70,12 @@ export default function ChatListScreen({ navigation }: TutorTabProps<'TutorMessa
             title={item.full_name || 'Student'}
             subtitle={item.email}
             left={<Avatar name={item.full_name || 'Student'} email={item.email} size={40} />}
+            right={<IconButton label={`Overview of ${item.full_name || 'student'}`} onPress={() => setQuick(item)} size={36}><Info size={18} color={colors.mutedForeground} /></IconButton>}
             onPress={() => { haptics.lightClick(); navigation.navigate('TutorChat', { studentId: item.id, studentName: item.full_name, studentEmail: item.email }) }}
           />
         )}
       />
+      <StudentQuickSheet student={quick} onClose={() => setQuick(null)} onChat={(s) => navigation.navigate('TutorChat', { studentId: s.id, studentName: s.full_name, studentEmail: s.email })} onRecordFee={(s) => navigation.navigate('TutorFees', { studentId: s.id })} />
     </Screen>
   )
 }

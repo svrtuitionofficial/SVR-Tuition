@@ -41,8 +41,10 @@ export default function HomeworkSubmissionsScreen({ route }: TutorScreenProps<'T
   const [grades, setGrades] = useState<Record<string, { grade: string; feedback: string }>>({})
 
   const { data, loading, error, refetch, refreshing, refresh } = useAsyncData<Data>(async () => {
-    const { data: hw } = await supabase.from('homework').select('*').eq('id', homeworkId).single()
-    const { data: subs } = await supabase.from('homework_submissions').select('*').eq('homework_id', homeworkId).order('submitted_at', { ascending: false })
+    const [{ data: hw }, { data: subs }] = await Promise.all([
+      supabase.from('homework').select('*').eq('id', homeworkId).single(),
+      supabase.from('homework_submissions').select('*').eq('homework_id', homeworkId).order('submitted_at', { ascending: false }),
+    ])
     let submissions: Submission[] = []
     if (subs?.length) {
       const { data: profiles } = await supabase.from('profiles').select('*').in('id', subs.map((s) => s.student_id))

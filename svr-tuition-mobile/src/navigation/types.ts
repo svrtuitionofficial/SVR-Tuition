@@ -42,6 +42,7 @@ export type StudentStackParamList = SharedStackParams & {
   StudentExams: undefined
   StudentTestPapers: undefined
   StudentQuestionPapers: undefined
+  StudentMaterials: undefined
   StudentHomeworkView: { id: string }
   StudentChat: { tutorId: string; tutorName?: string | null; tutorEmail?: string | null }
 }
@@ -59,7 +60,9 @@ export type TutorStackParamList = SharedStackParams & {
   TutorTimings: undefined
   TutorCalendar: undefined
   TutorBatches: undefined
-  TutorAttendance: { batchId?: string } | undefined
+  TutorAttendance: { batchId?: string; preset?: 'present' } | undefined
+  TutorFees: { studentId?: string } | undefined
+  TutorMaterials: { batchId?: string } | undefined
   TutorQuizBuilder: undefined
   TutorTestPaperUpload: undefined
   TutorTestPaperSubmissions: { id: string }
