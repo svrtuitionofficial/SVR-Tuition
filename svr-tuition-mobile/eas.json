@@ -30,6 +30,10 @@
     }
   },
   "submit": {
-    "production": {}
+    "production": {
+      "android": {
+        "serviceAccountKeyPath": "./svr-tuition-507101-428c40de17ae.json"
+      }
+    }
   }
 }

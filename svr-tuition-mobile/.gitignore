@@ -15,6 +15,7 @@ expo-env.d.ts
 *.jks
 *.keystore
 key.properties
+svr-tuition-*.json
 *.p8
 *.p12
 *.key
