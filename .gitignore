@@ -34,11 +34,18 @@ expo-env.d.ts
 
 # Keystores & Credentials
 *.jks
+*.keystore
+key.properties
+svr-tuition-*.json
 *.p8
 *.p12
 *.key
 *.mobileprovision
 *.pem
+
+# Release Artifacts
+*.aab
+*.apk
 
 # Logs & Metro
 npm-debug.*
