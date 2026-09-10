@@ -1,0 +1,163 @@
+import type { NextConfig } from "next";
+
+const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
+const supabaseHost = (() => {
+  if (!supabaseUrl) return null
+  try {
+    return new URL(supabaseUrl).hostname
+  } catch {
+    return null
+  }
+})()
+
+type RemotePattern = NonNullable<NonNullable<NextConfig['images']>['remotePatterns']>[number]
+
+const supabaseBuckets = [
+  'test-papers',
+  'test-submissions',
+  'homework',
+  'chat-attachments',
+  'avatars',
+]
+
+const supabaseRemotePatterns: RemotePattern[] = supabaseHost
+  ? supabaseBuckets.flatMap((bucket) => [
+    {
+      protocol: 'https',
+      hostname: supabaseHost,
+      pathname: `/storage/v1/object/public/${bucket}/**`,
+    },
+    {
+      protocol: 'https',
+      hostname: supabaseHost,
+      pathname: `/storage/v1/object/sign/${bucket}/**`,
+    },
+  ])
+  : []
+
+const nextConfig: NextConfig = {
+  turbopack: {
+    root: process.cwd(),
+  },
+
+  // Enable React strict mode for better development
+  reactStrictMode: true,
+
+  // Avoid exposing framework signature and keep static response handling lean.
+  poweredByHeader: false,
+
+  // Image optimization
+  images: {
+    remotePatterns: [
+      ...supabaseRemotePatterns,
+      {
+        protocol: 'https',
+        hostname: 'drive.google.com',
+      },
+      {
+        protocol: 'https',
+        hostname: 'lh3.googleusercontent.com', // Google user avatars
+      },
+    ],
+    formats: ['image/avif', 'image/webp'],
+  },
+
+  // Security Headers
+  async headers() {
+    return [
+      {
+        source: '/.well-known/assetlinks.json',
+        headers: [
+          {
+            key: 'Content-Type',
+            value: 'application/json',
+          },
+          {
+            key: 'Cache-Control',
+            value: 'public, max-age=3600',
+          },
+        ],
+      },
+      {
+        // Apply headers to all routes
+        source: '/:path*',
+        headers: [
+          {
+            key: 'X-DNS-Prefetch-Control',
+            value: 'on',
+          },
+          {
+            key: 'Strict-Transport-Security',
+            value: 'max-age=63072000; includeSubDomains; preload',
+          },
+          {
+            key: 'X-Frame-Options',
+            value: 'SAMEORIGIN',
+          },
+          {
+            key: 'X-Content-Type-Options',
+            value: 'nosniff',
+          },
+          {
+            key: 'X-XSS-Protection',
+            value: '1; mode=block',
+          },
+          {
+            key: 'Referrer-Policy',
+            value: 'strict-origin-when-cross-origin',
+          },
+          {
+            key: 'Permissions-Policy',
+            value: 'camera=(self), microphone=(), geolocation=(), interest-cohort=()',
+          },
+          {
+            // Content Security Policy
+            key: 'Content-Security-Policy',
+            value: [
+              "default-src 'self'",
+              "script-src 'self' 'unsafe-eval' 'unsafe-inline'",
+              "style-src 'self' 'unsafe-inline'",
+              "font-src 'self' data:",
+              "img-src 'self' data: blob: https: http:",
+              "media-src 'self' https: blob:",
+              "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://*.supabase.in wss://*.supabase.in",
+              "frame-src 'self' https://*.google.com https://*.supabase.co https://*.supabase.in",
+              "worker-src 'self' blob:",
+              "manifest-src 'self'",
+            ].join('; '),
+          },
+        ],
+      },
+      {
+        source: '/auth/:path*',
+        headers: [
+          {
+            key: 'Cache-Control',
+            value: 'no-store, max-age=0',
+          },
+        ],
+      },
+      {
+        source: '/api/auth/:path*',
+        headers: [
+          {
+            key: 'Cache-Control',
+            value: 'no-store, max-age=0',
+          },
+        ],
+      },
+    ]
+  },
+
+  // Experimental features for critical-path CSS handling and optimized barrel imports.
+  experimental: {
+    optimizeCss: true,
+    inlineCss: true,
+    optimizePackageImports: ['lucide-react', 'date-fns', 'framer-motion', 'recharts'],
+  },
+
+  // Increase body size limit for Google Drive file uploads (25MB)
+  serverExternalPackages: [],
+};
+
+export default nextConfig;

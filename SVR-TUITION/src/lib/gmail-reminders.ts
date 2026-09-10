@@ -1,0 +1,138 @@
+import nodemailer from 'nodemailer'
+
+interface PaymentReminderEmailInput {
+  to: string
+  recipientName: string
+  studentName: string
+  month: number | null
+  year: number | null
+  amountPaise?: number | null
+  dueDate: string | null
+  appUrl: string
+}
+
+let cachedTransporter: nodemailer.Transporter | null = null
+
+function getMonthLabel(month: number | null, year: number | null): string {
+  if (!month || !year) return 'this month'
+
+  return new Date(year, month - 1, 1).toLocaleString('en-IN', {
+    month: 'long',
+    year: 'numeric',
+    timeZone: 'Asia/Kolkata',
+  })
+}
+
+function formatAmountInr(amountPaise: number): string {
+  return `₹${(amountPaise / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+}
+
+function getMailerUser(): string {
+  return process.env.GMAIL_USER || ''
+}
+
+function getMailerPassword(): string {
+  return process.env.GMAIL_APP_PASSWORD || ''
+}
+
+export function isPaymentReminderMailerConfigured(): boolean {
+  return Boolean(getMailerUser() && getMailerPassword())
+}
+
+function getTransporter(): nodemailer.Transporter {
+  if (cachedTransporter) {
+    return cachedTransporter
+  }
+
+  const user = getMailerUser()
+  const pass = getMailerPassword()
+
+  if (!user || !pass) {
+    throw new Error('Gmail reminder configuration missing. Set GMAIL_USER and GMAIL_APP_PASSWORD.')
+  }
+
+  cachedTransporter = nodemailer.createTransport({
+    service: 'gmail',
+    auth: {
+      user,
+      pass,
+    },
+  })
+
+  return cachedTransporter
+}
+
+export async function sendPaymentReminderEmail(input: PaymentReminderEmailInput): Promise<void> {
+  const transporter = getTransporter()
+  const from = getMailerUser()
+
+  const monthLabel = getMonthLabel(input.month, input.year)
+  const amountPaise = input.amountPaise
+  const hasAmount = typeof amountPaise === 'number' && amountPaise > 0
+  const amountLabel = hasAmount ? formatAmountInr(amountPaise) : null
+  const dueLabel = input.dueDate
+    ? new Date(input.dueDate).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })
+    : '10th of this month'
+
+  const subject = `Friendly Reminder: Tuition Fee Pending for ${monthLabel}`
+  const text = [
+    `Dear ${input.recipientName},`,
+    '',
+    `This is a gentle reminder that the tuition fee for ${input.studentName} (${monthLabel}) appears to be pending.`,
+    ...(amountLabel ? [`Amount due: ${amountLabel}`] : []),
+    `Due date: ${dueLabel}`,
+    '',
+    `Please complete the payment at your convenience to avoid any interruption in services.`,
+    `You can review and pay from: ${input.appUrl}`,
+    '',
+    'If you have already made the payment, please ignore this reminder.',
+    '',
+    'Thank you,',
+    'SVR Tuition Team',
+  ].join('\n')
+
+  const html = `
+    <div style="font-family: Arial, sans-serif; line-height: 1.6; color: #1f2937;">
+      <p>Dear ${input.recipientName},</p>
+      <p>
+        This is a gentle reminder that the tuition fee for
+        <strong>${input.studentName}</strong> (<strong>${monthLabel}</strong>) appears to be pending.
+      </p>
+      <p>
+        ${amountLabel ? `<strong>Amount due:</strong> ${amountLabel}<br />` : ''}
+        <strong>Due date:</strong> ${dueLabel}
+      </p>
+      <p>
+        Please complete the payment at your convenience to avoid any interruption in services.
+      </p>
+      <p>
+        <a href="${input.appUrl}" style="display:inline-block;padding:10px 14px;background:#2563eb;color:#ffffff;text-decoration:none;border-radius:6px;">
+          Review And Pay
+        </a>
+      </p>
+      <p style="color:#6b7280;">If you have already made the payment, please ignore this reminder.</p>
+      <p>Thank you,<br />SVR Tuition Team</p>
+    </div>
+  `
+
+  const info = await transporter.sendMail({
+    from: `SVR Tuition <${from}>`,
+    to: input.to,
+    subject,
+    text,
+    html,
+  })
+
+  const normalizedTarget = input.to.trim().toLowerCase()
+  const acceptedRecipients = ((info.accepted || []) as any[])
+    .map((recipient) => (typeof recipient === 'string' ? recipient : recipient?.address || ''))
+    .map((recipient) => String(recipient).trim().toLowerCase())
+  const rejectedRecipients = ((info.rejected || []) as any[])
+    .map((recipient) => (typeof recipient === 'string' ? recipient : recipient?.address || ''))
+    .map((recipient) => String(recipient).trim().toLowerCase())
+
+  if (!acceptedRecipients.includes(normalizedTarget)) {
+    const rejectedLabel = rejectedRecipients.length > 0 ? rejectedRecipients.join(', ') : 'none reported'
+    throw new Error(`Mail server did not accept recipient ${input.to}. Rejected: ${rejectedLabel}.`)
+  }
+}

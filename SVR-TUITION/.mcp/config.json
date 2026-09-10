@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "playwright": {
+      "command": "npx",
+      "args": ["@modelcontextprotocol/server-playwright"],
+      "description": "Playwright browser automation and E2E testing",
+      "enabled": true,
+      "env": {
+        "PLAYWRIGHT_BASE_URL": "http://localhost:3000",
+        "PLAYWRIGHT_TIMEOUT": "30000"
+      }
+    }
+  }
+}

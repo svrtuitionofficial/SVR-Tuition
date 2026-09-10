@@ -1,0 +1,479 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { createClient } from '@/lib/supabase/server';
+import { getClientIdentifier, getRetryAfterSeconds, ratelimit, rateLimitHeaders } from '@/lib/rate-limit';
+import { sanitizeInput, sanitizeDescription } from '@/lib/sanitize';
+import { logPaymentTransactionEvent } from '@/lib/google-events';
+import { runSync } from '@/lib/sheets-sync';
+import { isGoogleConfigured } from '@/lib/google-auth';
+import { isPaidLikePaymentStatus, normalizeAdminRecordStatus } from '@/lib/payment-status';
+
+/**
+ * Payment recording endpoint
+ * Records UPI payment attempts and pending confirmations
+ * Since UPI payments happen outside the app, this tracks the intent
+ */
+export async function POST(request: NextRequest) {
+  try {
+    // Rate limiting
+    const clientId = getClientIdentifier(request);
+    const rateLimitResult = await ratelimit.api(`${clientId}:payments:record`);
+    
+    if (!rateLimitResult.success) {
+      const retryAfter = getRetryAfterSeconds(rateLimitResult.reset);
+      return NextResponse.json(
+        {
+          error: 'Too many requests',
+          message: 'Please try again later',
+          retryAfter,
+        },
+        {
+          status: 429,
+          headers: {
+            'Retry-After': String(retryAfter),
+            ...rateLimitHeaders(rateLimitResult),
+          },
+        }
+      );
+    }
+
+    const supabase = await createClient();
+    if (!supabase) {
+      return NextResponse.json(
+        { error: 'Service unavailable' },
+        { status: 503 }
+      );
+    }
+    const { data: { user } } = await supabase.auth.getUser();
+
+    if (!user) {
+      return NextResponse.json(
+        { error: 'Authentication required' },
+        { status: 401 }
+      );
+    }
+
+    const body = await request.json();
+    const {
+      amount,
+      month,
+      year,
+      studentId, // For parent/admin payments
+      paymentMethod,
+      transactionId,
+      description,
+      status: requestedStatus,
+    } = body;
+
+    const parsedAmount = Number(amount);
+
+    // Validate required fields
+    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+      return NextResponse.json(
+        { error: 'Invalid payment amount' },
+        { status: 400 }
+      );
+    }
+
+    // Get user role
+    const { data: profile } = await supabase
+      .from('profiles')
+      .select('role')
+      .eq('id', user.id)
+      .single();
+
+    const userRole = profile?.role;
+
+    // Determine the student ID
+    let payingForStudentId = user.id;
+
+    if (userRole === 'admin') {
+      if (!studentId) {
+        return NextResponse.json(
+          { error: 'studentId is required for admin payment records' },
+          { status: 400 }
+        );
+      }
+
+      payingForStudentId = studentId;
+    } else if (userRole === 'parent') {
+      if (!studentId) {
+        return NextResponse.json(
+          { error: 'studentId is required for parent payment records' },
+          { status: 400 }
+        );
+      }
+
+      // Verify parent-student relationship
+      const { data: relationship } = await supabase
+        .from('parent_student')
+        .select('*')
+        .eq('parent_id', user.id)
+        .eq('student_id', studentId)
+        .single();
+
+      if (!relationship) {
+        return NextResponse.json(
+          { error: 'Invalid student relationship' },
+          { status: 403 }
+        );
+      }
+
+      payingForStudentId = studentId;
+    }
+
+    const requested = typeof requestedStatus === 'string' ? requestedStatus : null;
+    const normalizedRequestedStatus = normalizeAdminRecordStatus(requested);
+
+    if (userRole === 'admin' && requested && !normalizedRequestedStatus) {
+      return NextResponse.json(
+        { error: 'Invalid status. Use pending, paid, failed, or refunded.' },
+        { status: 400 }
+      );
+    }
+
+    const finalStatus =
+      userRole === 'admin' && normalizedRequestedStatus
+        ? normalizedRequestedStatus
+        : 'pending';
+    const nowIso = new Date().toISOString();
+    const isPaidLikeStatus = isPaidLikePaymentStatus(finalStatus);
+
+    // Generate a unique reference ID
+    const referenceId = `SVR${Date.now()}${Math.random().toString(36).substr(2, 4).toUpperCase()}`;
+
+    // Create payment record
+    const { data: payment, error } = await supabase
+      .from('payments')
+      .insert({
+        student_id: payingForStudentId,
+        paid_by: user.id,
+        amount: parsedAmount,
+        month: month,
+        year: year,
+        status: finalStatus,
+        payment_method: paymentMethod ? sanitizeInput(paymentMethod) : 'upi',
+        reference_id: referenceId,
+        transaction_id: transactionId ? sanitizeInput(transactionId) : null,
+        description: description ? sanitizeDescription(description) : null,
+        paid_at: isPaidLikeStatus ? nowIso : null,
+        verified_by: userRole === 'admin' && finalStatus !== 'pending' ? user.id : null,
+        verified_at: userRole === 'admin' && finalStatus !== 'pending' ? nowIso : null,
+        created_at: nowIso
+      })
+      .select()
+      .single();
+
+    if (error) {
+      console.error('Error creating payment:', error);
+      return NextResponse.json(
+        { error: 'Failed to record payment' },
+        { status: 500 }
+      );
+    }
+
+    await logPaymentTransactionEvent({
+      event: 'payment_created',
+      source: userRole === 'admin' ? 'admin_manual' : 'api_record',
+      paymentId: payment.id,
+      studentId: payment.student_id,
+      paidBy: payment.paid_by,
+      amountPaise: payment.amount,
+      status: payment.status,
+      paymentMethod: payment.payment_method,
+      transactionId: payment.transaction_id,
+      referenceId: payment.reference_id,
+      month: payment.month,
+      year: payment.year,
+      verifiedBy: payment.verified_by,
+      notes: payment.description,
+      timestamp: payment.created_at,
+    });
+
+    if (isGoogleConfigured()) {
+      await Promise.allSettled([
+        runSync('payments'),
+        runSync('dashboard'),
+      ]);
+    }
+
+    return NextResponse.json({
+      success: true,
+      payment: {
+        id: payment.id,
+        referenceId: payment.reference_id,
+        amount: payment.amount,
+        status: payment.status,
+        message: payment.status === 'pending'
+          ? 'Payment recorded. Admin will verify and confirm.'
+          : 'Payment recorded successfully.'
+      }
+    });
+
+  } catch (error) {
+    console.error('Payment record error:', error);
+    return NextResponse.json(
+      { error: 'Internal server error' },
+      { status: 500 }
+    );
+  }
+}
+
+/**
+ * Get payment history for the authenticated user
+ */
+export async function GET(request: NextRequest) {
+  try {
+    const supabase = await createClient();
+    if (!supabase) {
+      return NextResponse.json(
+        { error: 'Service unavailable' },
+        { status: 503 }
+      );
+    }
+    const { data: { user } } = await supabase.auth.getUser();
+
+    if (!user) {
+      return NextResponse.json(
+        { error: 'Authentication required' },
+        { status: 401 }
+      );
+    }
+
+    const { searchParams } = new URL(request.url);
+    const studentId = searchParams.get('studentId');
+    const status = searchParams.get('status');
+    const year = searchParams.get('year');
+
+    // Get user role
+    const { data: profile } = await supabase
+      .from('profiles')
+      .select('role')
+      .eq('id', user.id)
+      .single();
+
+    const userRole = profile?.role;
+
+    let query = supabase
+      .from('payments')
+      .select('*')
+      .order('created_at', { ascending: false });
+
+    // Role-based filtering
+    if (userRole === 'student') {
+      query = query.eq('student_id', user.id);
+    } else if (userRole === 'parent') {
+      if (studentId) {
+        // Verify relationship
+        const { data: relationship } = await supabase
+          .from('parent_student')
+          .select('*')
+          .eq('parent_id', user.id)
+          .eq('student_id', studentId)
+          .single();
+
+        if (relationship) {
+          query = query.eq('student_id', studentId);
+        } else {
+          return NextResponse.json({ payments: [] });
+        }
+      } else {
+        // Get all children's payments
+        const { data: children } = await supabase
+          .from('parent_student')
+          .select('student_id')
+          .eq('parent_id', user.id);
+
+        const childIds = children?.map(c => c.student_id) || [];
+        query = query.in('student_id', childIds);
+      }
+    } else if (userRole === 'tutor') {
+      // Tutors see payments from their batch students
+      const { data: batches } = await supabase
+        .from('batch_tutors')
+        .select('batch_id')
+        .eq('tutor_id', user.id);
+
+      const batchIds = batches?.map(b => b.batch_id) || [];
+
+      const { data: students } = await supabase
+        .from('enrollments')
+        .select('student_id')
+        .in('batch_id', batchIds)
+        .eq('is_active', true);
+
+      const studentIds = students?.map(s => s.student_id) || [];
+      query = query.in('student_id', studentIds);
+    }
+    // Admins see all (no filter)
+
+    // Apply optional filters
+    if (status) {
+      query = query.eq('status', status);
+    }
+    if (year) {
+      query = query.eq('year', parseInt(year));
+    }
+
+    const { data: payments, error } = await query.limit(50);
+
+    if (error) {
+      console.error('Error fetching payments:', error);
+      return NextResponse.json(
+        { error: 'Failed to fetch payments' },
+        { status: 500 }
+      );
+    }
+
+    return NextResponse.json({ payments: payments || [] });
+
+  } catch (error) {
+    console.error('Payment fetch error:', error);
+    return NextResponse.json(
+      { error: 'Internal server error' },
+      { status: 500 }
+    );
+  }
+}
+
+/**
+ * Update an existing payment record (Admin only)
+ */
+export async function PATCH(request: NextRequest) {
+  try {
+    const supabase = await createClient();
+    if (!supabase) {
+      return NextResponse.json(
+        { error: 'Service unavailable' },
+        { status: 503 }
+      );
+    }
+    const { data: { user } } = await supabase.auth.getUser();
+
+    if (!user) {
+      return NextResponse.json(
+        { error: 'Authentication required' },
+        { status: 401 }
+      );
+    }
+
+    // Verify admin role
+    const { data: profile } = await supabase
+      .from('profiles')
+      .select('role')
+      .eq('id', user.id)
+      .single();
+
+    if (profile?.role !== 'admin') {
+      return NextResponse.json(
+        { error: 'Admin access required' },
+        { status: 403 }
+      );
+    }
+
+    const body = await request.json();
+    const {
+      paymentId,
+      amount,
+      month,
+      year,
+      studentId,
+      paymentMethod,
+      transactionId,
+      description,
+      status: requestedStatus,
+    } = body;
+
+    if (!paymentId) {
+      return NextResponse.json(
+        { error: 'paymentId is required' },
+        { status: 400 }
+      );
+    }
+
+    const updates: any = {};
+    if (amount !== undefined) updates.amount = Number(amount);
+    if (month !== undefined) updates.month = month ? Number(month) : null;
+    if (year !== undefined) updates.year = Number(year);
+    if (studentId !== undefined) updates.student_id = studentId;
+    if (paymentMethod !== undefined) updates.payment_method = sanitizeInput(paymentMethod);
+    if (transactionId !== undefined) updates.transaction_id = transactionId ? sanitizeInput(transactionId) : null;
+    if (description !== undefined) updates.description = description ? sanitizeDescription(description) : null;
+    
+    if (requestedStatus !== undefined) {
+      const normalizedStatus = normalizeAdminRecordStatus(requestedStatus);
+      if (requestedStatus && !normalizedStatus) {
+        return NextResponse.json(
+          { error: 'Invalid status. Use pending, paid, failed, or refunded.' },
+          { status: 400 }
+        );
+      }
+      updates.status = normalizedStatus;
+      
+      const isPaidLikeStatus = isPaidLikePaymentStatus(normalizedStatus);
+      if (isPaidLikeStatus) {
+        // Only set these if not already set, or if we want to update the verification time
+        updates.paid_at = new Date().toISOString();
+        updates.verified_by = user.id;
+        updates.verified_at = new Date().toISOString();
+      }
+    }
+
+    updates.updated_at = new Date().toISOString();
+
+    const { data: payment, error } = await supabase
+      .from('payments')
+      .update(updates)
+      .eq('id', paymentId)
+      .select()
+      .single();
+
+    if (error) {
+      console.error('Error updating payment:', error);
+      return NextResponse.json(
+        { error: 'Failed to update payment' },
+        { status: 500 }
+      );
+    }
+
+    await logPaymentTransactionEvent({
+      event: 'payment_updated',
+      source: 'admin_edit',
+      paymentId: payment.id,
+      studentId: payment.student_id,
+      paidBy: payment.paid_by,
+      amountPaise: payment.amount,
+      status: payment.status,
+      paymentMethod: payment.payment_method,
+      transactionId: payment.transaction_id,
+      referenceId: payment.reference_id,
+      month: payment.month,
+      year: payment.year,
+      verifiedBy: payment.verified_by,
+      notes: payment.description,
+      timestamp: payment.updated_at,
+    });
+
+    if (isGoogleConfigured()) {
+      await Promise.allSettled([
+        runSync('payments'),
+        runSync('dashboard'),
+      ]);
+    }
+
+    return NextResponse.json({
+      success: true,
+      payment: {
+        id: payment.id,
+        status: payment.status,
+        message: 'Payment record updated successfully.'
+      }
+    });
+
+  } catch (error) {
+    console.error('Payment update error:', error);
+    return NextResponse.json(
+      { error: 'Internal server error' },
+      { status: 500 }
+    );
+  }
+}

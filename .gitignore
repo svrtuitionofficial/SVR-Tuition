@@ -1,0 +1,59 @@
+# Environment & Secrets (CRITICAL: Never commit secrets)
+final.env
+*.env
+*.env.*
+!.env.example
+!*.env.example
+
+# Dependencies
+node_modules/
+**/node_modules/
+
+# Next.js Build Output
+.next/
+**/.next/
+out/
+**/out/
+
+# Expo / React Native Build Output
+.expo/
+**/.expo/
+dist/
+**/dist/
+web-build/
+**/web-build/
+expo-env.d.ts
+
+# Android / iOS Native Builds
+**/android/build/
+**/android/app/build/
+**/android/.gradle/
+**/.kotlin/
+**/ios/build/
+**/ios/Pods/
+
+# Keystores & Credentials
+*.jks
+*.p8
+*.p12
+*.key
+*.mobileprovision
+*.pem
+
+# Logs & Metro
+npm-debug.*
+yarn-debug.*
+yarn-error.*
+*.log
+.metro-health-check*
+
+# OS & Temp
+.DS_Store
+Thumbs.db
+*.tsbuildinfo
+
+# Submodule Git Backups
+**/.git_backup*/
+**/.git_backup_*
+svr-tuition-mobile/.git/
+SVR-TUITION/.git/

@@ -1,0 +1,34 @@
+{
+  "baseUrl": "https://svr-tuition.vercel.app",
+  "checkedAt": "2026-05-08T17:16:32.616Z",
+  "home": {
+    "status": 200,
+    "contentType": "text/html; charset=utf-8"
+  },
+  "manifestLink": "/manifest.json",
+  "manifest": {
+    "url": "https://svr-tuition.vercel.app/manifest.json",
+    "status": 200,
+    "fields": {
+      "name": true,
+      "short_name": true,
+      "start_url": "/login",
+      "display": "standalone",
+      "theme_color": "#4f46e5",
+      "background_color": "#ffffff",
+      "icons": 8
+    },
+    "has192": true,
+    "has512": true
+  },
+  "serviceWorker": {
+    "url": "https://svr-tuition.vercel.app/sw.js",
+    "status": 200,
+    "contentType": "application/javascript; charset=utf-8",
+    "size": 11323
+  },
+  "offlineRoute": {
+    "url": "https://svr-tuition.vercel.app/offline",
+    "status": 200
+  }
+}

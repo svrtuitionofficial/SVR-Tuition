@@ -1,0 +1,133 @@
+import { NextRequest, NextResponse } from 'next/server'
+import { createClient as createServerClient } from '@/lib/supabase/server'
+import { listFolderContents, isDescendantOfAny, downloadFileBufferFromDrive } from '@/lib/google-drive'
+import JSZip from 'jszip'
+
+export const dynamic = 'force-dynamic'
+export const maxDuration = 60 // Allow sufficient time for bundling multiple files
+
+export async function GET(
+  req: NextRequest,
+  { params }: { params: Promise<{ folderId: string }> }
+) {
+  try {
+    const { folderId } = await params
+    const supabase = await createServerClient()
+    if (!supabase) {
+      return NextResponse.json({ error: 'Service unavailable' }, { status: 503 })
+    }
+
+    const { data: { session } } = await supabase.auth.getSession()
+    if (!session) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    }
+
+    // 1. Get the student's active batches
+    const { data: enrollments } = await supabase
+      .from('enrollments')
+      .select('batch_id')
+      .eq('student_id', session.user.id)
+      .eq('is_active', true)
+
+    const batchIds = enrollments?.map((e: { batch_id: string | null }) => e.batch_id).filter(Boolean) || []
+
+    // 2. Get all assigned root folder Drive IDs for this student
+    let query = supabase
+      .from('question_paper_assignments')
+      .select('folder:question_paper_folders!inner(drive_folder_id)')
+
+    if (batchIds.length > 0) {
+      query = query.or(`student_id.eq.${session.user.id},batch_id.in.(${batchIds.join(',')})`)
+    } else {
+      query = query.eq('student_id', session.user.id)
+    }
+
+    const { data: assignments, error: assignError } = await query
+    if (assignError) throw assignError
+
+    const rootFolderIds = (assignments || [])
+      .map((a: any) => a.folder?.drive_folder_id)
+      .filter(Boolean) as string[]
+
+    if (rootFolderIds.length === 0) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    }
+
+    // 3. Security: verify the requested folderId is an assigned root or a descendant of one
+    const hasAccess = await isDescendantOfAny(folderId, rootFolderIds)
+    if (!hasAccess) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    }
+
+    // 4. List files inside this folder
+    const contents = await listFolderContents(folderId)
+    const files = contents.files || []
+
+    if (files.length === 0) {
+      return NextResponse.json({ error: 'No documents found in this folder' }, { status: 404 })
+    }
+
+    const zip = new JSZip()
+    const url = new URL(req.url)
+    const rawFolderName = url.searchParams.get('name') || 'Question-Papers'
+    const safeFolderName = rawFolderName.replace(/[^a-zA-Z0-9_\- ]/g, '_').trim() || 'Question-Papers'
+
+    // 5. Download files in batches to prevent rate limits while keeping speed high
+    const BATCH_SIZE = 5
+    const usedNames = new Set<string>()
+
+    for (let i = 0; i < files.length; i += BATCH_SIZE) {
+      const batch = files.slice(i, i + BATCH_SIZE)
+      await Promise.all(
+        batch.map(async (file) => {
+          try {
+            const buffer = await downloadFileBufferFromDrive(file.id!)
+            
+            // Avoid duplicate filenames in zip
+            let fileName = file.name || `document-${file.id}.pdf`
+            let uniqueName = fileName
+            let counter = 1
+            while (usedNames.has(uniqueName)) {
+              const dotIdx = fileName.lastIndexOf('.')
+              if (dotIdx > 0) {
+                uniqueName = `${fileName.substring(0, dotIdx)} (${counter})${fileName.substring(dotIdx)}`
+              } else {
+                uniqueName = `${fileName} (${counter})`
+              }
+              counter++
+            }
+            usedNames.add(uniqueName)
+
+            zip.file(uniqueName, buffer)
+          } catch (fileErr) {
+            console.warn(`[Download All] Failed to download file ${file.id} (${file.name}):`, fileErr)
+          }
+        })
+      )
+    }
+
+    // 6. Generate ZIP buffer
+    const zipBuffer = await zip.generateAsync({
+      type: 'nodebuffer',
+      compression: 'DEFLATE',
+      compressionOptions: { level: 6 },
+    })
+
+    const encodedFileName = encodeURIComponent(`${safeFolderName}-Papers.zip`)
+
+    const zipUint8 = new Uint8Array(zipBuffer)
+
+    return new NextResponse(zipUint8, {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/zip',
+        'Content-Disposition': `attachment; filename="${safeFolderName}-Papers.zip"; filename*=UTF-8''${encodedFileName}`,
+        'Content-Length': zipBuffer.length.toString(),
+        'Cache-Control': 'no-cache, no-store, must-revalidate',
+      },
+    })
+  } catch (error: any) {
+    console.error('[API] Error in download-all question papers:', error)
+    return NextResponse.json({ error: error.message || 'Failed to download zip' }, { status: 500 })
+  }
+}

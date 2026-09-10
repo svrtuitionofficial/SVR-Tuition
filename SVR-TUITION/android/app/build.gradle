@@ -1,0 +1,74 @@
+plugins {
+    id 'com.android.application'
+}
+
+def keystorePropertiesFile = rootProject.file("keystore.properties")
+def keystoreProperties = new Properties()
+if (keystorePropertiesFile.exists()) {
+    keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
+}
+
+android {
+    namespace "com.svrtuition.app"
+    compileSdk 36
+
+    buildFeatures {
+        buildConfig = true
+    }
+
+    defaultConfig {
+        applicationId "com.svrtuition.app"
+        minSdk 21
+        targetSdk 36
+        versionCode 7
+        versionName "1.0.4"
+
+        resValue "string", "app_name", "SVR Tuition"
+        resValue "string", "app_url", "https://svr-tuition.vercel.app/login"
+    }
+
+    signingConfigs {
+        release {
+            def ksFile = keystoreProperties['storeFile'] ?: System.getenv("KEYSTORE_FILE") ?: "../android.keystore"
+            def ksPass = keystoreProperties['storePassword'] ?: System.getenv("KEYSTORE_PASSWORD") ?: System.getenv("STORE_PASSWORD")
+            def kAlias = keystoreProperties['keyAlias'] ?: System.getenv("KEY_ALIAS") ?: "svr-tuition-key"
+            def kPass = keystoreProperties['keyPassword'] ?: System.getenv("KEY_PASSWORD")
+
+            if (ksPass != null && kPass != null) {
+                storeFile file(ksFile)
+                storePassword ksPass
+                keyAlias kAlias
+                keyPassword kPass
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled true
+            def releaseSigning = signingConfigs.release
+            if (releaseSigning.storeFile != null && releaseSigning.storePassword != null) {
+                signingConfig releaseSigning
+            }
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+        debug {
+            // debug uses default debug key
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation 'androidx.appcompat:appcompat:1.7.0'
+    implementation 'com.google.android.material:material:1.12.0'
+    implementation 'androidx.swiperefreshlayout:swiperefreshlayout:1.1.0'
+    implementation 'androidx.core:core-splashscreen:1.0.1'
+    implementation 'androidx.webkit:webkit:1.12.1'
+    implementation 'androidx.core:core:1.15.0'
+    implementation 'androidx.browser:browser:1.8.0'
+}
