@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
-import { AppState, StyleSheet, View } from 'react-native'
+import { AppState, BackHandler, StyleSheet, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { Image } from 'expo-image'
 import { Fingerprint, LogOut, ScanFace, ShieldCheck } from 'lucide-react-native'
@@ -72,19 +72,41 @@ export function BiometricGate({ children }: { children: React.ReactNode }) {
     return () => { if (timer) clearTimeout(timer) }
   }, [session, enabled, info.available])
 
-  const unlock = useCallback(async () => {
-    if (authing) return
-    setAuthing(true)
-    const r = await authenticateBiometric()
-    setAuthing(false)
-    if (r.success) { haptics.successPattern(); setLocked(false) }
-    else if (r.error && !['user_cancel', 'system_cancel', 'app_cancel'].includes(r.error)) {
-      haptics.errorPattern()
-    }
-  }, [authing])
+  const authingRef = useRef(false)
 
-  // Auto-prompt as soon as the lock screen appears.
-  useEffect(() => { if (locked) unlock() }, [locked, unlock])
+  const unlock = useCallback(async () => {
+    if (authingRef.current) return
+    authingRef.current = true
+    setAuthing(true)
+    try {
+      const r = await authenticateBiometric()
+      if (r.success) {
+        haptics.successPattern()
+        setLocked(false)
+      } else if (r.error && !['user_cancel', 'system_cancel', 'app_cancel'].includes(r.error)) {
+        haptics.errorPattern()
+      }
+    } finally {
+      authingRef.current = false
+      setAuthing(false)
+    }
+  }, [])
+
+  // Auto-prompt once as soon as the lock screen appears; do not loop on cancel.
+  const prevLocked = useRef(false)
+  useEffect(() => {
+    if (locked && !prevLocked.current) {
+      unlock()
+    }
+    prevLocked.current = locked
+  }, [locked, unlock])
+
+  // Prevent hardware back button from dismissing beneath the lock screen
+  useEffect(() => {
+    if (!locked) return
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => true)
+    return () => sub.remove()
+  }, [locked])
 
   const enableFromOffer = async () => {
     await markBiometricPromptShown()

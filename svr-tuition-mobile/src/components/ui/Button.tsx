@@ -69,8 +69,48 @@ export function Button({
 
   const height = size === 'sm' ? 40 : size === 'lg' ? 56 : TOUCH_TARGET
 
+  const flatStyle = (StyleSheet.flatten(style) || {}) as ViewStyle
+  const containerStyle: ViewStyle = {}
+  const innerStyle: ViewStyle = { ...flatStyle }
+
+  const CONTAINER_KEYS: (keyof ViewStyle)[] = [
+    'flex',
+    'flexGrow',
+    'flexShrink',
+    'flexBasis',
+    'alignSelf',
+    'margin',
+    'marginTop',
+    'marginBottom',
+    'marginLeft',
+    'marginRight',
+    'marginHorizontal',
+    'marginVertical',
+    'position',
+    'top',
+    'bottom',
+    'left',
+    'right',
+    'zIndex',
+  ]
+
+  for (const key of CONTAINER_KEYS) {
+    if (key in innerStyle) {
+      ;(containerStyle as any)[key] = innerStyle[key]
+      delete (innerStyle as any)[key]
+    }
+  }
+
+  const isFlexOrFull = fullWidth || containerStyle.flex !== undefined || containerStyle.flexGrow !== undefined
+
   return (
-    <Animated.View style={[{ transform: [{ scale }] }, fullWidth && { width: '100%' }]}>
+    <Animated.View
+      style={[
+        { transform: [{ scale }] },
+        fullWidth && { width: '100%' },
+        containerStyle,
+      ]}
+    >
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ disabled: !!isDisabled, busy: !!loading }}
@@ -100,9 +140,9 @@ export function Button({
             borderColor: variant === 'outline' ? colors.inputBorder : 'transparent',
             borderWidth: variant === 'outline' ? 1 : 0,
           },
-          fullWidth && { alignSelf: 'stretch' },
+          isFlexOrFull && { width: '100%', alignSelf: 'stretch' },
           size === 'sm' && { paddingHorizontal: spacing.md },
-          style,
+          innerStyle,
         ]}
         {...rest}
       >

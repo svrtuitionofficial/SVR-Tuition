@@ -5,6 +5,8 @@ import * as Linking from 'expo-linking'
 import { supabase } from '../lib/supabase'
 import { api, isNetworkError } from '../lib/api'
 import { ENV } from '../lib/env'
+import { storage, KEYS } from '../lib/storage'
+import { disablePushOnServer } from '../lib/push'
 import type { Profile, UserRole } from '../types/database'
 import { isProfileComplete, validateStudentDetails } from './roles'
 
@@ -78,19 +80,29 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const loadProfileFor = useCallback(async (s: Session | null) => {
     if (!s) { setProfile(null); profileLoadedFor.current = null; return null }
+    const cacheKey = KEYS.cachePrefix + 'profile:' + s.user.id
+    const cached = await storage.getJSON<Profile | null>(cacheKey, null)
+    if (cached) {
+      setProfile(cached)
+      profileLoadedFor.current = s.user.id
+    }
     try {
       const p = await ensureProfile(s)
       if (p && !p.is_active) {
+        await storage.remove(cacheKey)
         await supabase.auth.signOut({ scope: 'local' })
         setProfile(null)
         return null
+      }
+      if (p) {
+        await storage.setJSON(cacheKey, p)
       }
       setProfile(p)
       profileLoadedFor.current = s.user.id
       return p
     } catch {
-      // Keep any previously loaded profile when the network blips (avoid signing out offline users).
-      return profile
+      // Keep any previously loaded or cached profile when network is unavailable (offline cold start)
+      return cached || profile
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -243,12 +255,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [])
 
   const signOut = useCallback(async () => {
+    try {
+      await disablePushOnServer()
+    } catch {}
+    if (session?.user?.id) {
+      await storage.remove(KEYS.cachePrefix + 'profile:' + session.user.id)
+    }
+    await storage.remove(KEYS.offlineQueue)
     await supabase.auth.signOut({ scope: 'local' }).catch(() => {})
     setProfile(null)
     setSession(null)
     setPasswordRecovery(false)
     profileLoadedFor.current = null
-  }, [])
+  }, [session])
 
   const refreshProfile = useCallback(async () => {
     if (!session) return null

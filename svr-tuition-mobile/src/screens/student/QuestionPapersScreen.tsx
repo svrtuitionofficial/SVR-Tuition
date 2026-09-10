@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native'
+import { BackHandler, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native'
 import Svg, { Circle, Defs, LinearGradient, Line, Path, Rect, Stop } from 'react-native-svg'
 import {
   Archive,
@@ -309,6 +309,16 @@ export default function QuestionPapersScreen({ navigation }: StudentScreenProps<
 
   useEffect(() => { setSearch('') }, [current?.id])
   useEffect(() => () => { abortRef.current?.abort() }, [])
+
+  // Android hardware back press: navigate up one folder level before exiting screen
+  useEffect(() => {
+    if (crumbs.length === 0) return
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      setCrumbs((c) => c.slice(0, -1))
+      return true
+    })
+    return () => sub.remove()
+  }, [crumbs.length])
 
   const q = search.trim().toLowerCase()
   const rootList = useMemo(

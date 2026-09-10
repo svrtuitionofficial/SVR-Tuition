@@ -7,7 +7,7 @@
  */
 import { Directory, File, Paths } from 'expo-file-system'
 import { Platform } from 'react-native'
-import { absoluteApiUrl, resolveFileUrl } from './api'
+import { absoluteApiUrl, isApiOrigin, resolveFileUrl } from './api'
 import { getAccessToken } from './supabase'
 import { ENV } from './env'
 import { storage } from './storage'
@@ -57,7 +57,7 @@ export async function downloadToCache(item: DownloadItem, opts: DownloadOpts = {
   const url = item.resolveRedirect === false ? abs : await resolveFileUrl(abs)
   const token = await getAccessToken()
   const headers: Record<string, string> = {}
-  if (url.startsWith(ENV.apiUrl) && token) headers.Authorization = `Bearer ${token}`
+  if (isApiOrigin(url) && token) headers.Authorization = `Bearer ${token}`
   try {
     return await File.downloadFileAsync(url, target, {
       headers,

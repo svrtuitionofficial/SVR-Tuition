@@ -2,6 +2,7 @@ import React, { useEffect, useRef } from 'react'
 import { Animated, Easing, Platform, Pressable, StyleSheet, View } from 'react-native'
 import { createBottomTabNavigator, type BottomTabBarButtonProps, type BottomTabNavigationOptions } from '@react-navigation/bottom-tabs'
 import { createNativeStackNavigator, type NativeStackNavigationOptions } from '@react-navigation/native-stack'
+import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { AppHeader } from '../components/shell/AppHeader'
 import { Icon } from '../components/ui/Icon'
 import { useTheme } from '../theme'
@@ -204,7 +205,11 @@ const tabStyles = StyleSheet.create({
 
 function useTabOptions(role: UserRole): BottomTabNavigationOptions {
   const { colors } = useTheme()
+  const insets = useSafeAreaInsets()
   const theme = ROLE_THEME[role]
+  const bottomInset = Math.max(insets.bottom, Platform.OS === 'android' ? 6 : 20)
+  const tabHeight = (Platform.OS === 'android' ? 58 : 56) + bottomInset
+
   return {
     header: () => <AppHeader role={role} />,
     tabBarButton: (props) => <AnimatedTabButton {...props} pill={theme.soft} bar={theme.primary} />,
@@ -214,9 +219,9 @@ function useTabOptions(role: UserRole): BottomTabNavigationOptions {
       backgroundColor: colors.tabBar,
       borderTopColor: colors.border,
       borderTopWidth: StyleSheet.hairlineWidth,
-      height: Platform.OS === 'android' ? 68 : 86,
+      height: tabHeight,
       paddingTop: 4,
-      paddingBottom: Platform.OS === 'android' ? 6 : 22,
+      paddingBottom: bottomInset,
       paddingHorizontal: 4,
       shadowColor: '#0f172a',
       shadowOffset: { width: 0, height: -4 },

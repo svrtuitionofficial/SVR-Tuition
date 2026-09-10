@@ -67,6 +67,17 @@ export async function api<T = unknown>(path: string, opts: Options = {}): Promis
   }
 }
 
+/** Check if a URL has the exact same origin as the configured API URL to prevent token leakage */
+export function isApiOrigin(targetUrl: string): boolean {
+  try {
+    const target = new URL(targetUrl).origin.toLowerCase()
+    const expected = new URL(ENV.apiUrl).origin.toLowerCase()
+    return target === expected
+  } catch {
+    return false
+  }
+}
+
 /** Resolve a signed `/api/files/view?token=` style URL to an absolute URL on the backend. */
 export function absoluteApiUrl(pathOrUrl: string): string {
   if (/^https?:\/\//i.test(pathOrUrl)) return pathOrUrl
@@ -79,7 +90,7 @@ export function absoluteApiUrl(pathOrUrl: string): string {
  */
 export async function resolveFileUrl(pathOrUrl: string): Promise<string> {
   const url = absoluteApiUrl(pathOrUrl)
-  if (!url.startsWith(ENV.apiUrl)) return url
+  if (!isApiOrigin(url)) return url
   const token = await getAccessToken()
   const res = await fetch(url, { method: 'GET', headers: token ? { Authorization: `Bearer ${token}` } : {}, redirect: 'manual' as any })
   const location = res.headers.get('location') || res.headers.get('Location')

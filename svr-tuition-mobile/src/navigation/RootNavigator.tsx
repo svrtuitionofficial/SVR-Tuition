@@ -110,6 +110,13 @@ export function RootNavigator() {
     return () => sub?.remove()
   }, [role])
 
+  // Password recovery link opened while app was already running → navigate immediately to ResetPassword
+  useEffect(() => {
+    if (session && passwordRecovery && navRef.current) {
+      navRef.current.navigate('Auth' as any, { screen: 'ResetPassword' } as any)
+    }
+  }, [session, passwordRecovery])
+
   return (
     <NavigationContainer ref={navRef} theme={navTheme} linking={linking}>
       <Root.Navigator screenOptions={{ headerShown: false, animation: 'fade' }}>

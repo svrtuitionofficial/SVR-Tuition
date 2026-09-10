@@ -36,7 +36,7 @@ import {
 import { Avatar, Button, Sheet, Tap, Text } from '../ui'
 import { palette, radius, spacing, useTheme } from '../../theme'
 import { downloadAndShare, openFile } from '../../lib/files'
-import { absoluteApiUrl } from '../../lib/api'
+import { absoluteApiUrl, isApiOrigin } from '../../lib/api'
 import { getAccessToken } from '../../lib/supabase'
 import { ENV } from '../../lib/env'
 
@@ -193,7 +193,7 @@ export function ConversationView({
 
   const imageSource = (url: string) => {
     const uri = absoluteApiUrl(url)
-    return uri.startsWith(ENV.apiUrl) ? { uri, headers: authHeaders } : { uri }
+    return isApiOrigin(uri) ? { uri, headers: authHeaders } : { uri }
   }
 
   const rows = useMemo<Row[]>(() => {
