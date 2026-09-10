@@ -61,6 +61,8 @@ async function uploadToSupabase(
     homework: 'homework',
     homework_submission: 'homework',
     chat_attachment: 'chat-attachments',
+    payment_proof: 'payment-proofs',
+    material: 'homework',
     avatar: 'avatars',
   }
 
@@ -83,6 +85,8 @@ function getDrivePath(entityType: string, subPath: string): string[] {
     homework: ['Homework', subPath],
     homework_submission: ['Submissions', 'Homework', subPath],
     chat_attachment: ['Chat Attachments'],
+    payment_proof: ['Payment Proofs', subPath],
+    material: ['Class Materials', subPath],
     avatar: ['Avatars'],
   }
   return folderMap[entityType] ?? ['Uploads', subPath]

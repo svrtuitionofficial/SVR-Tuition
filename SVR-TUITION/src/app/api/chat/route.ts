@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { validateMessage } from '@/lib/chat-discipline'
+import { sendPushToUsers } from '@/lib/send-push'
 
 export async function POST(req: NextRequest) {
   try {
@@ -47,6 +48,22 @@ export async function POST(req: NextRequest) {
     if (error) {
       // Postgres triggering exceptions for time constraints will be caught here
       return NextResponse.json({ error: error.message }, { status: 403 })
+    }
+
+    // Push to the receiver (1:1 chats only). Never fails the send.
+    if (receiver_id && receiver_id !== user.id) {
+      try {
+        const { data: sender } = await supabase.from('profiles').select('full_name, role').eq('id', user.id).single()
+        const preview = data?.text ? String(data.text).slice(0, 120) : attachment_name ? `📎 ${attachment_name}` : 'Sent an attachment'
+        await sendPushToUsers([receiver_id], {
+          title: sender?.full_name || 'New message',
+          body: preview,
+          url: sender?.role === 'student' ? '/tutor/chat' : '/student/chat',
+          tag: `chat-${user.id}`,
+        })
+      } catch (pushErr) {
+        console.error('Chat push failed:', pushErr)
+      }
     }
 
     return NextResponse.json({ data })

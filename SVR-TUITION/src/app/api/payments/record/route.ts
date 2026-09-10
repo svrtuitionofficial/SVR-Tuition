@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { getClientIdentifier, getRetryAfterSeconds, ratelimit, rateLimitHeaders } from '@/lib/rate-limit';
-import { sanitizeInput, sanitizeDescription } from '@/lib/sanitize';
+import { sanitizeInput, sanitizeDescription, sanitizeUrl } from '@/lib/sanitize';
 import { logPaymentTransactionEvent } from '@/lib/google-events';
 import { runSync } from '@/lib/sheets-sync';
 import { isGoogleConfigured } from '@/lib/google-auth';
@@ -119,14 +119,57 @@ export async function POST(request: NextRequest) {
       }
 
       payingForStudentId = studentId;
+    } else if (userRole === 'tutor') {
+      // Tutors record cash/GPay collections for students enrolled in their batches.
+      if (!studentId) {
+        return NextResponse.json(
+          { error: 'studentId is required for tutor payment records' },
+          { status: 400 }
+        );
+      }
+
+      const { data: batchLinks } = await supabase
+        .from('batch_tutors')
+        .select('batch_id')
+        .eq('tutor_id', user.id);
+      const batchIds = batchLinks?.map((b) => b.batch_id) || [];
+
+      const { data: enrollment } = batchIds.length
+        ? await supabase
+            .from('enrollments')
+            .select('id')
+            .eq('student_id', studentId)
+            .eq('is_active', true)
+            .in('batch_id', batchIds)
+            .limit(1)
+            .maybeSingle()
+        : { data: null };
+
+      if (!enrollment) {
+        return NextResponse.json(
+          { error: 'Student is not enrolled in one of your batches' },
+          { status: 403 }
+        );
+      }
+
+      payingForStudentId = studentId;
     }
 
     const requested = typeof requestedStatus === 'string' ? requestedStatus : null;
     const normalizedRequestedStatus = normalizeAdminRecordStatus(requested);
+    const isStaff = userRole === 'admin' || userRole === 'tutor';
 
-    if (userRole === 'admin' && requested && !normalizedRequestedStatus) {
+    if (isStaff && requested && !normalizedRequestedStatus) {
       return NextResponse.json(
         { error: 'Invalid status. Use pending, paid, failed, or refunded.' },
+        { status: 400 }
+      );
+    }
+
+    // Tutors collect in person: default to paid (unverified), but only paid/pending allowed.
+    if (userRole === 'tutor' && normalizedRequestedStatus && !['paid', 'pending'].includes(normalizedRequestedStatus)) {
+      return NextResponse.json(
+        { error: 'Tutors may only record paid or pending payments' },
         { status: 400 }
       );
     }
@@ -134,9 +177,21 @@ export async function POST(request: NextRequest) {
     const finalStatus =
       userRole === 'admin' && normalizedRequestedStatus
         ? normalizedRequestedStatus
-        : 'pending';
+        : userRole === 'tutor'
+          ? normalizedRequestedStatus || 'paid'
+          : 'pending';
     const nowIso = new Date().toISOString();
     const isPaidLikeStatus = isPaidLikePaymentStatus(finalStatus);
+
+    // Optional collection date (YYYY-MM-DD) and GPay screenshot URL from staff.
+    const paidAtInput = typeof body.paidAt === 'string' ? body.paidAt.trim() : '';
+    const paidAtDate = /^\d{4}-\d{2}-\d{2}$/.test(paidAtInput) ? new Date(`${paidAtInput}T12:00:00+05:30`) : null;
+    const paidAtIso = isPaidLikeStatus
+      ? paidAtDate && !Number.isNaN(paidAtDate.getTime()) && paidAtDate.getTime() <= Date.now()
+        ? paidAtDate.toISOString()
+        : nowIso
+      : null;
+    const proofUrl = isStaff ? sanitizeUrl(typeof body.proofUrl === 'string' ? body.proofUrl : null) : null;
 
     // Generate a unique reference ID
     const referenceId = `SVR${Date.now()}${Math.random().toString(36).substr(2, 4).toUpperCase()}`;
@@ -155,7 +210,8 @@ export async function POST(request: NextRequest) {
         reference_id: referenceId,
         transaction_id: transactionId ? sanitizeInput(transactionId) : null,
         description: description ? sanitizeDescription(description) : null,
-        paid_at: isPaidLikeStatus ? nowIso : null,
+        paid_at: paidAtIso,
+        proof_url: proofUrl,
         verified_by: userRole === 'admin' && finalStatus !== 'pending' ? user.id : null,
         verified_at: userRole === 'admin' && finalStatus !== 'pending' ? nowIso : null,
         created_at: nowIso
@@ -173,7 +229,7 @@ export async function POST(request: NextRequest) {
 
     await logPaymentTransactionEvent({
       event: 'payment_created',
-      source: userRole === 'admin' ? 'admin_manual' : 'api_record',
+      source: userRole === 'admin' ? 'admin_manual' : userRole === 'tutor' ? 'tutor_manual' : 'api_record',
       paymentId: payment.id,
       studentId: payment.student_id,
       paidBy: payment.paid_by,
@@ -363,7 +419,8 @@ export async function PATCH(request: NextRequest) {
       .eq('id', user.id)
       .single();
 
-    if (profile?.role !== 'admin') {
+    const role = profile?.role;
+    if (role !== 'admin' && role !== 'tutor') {
       return NextResponse.json(
         { error: 'Admin access required' },
         { status: 403 }
@@ -390,16 +447,27 @@ export async function PATCH(request: NextRequest) {
       );
     }
 
+    // Tutors may only edit their own unverified entries within 24h (RLS enforces the same).
+    if (role === 'tutor') {
+      const editable = await tutorEditableEntry(supabase, paymentId, user.id);
+      if (!editable.ok) return NextResponse.json({ error: editable.error }, { status: editable.status });
+    }
+
     const updates: any = {};
     if (amount !== undefined) updates.amount = Number(amount);
     if (month !== undefined) updates.month = month ? Number(month) : null;
     if (year !== undefined) updates.year = Number(year);
-    if (studentId !== undefined) updates.student_id = studentId;
+    if (studentId !== undefined && role === 'admin') updates.student_id = studentId;
     if (paymentMethod !== undefined) updates.payment_method = sanitizeInput(paymentMethod);
     if (transactionId !== undefined) updates.transaction_id = transactionId ? sanitizeInput(transactionId) : null;
     if (description !== undefined) updates.description = description ? sanitizeDescription(description) : null;
-    
-    if (requestedStatus !== undefined) {
+    if (typeof body.proofUrl === 'string' || body.proofUrl === null) updates.proof_url = sanitizeUrl(body.proofUrl);
+    if (typeof body.paidAt === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.paidAt)) {
+      const d = new Date(`${body.paidAt}T12:00:00+05:30`);
+      if (!Number.isNaN(d.getTime()) && d.getTime() <= Date.now()) updates.paid_at = d.toISOString();
+    }
+
+    if (requestedStatus !== undefined && role === 'admin') {
       const normalizedStatus = normalizeAdminRecordStatus(requestedStatus);
       if (requestedStatus && !normalizedStatus) {
         return NextResponse.json(
@@ -437,7 +505,7 @@ export async function PATCH(request: NextRequest) {
 
     await logPaymentTransactionEvent({
       event: 'payment_updated',
-      source: 'admin_edit',
+      source: role === 'admin' ? 'admin_edit' : 'tutor_manual',
       paymentId: payment.id,
       studentId: payment.student_id,
       paidBy: payment.paid_by,
@@ -475,5 +543,82 @@ export async function PATCH(request: NextRequest) {
       { error: 'Internal server error' },
       { status: 500 }
     );
+  }
+}
+
+const TUTOR_EDIT_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+async function tutorEditableEntry(
+  supabase: NonNullable<Awaited<ReturnType<typeof createClient>>>,
+  paymentId: string,
+  tutorId: string
+): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
+  const { data: existing } = await supabase
+    .from('payments')
+    .select('id, paid_by, verified_by, created_at')
+    .eq('id', paymentId)
+    .maybeSingle();
+  if (!existing) return { ok: false, status: 404, error: 'Payment not found' };
+  if (existing.paid_by !== tutorId) return { ok: false, status: 403, error: 'You can only change entries you recorded' };
+  if (existing.verified_by) return { ok: false, status: 403, error: 'Entry already verified by admin' };
+  if (Date.now() - new Date(existing.created_at).getTime() > TUTOR_EDIT_WINDOW_MS) {
+    return { ok: false, status: 403, error: 'Entries can only be changed within 24 hours. Ask admin.' };
+  }
+  return { ok: true };
+}
+
+/**
+ * Delete a payment record. Admin: any. Tutor: own unverified entry within 24h (undo).
+ */
+export async function DELETE(request: NextRequest) {
+  try {
+    const supabase = await createClient();
+    if (!supabase) {
+      return NextResponse.json({ error: 'Service unavailable' }, { status: 503 });
+    }
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) {
+      return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
+    }
+
+    const { data: profile } = await supabase.from('profiles').select('role').eq('id', user.id).single();
+    const role = profile?.role;
+    if (role !== 'admin' && role !== 'tutor') {
+      return NextResponse.json({ error: 'Admin access required' }, { status: 403 });
+    }
+
+    const paymentId = new URL(request.url).searchParams.get('paymentId');
+    if (!paymentId) {
+      return NextResponse.json({ error: 'paymentId is required' }, { status: 400 });
+    }
+
+    if (role === 'tutor') {
+      const editable = await tutorEditableEntry(supabase, paymentId, user.id);
+      if (!editable.ok) return NextResponse.json({ error: editable.error }, { status: editable.status });
+    }
+
+    const { data: deleted, error } = await supabase
+      .from('payments')
+      .delete()
+      .eq('id', paymentId)
+      .select('id, student_id, amount')
+      .maybeSingle();
+
+    if (error) {
+      console.error('Error deleting payment:', error);
+      return NextResponse.json({ error: 'Failed to delete payment' }, { status: 500 });
+    }
+    if (!deleted) {
+      return NextResponse.json({ error: 'Payment not found' }, { status: 404 });
+    }
+
+    if (isGoogleConfigured()) {
+      await Promise.allSettled([runSync('payments'), runSync('dashboard')]);
+    }
+
+    return NextResponse.json({ success: true, deleted: deleted.id });
+  } catch (error) {
+    console.error('Payment delete error:', error);
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }
 }

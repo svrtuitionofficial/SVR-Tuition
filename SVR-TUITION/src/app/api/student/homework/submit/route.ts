@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient as createServerClient } from '@/lib/supabase/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { sanitizeUUID } from '@/lib/sanitize'
+import { sendPushToUsers } from '@/lib/send-push'
 
 type SubmitHomeworkBody = {
   homeworkId?: string
@@ -109,6 +110,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: updateError?.message || 'Failed to update submission' }, { status: 500 })
     }
 
+    await notifyBatchTutors(writeClient, homework.batch_id, user.id, homeworkId, true)
     return NextResponse.json({ data: updatedSubmission })
   }
 
@@ -127,5 +129,28 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: createError?.message || 'Failed to create submission' }, { status: 500 })
   }
 
+  await notifyBatchTutors(writeClient, homework.batch_id, user.id, homeworkId, false)
   return NextResponse.json({ data: createdSubmission }, { status: 201 })
+}
+
+/** Push + in-app notification to every tutor of the batch. Never fails the submission. */
+async function notifyBatchTutors(client: any, batchId: string | null, studentId: string, homeworkId: string, resubmit: boolean) {
+  if (!batchId) return
+  try {
+    const [{ data: tutors }, { data: student }, { data: hw }] = await Promise.all([
+      client.from('batch_tutors').select('tutor_id').eq('batch_id', batchId),
+      client.from('profiles').select('full_name').eq('id', studentId).single(),
+      client.from('homework').select('title').eq('id', homeworkId).single(),
+    ])
+    const tutorIds: string[] = (tutors || []).map((t: { tutor_id: string }) => t.tutor_id)
+    if (tutorIds.length === 0) return
+    const title = resubmit ? 'Homework resubmitted' : 'New homework submission'
+    const message = `${student?.full_name || 'A student'} submitted "${hw?.title || 'homework'}"`
+    await client.from('notifications').insert(
+      tutorIds.map((id) => ({ user_id: id, sender_id: studentId, sender_name: student?.full_name || null, title, message, type: 'homework', priority: 'normal', related_id: homeworkId, read: false }))
+    )
+    await sendPushToUsers(tutorIds, { title, body: message, url: '/tutor/homework', tag: 'homework-submission' })
+  } catch (err) {
+    console.error('notifyBatchTutors failed:', err)
+  }
 }
