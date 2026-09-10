@@ -42,6 +42,9 @@ svr-tuition-*.json
 *.key
 *.mobileprovision
 *.pem
+*.der
+certificates.zip
+*.zip
 
 # Release Artifacts
 *.aab
