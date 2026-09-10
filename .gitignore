@@ -57,3 +57,11 @@ Thumbs.db
 **/.git_backup_*
 svr-tuition-mobile/.git/
 SVR-TUITION/.git/
+
+# Agent Skills & IDE Local Customizations
+.agents/
+**/.agents/
+.claude/
+**/.claude/
+skills-lock.json
+**/skills-lock.json
