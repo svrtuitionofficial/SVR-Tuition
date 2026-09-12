@@ -52,8 +52,41 @@ export function generatePhonePeLink(payment: PaymentDetails): string {
   return `phonepe://pay?${params({ pa: UPI_CONFIG.merchantId, pn: UPI_CONFIG.merchantName, am: payment.amount.toFixed(2), cu: UPI_CONFIG.currency, tn: `Fee payment - ${payment.description}` })}`
 }
 
+export function buildPhonePeDeepLink(options: GPayDeepLinkOptions = {}): string {
+  const p: Record<string, string> = {
+    pa: UPI_CONFIG.merchantId,
+    pn: UPI_CONFIG.merchantName,
+    cu: UPI_CONFIG.currency,
+    tn: options.transactionNote || 'Fee payment - SVR Tuition',
+  }
+  if (typeof options.amountRupees === 'number' && options.amountRupees > 0) p.am = options.amountRupees.toFixed(2)
+  return `phonepe://pay?${params(p)}`
+}
+
 export function generatePaytmLink(payment: PaymentDetails): string {
   return `paytmmp://pay?${params({ pa: UPI_CONFIG.merchantId, pn: UPI_CONFIG.merchantName, am: payment.amount.toFixed(2), cu: UPI_CONFIG.currency, tn: `Fee payment - ${payment.description}` })}`
+}
+
+export function buildPaytmDeepLink(options: GPayDeepLinkOptions = {}): string {
+  const p: Record<string, string> = {
+    pa: UPI_CONFIG.merchantId,
+    pn: UPI_CONFIG.merchantName,
+    cu: UPI_CONFIG.currency,
+    tn: options.transactionNote || 'Fee payment - SVR Tuition',
+  }
+  if (typeof options.amountRupees === 'number' && options.amountRupees > 0) p.am = options.amountRupees.toFixed(2)
+  return `paytmmp://pay?${params(p)}`
+}
+
+export function buildGenericUpiLink(options: GPayDeepLinkOptions = {}): string {
+  const p: Record<string, string> = {
+    pa: UPI_CONFIG.merchantId,
+    pn: UPI_CONFIG.merchantName,
+    cu: UPI_CONFIG.currency,
+    tn: options.transactionNote || 'Fee payment - SVR Tuition',
+  }
+  if (typeof options.amountRupees === 'number' && options.amountRupees > 0) p.am = options.amountRupees.toFixed(2)
+  return `upi://pay?${params(p)}`
 }
 
 export function formatINR(amount: number): string {

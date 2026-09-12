@@ -200,6 +200,7 @@ export default function PaymentsScreen({ route }: StudentScreenProps<'StudentPay
         paymentId={confirmFor?.id ?? null}
         paymentLabel={confirmFor ? paymentLabelOf(confirmFor) : ''}
         dueAmountPaise={confirmFor?.amount ?? 0}
+        studentLabel={data?.studentInfo?.full_name || profile?.full_name || 'Student'}
         onClose={() => setConfirmFor(null)}
         onOpenGPayAgain={() => confirmFor && openUpiLink(buildGPayDeepLink({ amountRupees: confirmFor.amount / 100, transactionNote: paymentNoteOf(confirmFor) }))}
         onSaved={refetch}

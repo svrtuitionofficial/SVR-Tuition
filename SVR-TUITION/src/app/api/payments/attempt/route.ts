@@ -62,10 +62,12 @@ export async function POST(request: NextRequest) {
     const rawTransactionId = typeof body.transactionId === 'string' ? body.transactionId : '';
     const rawPaidAt = typeof body.paidAt === 'string' ? body.paidAt : '';
     const rawAmountPaid = typeof body.amountPaid === 'number' ? body.amountPaid : null;
+    const rawProofUrl = typeof body.proofUrl === 'string' ? body.proofUrl : '';
+    const proofUrl = rawProofUrl.trim() ? sanitizeInput(rawProofUrl.trim()) : null;
 
-    if (!paymentId || !rawTransactionId.trim()) {
+    if (!paymentId || (!rawTransactionId.trim() && !proofUrl)) {
       return NextResponse.json(
-        { error: 'paymentId and transactionId are required' },
+        { error: 'paymentId and either transactionId or payment screenshot are required' },
         { status: 400 }
       );
     }
@@ -122,7 +124,7 @@ export async function POST(request: NextRequest) {
     }
     const adminDb = adminClient as any;
 
-    const transactionId = sanitizeInput(rawTransactionId.trim());
+    const transactionId = rawTransactionId.trim() ? sanitizeInput(rawTransactionId.trim()) : (proofUrl ? 'UPI-RECEIPT' : '');
     const parsedAmount = Number(rawAmountPaid);
     const amountPaid = Number.isFinite(parsedAmount) && parsedAmount > 0
       ? Math.round(parsedAmount)
@@ -150,7 +152,7 @@ export async function POST(request: NextRequest) {
         paid_at: paidAt,
       })
       .eq('id', payment.id)
-      .select('id, student_id, amount, status, transaction_id, payment_method, paid_at, reference_id, month, year, paid_by, updated_at')
+      .select('id, student_id, amount, status, transaction_id, payment_method, paid_at, reference_id, month, year, paid_by, updated_at, proof_url')
       .single();
 
     if (updateError || !updatedPayment) {
