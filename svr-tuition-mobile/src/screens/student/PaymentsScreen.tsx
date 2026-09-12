@@ -64,11 +64,8 @@ export default function PaymentsScreen({ route }: StudentScreenProps<'StudentPay
     }
   }, [payments, yearFilter, currentYear])
 
-  const payNow = async (p: Payment) => {
+  const payNow = (p: Payment) => {
     setConfirmFor(p)
-    toast.info('Opening UPI app for payment. Submit UTR details here after completion.')
-    const ok = await openUpiLink(buildGPayDeepLink({ amountRupees: p.amount / 100, transactionNote: paymentNoteOf(p) }))
-    if (!ok) toast.error('No UPI app found on this device.')
   }
   // Fee-reminder push tap ('/student/payments?pay=<id>'): open the UPI app for that bill once, using fresh (non-cached) data.
   useEffect(() => {
@@ -137,7 +134,7 @@ export default function PaymentsScreen({ route }: StudentScreenProps<'StudentPay
                 <View style={{ flex: 1 }}>
                   <Text variant="small" style={{ color: palette.amber[700], letterSpacing: 1, fontWeight: '700' }}>OUTSTANDING BALANCE</Text>
                   <Text variant="heading" style={{ color: palette.amber[700], fontWeight: '800' }}>{formatRupees(d.pendingAmount)} Total Due</Text>
-                  <Text variant="small" tone="muted">{d.pending.length} pending bill{d.pending.length === 1 ? '' : 's'} • Pay to {UPI_CONFIG.merchantPhone}</Text>
+                  <Text variant="small" tone="muted">{d.pending.length} pending bill{d.pending.length === 1 ? '' : 's'} • 1-Tap UPI / QR payment with 0% extra fee</Text>
                 </View>
                 <Button title="Pay Now" size="sm" onPress={() => payNow(d.pending[0])} style={{ backgroundColor: palette.amber[600] }} />
               </View>
