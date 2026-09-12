@@ -1,8 +1,11 @@
 import React, { useState } from 'react'
 import { Pressable, StyleSheet, View } from 'react-native'
-import { ArrowDownRight, ArrowUpRight, BarChart3, Download, RefreshCw, TrendingDown, TrendingUp } from 'lucide-react-native'
-import { Card, CardHeader, ErrorState, LoadingState, Screen, Text, useToast, Button } from '../../components/ui'
+import { ArrowDownRight, ArrowUpRight, BarChart3, Download, MessageCircleQuestionMark, RefreshCw, Send, ShieldAlert, TrendingDown, TrendingUp } from 'lucide-react-native'
+import { Badge, Card, CardHeader, ErrorState, LoadingState, Screen, Text, useToast, Button } from '../../components/ui'
 import { useAsyncData } from '../../hooks/useAsyncData'
+import { api, ApiError } from '../../lib/api'
+import { loadChurnRisk, type StudentRisk } from '../../lib/churn-risk'
+import { confirm } from '../../lib/confirm'
 import { formatRupees, getTodayIST } from '../../lib/date-utils'
 import { supabase } from '../../lib/supabase'
 import type { AdminScreenProps } from '../../navigation/types'
@@ -54,12 +57,37 @@ async function loadAnalytics(): Promise<Data> {
   }
 }
 
-export default function AnalyticsScreen(_props: AdminScreenProps<'AdminAnalytics'>) {
+async function loadRisk(): Promise<{ risks: StudentRisk[]; names: Record<string, string> }> {
+  const risks = await loadChurnRisk()
+  const ids = risks.map((r) => r.studentId)
+  const names: Record<string, string> = {}
+  for (let i = 0; i < ids.length; i += 200) {
+    const { data } = await supabase.from('profiles').select('id, full_name, email').in('id', ids.slice(i, i + 200))
+    for (const p of data || []) names[p.id] = p.full_name || p.email
+  }
+  return { risks, names }
+}
+
+export default function AnalyticsScreen({ navigation }: AdminScreenProps<'AdminAnalytics'>) {
   const { colors, isDark } = useTheme()
   const toast = useToast()
   const { data, loading, refreshing, error, refresh, refetch } = useAsyncData<Data>(loadAnalytics, { cacheKey: 'admin-analytics' })
+  const risk = useAsyncData(loadRisk, { cacheKey: 'admin-churn-risk' })
   const [refreshingAnalytics, setRefreshingAnalytics] = useState(false)
   const [exporting, setExporting] = useState<ExportType | null>(null)
+  const [showAllRisk, setShowAllRisk] = useState(false)
+  const [sendingDigest, setSendingDigest] = useState(false)
+
+  const sendDigest = async () => {
+    if (!(await confirm('Send this week\'s progress digest (attendance, homework, tests, fees) to every student and linked parent now? It also goes out automatically every Sunday.', { title: 'Send weekly digest', confirmLabel: 'Send now' }))) return
+    setSendingDigest(true)
+    try {
+      const r = await api<{ students?: number; notifications?: number; pushSent?: number }>('/api/admin/engagement', { body: { job: 'digest' } })
+      toast.success(`Digest sent for ${r.students ?? 0} student(s): ${r.notifications ?? 0} alerts, ${r.pushSent ?? 0} push delivered`)
+    } catch (e) {
+      toast.error(e instanceof ApiError && e.message ? e.message : 'Failed to send weekly digest')
+    } finally { setSendingDigest(false) }
+  }
 
   const refreshAnalytics = async () => {
     setRefreshingAnalytics(true)
@@ -98,7 +126,7 @@ export default function AnalyticsScreen(_props: AdminScreenProps<'AdminAnalytics
   )
 
   return (
-    <Screen refreshing={refreshing} onRefresh={refresh}>
+    <Screen refreshing={refreshing} onRefresh={() => { risk.refetch(); return refresh() }}>
       <View style={[styles.hero, { backgroundColor: palette.cyan[600] }]}>
         <Text variant="small" tone="inverse" style={{ letterSpacing: 1 }}>ADMIN INSIGHTS</Text>
         <View style={styles.rowGap}><BarChart3 size={22} color={palette.white} /><Text variant="title" tone="inverse">Analytics Dashboard</Text></View>
@@ -137,6 +165,38 @@ export default function AnalyticsScreen(_props: AdminScreenProps<'AdminAnalytics
             <Text variant="small" tone="muted" style={{ marginTop: spacing.sm }}>Pending Payments</Text>
             <Text variant="heading">{s.pendingPayments}</Text>
             <View style={[styles.note, { borderColor: colors.border }]}><Text variant="small" tone="muted">Run reminders from the Payments page to follow up with students who still have unpaid fees.</Text></View>
+          </Card>
+
+          <Card>
+            <CardHeader title="Dropout Risk Radar" subtitle="Attendance drop, missed homework, low scores, overdue fees" right={risk.data ? <Badge label={`${risk.data.risks.length} flagged`} tone={risk.data.risks.length ? 'warning' : 'success'} /> : undefined} />
+            {risk.loading && !risk.data ? <LoadingState label="Scanning students..." /> : risk.error && !risk.data ? (
+              <Text variant="small" tone="muted">Could not compute risk right now. Pull to refresh.</Text>
+            ) : !risk.data?.risks.length ? (
+              <Text variant="small" tone="muted">No students show warning signs. 🎉</Text>
+            ) : (
+              <View style={{ gap: spacing.sm }}>
+                {(showAllRisk ? risk.data.risks : risk.data.risks.slice(0, 8)).map((r) => {
+                  const high = r.flags.length >= 2
+                  return (
+                    <View key={r.studentId} style={[styles.riskRow, { borderColor: colors.border }]}>
+                      <ShieldAlert size={18} color={high ? palette.rose[500] : palette.amber[500]} />
+                      <View style={{ flex: 1 }}>
+                        <Text variant="label" numberOfLines={1}>{risk.data!.names[r.studentId] || 'Student'}</Text>
+                        <Text variant="small" tone="muted">{r.reasons.join(' · ')}</Text>
+                      </View>
+                      <Badge label={high ? 'High' : 'Watch'} tone={high ? 'destructive' : 'warning'} />
+                    </View>
+                  )
+                })}
+                {risk.data.risks.length > 8 ? <Button title={showAllRisk ? 'Show fewer' : `Show all ${risk.data.risks.length}`} size="sm" variant="ghost" onPress={() => setShowAllRisk((v) => !v)} /> : null}
+              </View>
+            )}
+          </Card>
+
+          <Card style={{ gap: spacing.sm }}>
+            <CardHeader title="Parent Engagement" subtitle="Weekly digest goes out automatically every Sunday 9 AM" />
+            <Button title={sendingDigest ? 'Sending...' : 'Send weekly digest now'} variant="outline" onPress={sendDigest} loading={sendingDigest} disabled={sendingDigest} icon={<Send size={16} color={colors.foreground} />} />
+            <Button title="Doubt Desk & reply times" variant="outline" onPress={() => navigation.navigate('Doubts')} icon={<MessageCircleQuestionMark size={16} color={colors.foreground} />} />
           </Card>
 
           <Card>
@@ -192,4 +252,5 @@ const styles = StyleSheet.create({
   exportBtn: { flexGrow: 1, flexBasis: '30%', alignItems: 'center', padding: spacing.md, borderRadius: radius.md, borderWidth: 1, gap: 2, minHeight: 72 },
   trendRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 6, borderBottomWidth: StyleSheet.hairlineWidth },
   cell: { flex: 1 },
+  riskRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingVertical: spacing.sm, borderBottomWidth: StyleSheet.hairlineWidth },
 })

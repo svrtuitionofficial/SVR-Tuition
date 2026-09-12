@@ -1,16 +1,18 @@
-import React, { useState } from 'react'
-import { StyleSheet, View } from 'react-native'
-import { Calendar, ClipboardCheck, Megaphone, Users } from 'lucide-react-native'
-import { Button, Card, EmptyState, ErrorState, Screen, SkeletonList, Text } from '../../components/ui'
+import React, { useMemo, useState } from 'react'
+import { Pressable, StyleSheet, View } from 'react-native'
+import { AlertTriangle, Calendar, ChevronRight, ClipboardCheck, Megaphone, Users } from 'lucide-react-native'
+import { Badge, Button, Card, EmptyState, ErrorState, Screen, SkeletonList, Text } from '../../components/ui'
 import { BatchMessageSheet } from './components/BatchMessageSheet'
 import { useAuth } from '../../auth/AuthProvider'
 import { useAsyncData } from '../../hooks/useAsyncData'
+import { loadChurnRisk, type StudentRisk } from '../../lib/churn-risk'
 import { supabase } from '../../lib/supabase'
 import type { TutorScreenProps } from '../../navigation/types'
 import { palette, radius, spacing, useTheme } from '../../theme'
 import type { Batch } from '../../types/database'
 
-type BatchWithCount = Batch & { student_count: number }
+type BatchWithCount = Batch & { student_count: number; student_ids?: string[] }
+type RiskRow = StudentRisk & { name: string }
 
 function scheduleLabel(schedule: unknown): string {
   const s = (schedule || {}) as { days?: string[]; time?: string }
@@ -19,7 +21,7 @@ function scheduleLabel(schedule: unknown): string {
 }
 
 export default function BatchesScreen({ navigation }: TutorScreenProps<'TutorBatches'>) {
-  const { colors } = useTheme()
+  const { colors, isDark } = useTheme()
   const { profile } = useAuth()
   const uid = profile!.id
   const [messageBatch, setMessageBatch] = useState<Batch | null>(null)
@@ -31,13 +33,23 @@ export default function BatchesScreen({ navigation }: TutorScreenProps<'TutorBat
     if (ids.length === 0) return []
     const [{ data: batches, error: bErr }, { data: enr }] = await Promise.all([
       supabase.from('batches').select('*').in('id', ids).order('name'),
-      supabase.from('enrollments').select('batch_id').in('batch_id', ids).eq('is_active', true),
+      supabase.from('enrollments').select('batch_id, student_id').in('batch_id', ids).eq('is_active', true),
     ])
     if (bErr) throw bErr
-    const counts = new Map<string, number>()
-    for (const e of enr || []) counts.set(e.batch_id, (counts.get(e.batch_id) || 0) + 1)
-    return (batches || []).map((b) => ({ ...(b as Batch), student_count: counts.get(b.id) || 0 }))
+    const roster = new Map<string, string[]>()
+    for (const e of enr || []) roster.set(e.batch_id, [...(roster.get(e.batch_id) || []), e.student_id])
+    return (batches || []).map((b) => ({ ...(b as Batch), student_count: roster.get(b.id)?.length || 0, student_ids: roster.get(b.id) || [] }))
   }, { cacheKey: `tutor-batches:${uid}`, deps: [uid] })
+
+  // Dropout radar for this tutor's students; loads after the roster so batch cards paint first.
+  const allIds = useMemo(() => [...new Set((data || []).flatMap((b) => b.student_ids || []))].sort(), [data])
+  const risk = useAsyncData<RiskRow[]>(async () => {
+    const risks = await loadChurnRisk(allIds)
+    const ids = risks.map((r) => r.studentId)
+    const { data: profs } = ids.length ? await supabase.from('profiles').select('id, full_name, email').in('id', ids) : { data: [] as { id: string; full_name: string | null; email: string }[] }
+    const names = new Map((profs || []).map((p) => [p.id, p.full_name || p.email]))
+    return risks.map((r) => ({ ...r, name: names.get(r.studentId) || 'Student' }))
+  }, { cacheKey: `tutor-risk:${uid}`, deps: [allIds.join(',')], enabled: allIds.length > 0 })
 
   return (
     <Screen refreshing={refreshing} onRefresh={refresh}>
@@ -54,6 +66,22 @@ export default function BatchesScreen({ navigation }: TutorScreenProps<'TutorBat
           {b.description ? <Text variant="caption" tone="muted" style={{ marginTop: 4 }}>{b.description}</Text> : null}
           <View style={[styles.row, { marginTop: spacing.md }]}><Users size={16} color={colors.mutedForeground} /><Text variant="caption">{b.student_count} students</Text></View>
           <View style={styles.row}><Calendar size={16} color={colors.mutedForeground} /><Text variant="caption" style={{ flex: 1 }}>{scheduleLabel(b.schedule)}</Text></View>
+          {(() => {
+            const atRisk = (risk.data || []).filter((r) => b.student_ids?.includes(r.studentId))
+            if (!atRisk.length) return null
+            return (
+              <View style={[styles.risk, { backgroundColor: isDark ? 'rgba(245,158,11,0.1)' : palette.amber[50], borderColor: isDark ? 'rgba(245,158,11,0.35)' : palette.amber[200] }]}>
+                <View style={styles.row}><AlertTriangle size={14} color={palette.amber[600]} /><Text variant="label" style={{ color: isDark ? palette.amber[400] : palette.amber[700] }}>{atRisk.length} student{atRisk.length === 1 ? '' : 's'} may need mentoring</Text></View>
+                {atRisk.slice(0, 5).map((r) => (
+                  <Pressable key={r.studentId} onPress={() => navigation.navigate('TutorChat', { studentId: r.studentId, studentName: r.name })} accessibilityRole="button" accessibilityLabel={`Message ${r.name}`} style={styles.riskRow}>
+                    <Badge label={r.name} tone={r.flags.length >= 2 ? 'destructive' : 'warning'} style={{ maxWidth: '45%' }} />
+                    <Text variant="small" tone="muted" style={{ flex: 1 }} numberOfLines={2}>{r.reasons.join(' · ')}</Text>
+                    <ChevronRight size={14} color={colors.mutedForeground} />
+                  </Pressable>
+                ))}
+              </View>
+            )
+          })()}
           <View style={[styles.row, { marginTop: spacing.md, gap: spacing.sm }]}>
             <Button title="Mark Attendance" size="sm" onPress={() => navigation.navigate('TutorAttendance', { batchId: b.id })} icon={<ClipboardCheck size={16} color={palette.white} />} style={{ flex: 1 }} />
             <Button title="Message Batch" size="sm" variant="outline" onPress={() => setMessageBatch(b)} icon={<Megaphone size={16} color={colors.foreground} />} style={{ flex: 1 }} />
@@ -68,4 +96,6 @@ export default function BatchesScreen({ navigation }: TutorScreenProps<'TutorBat
 
 const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginTop: 4 },
+  risk: { marginTop: spacing.md, padding: spacing.sm, borderRadius: radius.md, borderWidth: 1, gap: 4 },
+  riskRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingVertical: 4 },
 })

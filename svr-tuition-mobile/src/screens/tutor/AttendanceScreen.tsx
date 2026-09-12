@@ -1,11 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Pressable, StyleSheet, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import { AlertCircle, Calendar, Check, Clock, RefreshCcw, Save, Search, Users, X } from 'lucide-react-native'
-import { Button, Card, DateField, Input, LoadingState, Screen, Segmented, Select, Text, useToast } from '../../components/ui'
+import { AlertCircle, BellRing, Calendar, Check, Clock, MessageCircle, RefreshCcw, Save, Search, Users, X } from 'lucide-react-native'
+import { Button, Card, DateField, Input, LoadingState, Screen, Segmented, Select, Sheet, Text, useToast } from '../../components/ui'
 import { useAuth } from '../../auth/AuthProvider'
 import { isOnlineNow } from '../../hooks/useOnline'
+import { api } from '../../lib/api'
 import { supabase } from '../../lib/supabase'
+import { openWhatsApp, toWhatsAppNumber } from '../../lib/whatsapp'
 import { onQueueEvent, sendOrQueue } from '../../lib/offline-queue'
 import { storage, KEYS } from '../../lib/storage'
 import { getTodayIST } from '../../lib/date-utils'
@@ -14,7 +16,7 @@ import type { TutorScreenProps } from '../../navigation/types'
 import { palette, radius, spacing, TOUCH_TARGET, useTheme } from '../../theme'
 import type { AttendanceStatus, Batch, Profile } from '../../types/database'
 
-type StudentAttendance = { id: string; full_name: string | null; email: string; status: AttendanceStatus }
+type StudentAttendance = { id: string; full_name: string | null; email: string; status: AttendanceStatus; phone?: string | null }
 type AttendanceFilter = 'all' | AttendanceStatus
 type Cached = { students: StudentAttendance[]; initialStatusByStudent: Record<string, AttendanceStatus>; savedAt: string | null }
 
@@ -64,6 +66,8 @@ export default function AttendanceScreen({ route }: TutorScreenProps<'TutorAtten
   const [refreshing, setRefreshing] = useState(false)
   // Dashboard "Quick mark": pre-set everyone present once, tutor only unticks absentees.
   const presetApplied = useRef(false)
+  const [absentAlert, setAbsentAlert] = useState<StudentAttendance[] | null>(null)
+  const [alerting, setAlerting] = useState(false)
 
   const cacheKey = `${KEYS.cachePrefix}attendance:${userId}:${selectedBatch}:${selectedDate}`
 
@@ -105,7 +109,7 @@ export default function AttendanceScreen({ route }: TutorScreenProps<'TutorAtten
     const { data: existing } = await supabase.from('attendance').select('student_id, status').eq('batch_id', selectedBatch).eq('date', selectedDate)
     const attendanceMap = new Map((existing || []).map((a) => [a.student_id, a.status as AttendanceStatus]))
     const list: StudentAttendance[] = (profiles as Profile[])
-      .map((p) => ({ id: p.id, full_name: p.full_name, email: p.email, status: attendanceMap.get(p.id) || 'absent' }))
+      .map((p) => ({ id: p.id, full_name: p.full_name, email: p.email, status: attendanceMap.get(p.id) || 'absent', phone: p.father_phone || p.mother_phone || p.phone }))
       .sort((a, b) => (a.full_name || a.email).toLowerCase().localeCompare((b.full_name || b.email).toLowerCase()))
     const map = buildStatusMap(list)
     resetRoster(list, map, null)
@@ -171,6 +175,46 @@ export default function AttendanceScreen({ route }: TutorScreenProps<'TutorAtten
     toast.success('Unsaved changes discarded')
   }
 
+  // Absentee alert: after saving today's sheet, offer 1-tap WhatsApp / push to each absent student's family (once per student per day).
+  const alertKey = `absent-alerts:${selectedBatch}:${selectedDate}`
+  const absenceText = (s: StudentAttendance) => {
+    const day = new Date(`${selectedDate}T12:00:00`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })
+    const batchName = batches.find((b) => b.id === selectedBatch)?.name ?? 'class'
+    return `Dear Parent, ${s.full_name || 'your ward'} was marked absent today (${day}) for ${batchName} at SVR Tuition. Please reach out if this is unexpected.`
+  }
+  const markAlerted = async (ids: string[]) => {
+    const done = await storage.getJSON<string[]>(alertKey, [])
+    await storage.setJSON(alertKey, [...new Set([...done, ...ids])])
+    setAbsentAlert((prev) => { const next = (prev || []).filter((s) => !ids.includes(s.id)); return next.length ? next : null })
+  }
+  const promptAbsentees = async (list: StudentAttendance[]) => {
+    if (selectedDate !== today) return
+    const done = new Set(await storage.getJSON<string[]>(alertKey, []))
+    const absentees = list.filter((s) => s.status === 'absent' && !done.has(s.id))
+    if (absentees.length) setAbsentAlert(absentees)
+  }
+  const whatsappFamily = async (s: StudentAttendance) => {
+    if (await openWhatsApp(s.phone, absenceText(s))) await markAlerted([s.id])
+    else toast.error('No parent phone number on this profile')
+  }
+  const pushAllFamilies = async () => {
+    const list = absentAlert || []
+    setAlerting(true)
+    const sent: string[] = []
+    let lastError = ''
+    for (const s of list) {
+      try {
+        await api('/api/notifications/send', { body: { title: 'Absence alert', message: absenceText(s), recipients: `family:${s.id}`, type: 'class', priority: 'high' } })
+        sent.push(s.id)
+      } catch (e) {
+        lastError = e instanceof Error ? e.message : 'Request failed'
+      }
+    }
+    setAlerting(false)
+    if (sent.length) { await markAlerted(sent); toast.success(`Alert sent to ${sent.length} famil${sent.length === 1 ? 'y' : 'ies'}`) }
+    if (sent.length < list.length) toast.error(`Could not alert ${list.length - sent.length} famil${list.length - sent.length === 1 ? 'y' : 'ies'}`, lastError)
+  }
+
   const saveAttendance = async () => {
     if (!selectedBatch || students.length === 0) { toast.error('Select a batch with enrolled students'); return }
     setSaving(true)
@@ -191,6 +235,7 @@ export default function AttendanceScreen({ route }: TutorScreenProps<'TutorAtten
       await storage.setJSON(cacheKey, { at: Date.now(), value: { students, initialStatusByStudent: nextMap, savedAt } })
       haptics.successPattern()
       toast.success(`Attendance saved (${result?.summary?.changedRows ?? 0} updated, ${result?.summary?.unchangedRows ?? 0} unchanged)`)
+      void promptAbsentees(students)
     } catch (error) {
       haptics.errorPattern()
       toast.error(error instanceof Error ? error.message : 'Failed to save attendance')
@@ -319,6 +364,19 @@ export default function AttendanceScreen({ route }: TutorScreenProps<'TutorAtten
           </View>
         </View>
       ) : null}
+
+      <Sheet visible={!!absentAlert} onClose={() => !alerting && setAbsentAlert(null)} title={`Notify ${absentAlert?.length ?? 0} absentee famil${absentAlert?.length === 1 ? 'y' : 'ies'}?`} subtitle="Parents get an instant alert. Skip if the absence was already informed."
+        footer={<><Button title="Skip" variant="outline" onPress={() => setAbsentAlert(null)} disabled={alerting} style={{ flex: 1 }} /><Button title={alerting ? 'Sending...' : 'Push alert to all'} onPress={pushAllFamilies} loading={alerting} disabled={alerting} icon={<BellRing size={16} color={palette.white} />} style={{ flex: 1 }} /></>}>
+        {(absentAlert || []).map((s) => (
+          <View key={s.id} style={[styles.studentRow, { borderColor: colors.border }]}>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text variant="label" numberOfLines={1}>{s.full_name || s.email}</Text>
+              <Text variant="small" tone="muted" numberOfLines={1}>{s.phone || 'No parent phone on file'}</Text>
+            </View>
+            {toWhatsAppNumber(s.phone) ? <Button title="WhatsApp" size="sm" variant="outline" onPress={() => whatsappFamily(s)} disabled={alerting} icon={<MessageCircle size={14} color={palette.green[600]} />} /> : null}
+          </View>
+        ))}
+      </Sheet>
     </View>
   )
 }

@@ -21,6 +21,8 @@ export type SharedStackParams = {
   Notifications: undefined
   Profile: undefined
   WebViewer: { url: string; title?: string; resolve?: boolean }
+  Doubts: undefined
+  DoubtThread: { id: string }
   Contact: undefined
   Privacy: undefined
   Terms: undefined
@@ -37,12 +39,14 @@ export type StudentTabParamList = {
 export type StudentStackParamList = SharedStackParams & {
   StudentTabs: NavigatorScreenParams<StudentTabParamList> | undefined
   StudentAttendance: undefined
-  StudentPayments: undefined
+  StudentPayments: { payId?: string } | undefined
   StudentCalendar: undefined
   StudentExams: undefined
   StudentTestPapers: undefined
   StudentQuestionPapers: undefined
   StudentMaterials: undefined
+  StudentQuizzes: undefined
+  StudentQuizAttempt: { id: string }
   StudentHomeworkView: { id: string }
   StudentChat: { tutorId: string; tutorName?: string | null; tutorEmail?: string | null }
 }

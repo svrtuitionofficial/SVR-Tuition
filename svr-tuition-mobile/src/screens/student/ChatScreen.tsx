@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useState } from 'react'
 import { useToast } from '../../components/ui'
-import { ConversationView, type ChatMessage } from '../../components/chat/ConversationView'
+import { applyMessageUpdate, ConversationView, type ChatMessage } from '../../components/chat/ConversationView'
 import { useAuth } from '../../auth/AuthProvider'
 import { supabase } from '../../lib/supabase'
 import { ApiError } from '../../lib/api'
@@ -61,7 +61,8 @@ export default function ChatScreen({ navigation, route }: StudentScreenProps<'St
   const load = useCallback(async () => {
     const { data, error } = await supabase
       .from('messages')
-      .select('id, sender_id, receiver_id, text, attachment_url, attachment_name, is_read, created_at')
+      // '*' so deleted_at (tutor "delete for everyone") is picked up when present without failing where it is absent.
+      .select('*')
       .or(`and(sender_id.eq.${me},receiver_id.eq.${tutorId}),and(sender_id.eq.${tutorId},receiver_id.eq.${me})`)
       .order('created_at', { ascending: true })
 
@@ -73,7 +74,7 @@ export default function ChatScreen({ navigation, route }: StudentScreenProps<'St
     }
 
     setMessages((prev) => [
-      ...(data ?? []).map((m) => ({ ...m, delivered_at: (m as any).delivered_at ?? null })),
+      ...(data ?? []).map((m) => ({ ...(m as ChatMessage), delivered_at: (m as any).delivered_at ?? null })),
       ...prev.filter((m) => m.is_pending || m.is_failed),
     ])
     setLoading(false)
@@ -95,7 +96,12 @@ export default function ChatScreen({ navigation, route }: StudentScreenProps<'St
       // Peer stamped delivered/read on my messages → ticks update live.
       .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'messages', filter: `sender_id=eq.${me}` }, (payload) => {
         const m = payload.new as ChatMessage
-        setMessages((prev) => prev.map((x) => (x.id === m.id ? { ...x, is_read: m.is_read, delivered_at: (m as any).delivered_at ?? null } : x)))
+        setMessages((prev) => prev.map((x) => (x.id === m.id ? applyMessageUpdate(x, m) : x)))
+      })
+      // Tutor deleted one of their own messages for everyone.
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'messages', filter: `receiver_id=eq.${me}` }, (payload) => {
+        const m = payload.new as ChatMessage
+        if (m.deleted_at) setMessages((prev) => prev.map((x) => (x.id === m.id ? applyMessageUpdate(x, m) : x)))
       })
       .subscribe()
     return () => { supabase.removeChannel(channel) }

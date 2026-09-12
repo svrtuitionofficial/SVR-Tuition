@@ -615,6 +615,7 @@ export type Database = {
           muted_at: string | null
           is_flagged: boolean
           flagged_reason: string | null
+          deleted_at?: string | null
           created_at: string
         }
         Insert: {
@@ -647,6 +648,7 @@ export type Database = {
           muted_at?: string | null
           is_flagged?: boolean
           flagged_reason?: string | null
+          deleted_at?: string | null
           created_at?: string
         }
         Relationships: []
@@ -1190,6 +1192,110 @@ export type Database = {
         }
         Relationships: []
       }
+      quizzes: {
+        Row: {
+          id: string
+          batch_id: string
+          exam_id: string | null
+          title: string
+          description: string | null
+          questions: Json
+          duration_minutes: number
+          max_score: number
+          is_published: boolean
+          created_by: string
+          created_at: string
+        }
+        Insert: {
+          id?: string
+          batch_id: string
+          exam_id?: string | null
+          title: string
+          description?: string | null
+          questions: Json
+          duration_minutes?: number
+          max_score?: number
+          is_published?: boolean
+          created_by?: string
+          created_at?: string
+        }
+        Update: {
+          title?: string
+          description?: string | null
+          is_published?: boolean
+        }
+        Relationships: []
+      }
+      quiz_submissions: {
+        Row: {
+          id: string
+          quiz_id: string
+          student_id: string
+          answers: Json
+          score: number | null
+          max_score: number | null
+          started_at: string
+          submitted_at: string | null
+        }
+        Insert: never
+        Update: never
+        Relationships: []
+      }
+      doubts: {
+        Row: {
+          id: string
+          student_id: string
+          batch_id: string
+          subject: string | null
+          chapter: string | null
+          question: string
+          attachment_url: string | null
+          attachment_name: string | null
+          status: 'open' | 'resolved'
+          first_response_at: string | null
+          resolved_at: string | null
+          resolved_by: string | null
+          created_at: string
+        }
+        Insert: {
+          id?: string
+          student_id?: string
+          batch_id: string
+          subject?: string | null
+          chapter?: string | null
+          question: string
+          attachment_url?: string | null
+          attachment_name?: string | null
+          status?: 'open' | 'resolved'
+        }
+        Update: {
+          status?: 'open' | 'resolved'
+          resolved_at?: string | null
+          resolved_by?: string | null
+        }
+        Relationships: []
+      }
+      doubt_replies: {
+        Row: {
+          id: string
+          doubt_id: string
+          sender_id: string
+          text: string | null
+          attachment_url: string | null
+          attachment_name: string | null
+          created_at: string
+        }
+        Insert: {
+          id?: string
+          doubt_id: string
+          sender_id?: string
+          text?: string | null
+          attachment_url?: string | null
+          attachment_name?: string | null
+        }
+        Update: never
+        Relationships: []
+      }
     }
     Views: {
       overdue_payments: {
@@ -1249,6 +1355,31 @@ export type Database = {
       update_daily_analytics: {
         Args: Record<string, never>
         Returns: void
+      }
+      student_quizzes: {
+        Args: Record<string, never>
+        Returns: {
+          id: string
+          batch_id: string
+          batch_name: string
+          title: string
+          description: string | null
+          duration_minutes: number
+          max_score: number
+          question_count: number
+          created_at: string
+          started_at: string | null
+          submitted_at: string | null
+          score: number | null
+        }[]
+      }
+      student_quiz_open: {
+        Args: { p_quiz_id: string }
+        Returns: Json
+      }
+      student_quiz_submit: {
+        Args: { p_quiz_id: string; p_answers: Json }
+        Returns: Json
       }
     }
     Enums: {
@@ -1343,6 +1474,12 @@ export type AccessLogInsert = Database['public']['Tables']['access_logs']['Inser
 export type TuitionTiming = Database['public']['Tables']['tuition_timings']['Row']
 export type TuitionTimingInsert = Database['public']['Tables']['tuition_timings']['Insert']
 export type TuitionTimingUpdate = Database['public']['Tables']['tuition_timings']['Update']
+
+export type Quiz = Database['public']['Tables']['quizzes']['Row']
+export type QuizSubmission = Database['public']['Tables']['quiz_submissions']['Row']
+export type StudentQuiz = Database['public']['Functions']['student_quizzes']['Returns'][number]
+export type Doubt = Database['public']['Tables']['doubts']['Row']
+export type DoubtReply = Database['public']['Tables']['doubt_replies']['Row']
 
 // View types
 export type OverduePayment = Database['public']['Views']['overdue_payments']['Row']

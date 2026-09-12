@@ -75,3 +75,9 @@ SVR-TUITION/.git/
 **/.claude/
 skills-lock.json
 **/skills-lock.json
+
+# AI and local tooling artifacts
+.codegraph/
+**/.codegraph/
+graphify-out/
+**/graphify-out/

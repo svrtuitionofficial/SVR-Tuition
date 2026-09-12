@@ -1,6 +1,6 @@
 import React, { useState } from 'react'
 import { Pressable, StyleSheet, View } from 'react-native'
-import { AlertTriangle, ArrowRight, Bell, BookOpen, Calendar, CheckCircle2, ClipboardCheck, Clock, FileText, FolderUp, IndianRupee, ListChecks, Megaphone, MessageSquare, Sparkles, TrendingUp, Users, Zap } from 'lucide-react-native'
+import { AlertTriangle, ArrowRight, Bell, BookOpen, Calendar, CheckCircle2, ClipboardCheck, Clock, FileText, FolderUp, IndianRupee, ListChecks, Megaphone, MessageCircleQuestionMark, MessageSquare, Sparkles, TrendingUp, Users, Zap } from 'lucide-react-native'
 import { Badge, Button, Card, CardHeader, ErrorState, IconButton, Screen, SkeletonList, StatGrid, StatTile, Text, useToast } from '../../components/ui'
 import { TodayTuitionScheduleWidget } from '../../components/timings/TodayTuitionScheduleWidget'
 import { BatchMessageSheet } from './components/BatchMessageSheet'
@@ -29,6 +29,7 @@ type Dashboard = {
   feeCollectedByMe: number
   feeDue: string[]
   absentStreaks: { name: string; days: number }[]
+  openDoubts?: number
 }
 
 export default function DashboardScreen({ navigation }: TutorTabProps<'TutorDashboard'>) {
@@ -95,10 +96,23 @@ export default function DashboardScreen({ navigation }: TutorTabProps<'TutorDash
       if (!(schedule.days || []).map((d) => String(d).toLowerCase()).includes(todayName)) return []
       return [{ id: l.batches.id, name: l.batches.name, subject: l.batches.subject, scheduleTime: schedule.time || 'Time TBD', batchId: l.batch_id }]
     })
-    return { activeBatches: activeLinks.map((l) => l.batches!), totalStudents, pendingReviews, weekAttendance, todayTiming: (todayTiming as TuitionTiming | null) ?? null, todayBatches, feeCollectedByMe, feeDue, absentStreaks }
-  }, { cacheKey: `tutor-dashboard:${uid}`, deps: [uid] })
+    // RLS scopes doubts to this tutor's batches; a missing table (migration not applied) just reads as 0.
+    const { count: openDoubts } = await supabase.from('doubts').select('id', { count: 'exact', head: true }).eq('status', 'open')
+    return { activeBatches: activeLinks.map((l) => l.batches!), totalStudents, pendingReviews, weekAttendance, todayTiming: (todayTiming as TuitionTiming | null) ?? null, todayBatches, feeCollectedByMe, feeDue, absentStreaks, openDoubts: openDoubts ?? 0 }
+  }, { cacheKey: `tutor-dashboard:v3:${uid}`, deps: [uid] })
 
   const firstName = profile?.full_name?.split(' ')[0] || 'Tutor'
+
+  const activeBatches = data?.activeBatches || []
+  const todayBatches = data?.todayBatches || []
+  const feeDue = data?.feeDue || []
+  const absentStreaks = data?.absentStreaks || []
+  const feeCollectedByMe = data?.feeCollectedByMe || 0
+  const openDoubts = data?.openDoubts || 0
+  const pendingReviews = data?.pendingReviews || 0
+  const weekAttendance = data?.weekAttendance || 0
+  const totalStudents = data?.totalStudents || 0
+  const todayTiming = data?.todayTiming ?? null
 
   const quickActions = [
     { title: 'Tuition Timings', description: 'Daily Morning/Evening', icon: Clock, color: palette.emerald[600], onPress: () => navigation.navigate('TutorTimings') },
@@ -108,8 +122,9 @@ export default function DashboardScreen({ navigation }: TutorTabProps<'TutorDash
     { title: 'Publish Test', description: 'Share assessments', icon: FileText, color: palette.cyan[600], onPress: () => navigation.navigate('TutorTestPaperUpload') },
     { title: 'Review Homework', description: 'Grade submissions', icon: BookOpen, color: palette.indigo[600], onPress: () => navigation.navigate('TutorTabs', { screen: 'TutorHomework' }) },
     { title: 'Student Messages', description: 'Communication', icon: MessageSquare, color: palette.amber[600], onPress: () => navigation.navigate('TutorTabs', { screen: 'TutorMessages' }) },
-    { title: 'Quiz Builder', description: 'Auto-grade flow', icon: ListChecks, color: palette.violet[600], onPress: () => navigation.navigate('TutorQuizBuilder') },
-    { title: 'Message Batch', description: 'Batch broadcast', icon: Megaphone, color: palette.pink[600], onPress: () => { if (!data?.activeBatches.length) { toast.error('No active batches found'); return } setBroadcastOpen(true) } },
+    { title: 'Quiz Builder', description: 'Publish timed quizzes', icon: ListChecks, color: palette.violet[600], onPress: () => navigation.navigate('TutorQuizBuilder') },
+    { title: 'Doubt Desk', description: openDoubts ? `${openDoubts} open` : 'Answer doubts', icon: MessageCircleQuestionMark, color: palette.teal[600], onPress: () => navigation.navigate('Doubts') },
+    { title: 'Message Batch', description: 'Batch broadcast', icon: Megaphone, color: palette.pink[600], onPress: () => { if (!activeBatches.length) { toast.error('No active batches found'); return } setBroadcastOpen(true) } },
   ]
 
   return (
@@ -126,25 +141,26 @@ export default function DashboardScreen({ navigation }: TutorTabProps<'TutorDash
       {loading && !data ? <SkeletonList count={4} /> : error && !data ? <ErrorState error={error} onRetry={refetch} /> : data ? (
         <>
           <StatGrid>
-            <StatTile label="My Batches" value={data.activeBatches.length} icon={<Calendar size={20} color={palette.slate[600]} />} color={palette.slate[600]} sub={`${data.todayBatches.length} today`} />
-            <StatTile label="Total Students" value={data.totalStudents} icon={<Users size={20} color={tutor.primary} />} color={tutor.primary} sub="Across assigned batches" />
-            <StatTile label="Today's Classes" value={data.todayBatches.length} icon={<Clock size={20} color={data.todayBatches.length > 0 ? palette.indigo[600] : palette.slate[500]} />} color={data.todayBatches.length > 0 ? palette.indigo[600] : palette.slate[500]} sub={data.todayBatches.length > 0 ? 'Schedule in progress' : 'No classes scheduled'} />
-            <StatTile label="Pending Reviews" value={data.pendingReviews} icon={<FileText size={20} color={data.pendingReviews > 0 ? palette.rose[600] : palette.emerald[600]} />} color={data.pendingReviews > 0 ? palette.rose[600] : palette.emerald[600]} sub={data.pendingReviews > 0 ? 'Needs attention' : 'All reviewed'} />
-            <StatTile label="Fees Collected" value={formatRupees(data.feeCollectedByMe)} icon={<IndianRupee size={20} color={palette.green[600]} />} color={palette.green[600]} sub={`${data.feeDue.length} student${data.feeDue.length === 1 ? '' : 's'} due this month`} onPress={() => navigation.navigate('TutorFees')} />
+            <StatTile label="My Batches" value={activeBatches.length} icon={<Calendar size={20} color={palette.slate[600]} />} color={palette.slate[600]} sub={`${todayBatches.length} today`} />
+            <StatTile label="Total Students" value={totalStudents} icon={<Users size={20} color={tutor.primary} />} color={tutor.primary} sub="Across assigned batches" />
+            <StatTile label="Today's Classes" value={todayBatches.length} icon={<Clock size={20} color={todayBatches.length > 0 ? palette.indigo[600] : palette.slate[500]} />} color={todayBatches.length > 0 ? palette.indigo[600] : palette.slate[500]} sub={todayBatches.length > 0 ? 'Schedule in progress' : 'No classes scheduled'} />
+            <StatTile label="Pending Reviews" value={pendingReviews} icon={<FileText size={20} color={pendingReviews > 0 ? palette.rose[600] : palette.emerald[600]} />} color={pendingReviews > 0 ? palette.rose[600] : palette.emerald[600]} sub={pendingReviews > 0 ? 'Needs attention' : 'All reviewed'} />
+            <StatTile label="Fees Collected" value={formatRupees(feeCollectedByMe)} icon={<IndianRupee size={20} color={palette.green[600]} />} color={palette.green[600]} sub={`${feeDue.length} student${feeDue.length === 1 ? '' : 's'} due this month`} onPress={() => navigation.navigate('TutorFees')} />
+            <StatTile label="Open Doubts" value={openDoubts} icon={<MessageCircleQuestionMark size={20} color={openDoubts ? palette.teal[600] : palette.slate[500]} />} color={openDoubts ? palette.teal[600] : palette.slate[500]} sub={openDoubts ? 'Students waiting' : 'Queue clear'} onPress={() => navigation.navigate('Doubts')} />
           </StatGrid>
 
-          <TodayTuitionScheduleWidget timing={data.todayTiming} role="tutor" onManage={() => navigation.navigate('TutorTimings')} />
+          <TodayTuitionScheduleWidget timing={todayTiming} role="tutor" onManage={() => navigation.navigate('TutorTimings')} />
 
-          {data.activeBatches.length === 0 ? (
+          {activeBatches.length === 0 ? (
             <Card style={{ borderColor: palette.amber[200], backgroundColor: isDark ? 'rgba(245,158,11,0.08)' : palette.amber[50] }}>
               <Text variant="subheading" style={{ color: isDark ? palette.amber[400] : palette.amber[700] }}>No active batches are linked to your tutor account.</Text>
               <Text variant="caption" tone="muted" style={{ marginTop: 4 }}>Ask an admin to assign you through the linking center so students and classes appear here.</Text>
             </Card>
-          ) : data.todayBatches.length > 0 ? (
+          ) : todayBatches.length > 0 ? (
             <Card style={{ borderColor: isDark ? 'rgba(99,102,241,0.4)' : palette.indigo[200], backgroundColor: isDark ? 'rgba(99,102,241,0.08)' : palette.indigo[50] }}>
               <CardHeader title="Today's Classes" subtitle="Schedule in progress" />
               <View style={{ gap: spacing.sm }}>
-                {data.todayBatches.map((b) => (
+                {todayBatches.map((b) => (
                   <View key={b.id} style={[styles.classTile, { backgroundColor: colors.card, borderColor: colors.cardBorder }]}>
                     <View style={{ flex: 1 }}>
                       <Text variant="subheading">{b.name}</Text>
@@ -175,11 +191,11 @@ export default function DashboardScreen({ navigation }: TutorTabProps<'TutorDash
           </View>
 
           <Card>
-            <CardHeader title="Pending Tasks" right={<Badge label={`${data.pendingReviews} pending`} tone={data.pendingReviews > 0 ? 'destructive' : 'success'} />} />
-            {data.pendingReviews > 0 ? (
+            <CardHeader title="Pending Tasks" right={<Badge label={`${pendingReviews} pending`} tone={pendingReviews > 0 ? 'destructive' : 'success'} />} />
+            {pendingReviews > 0 ? (
               <View style={[styles.classTile, { backgroundColor: isDark ? 'rgba(244,63,94,0.1)' : palette.rose[50], borderColor: isDark ? 'rgba(244,63,94,0.35)' : palette.rose[200] }]}>
                 <View style={{ flex: 1 }}>
-                  <Text variant="subheading">{data.pendingReviews} Homework Submissions</Text>
+                  <Text variant="subheading">{pendingReviews} Homework Submissions</Text>
                   <Text variant="caption" tone="muted">Waiting for your review</Text>
                 </View>
                 <Button title="Review Now" size="sm" onPress={() => navigation.navigate('TutorTabs', { screen: 'TutorHomework' })} style={{ backgroundColor: palette.rose[600] }} />
@@ -196,28 +212,28 @@ export default function DashboardScreen({ navigation }: TutorTabProps<'TutorDash
           </Card>
 
           <Card>
-            <CardHeader title="This Week's Digest" subtitle="What needs a nudge" right={<AlertTriangle size={18} color={data.absentStreaks.length || data.feeDue.length || data.pendingReviews ? palette.amber[600] : colors.mutedForeground} />} />
+            <CardHeader title="This Week's Digest" subtitle="What needs a nudge" right={<AlertTriangle size={18} color={absentStreaks.length || feeDue.length || pendingReviews ? palette.amber[600] : colors.mutedForeground} />} />
             <View style={{ gap: spacing.sm }}>
               <Pressable onPress={() => navigation.navigate('TutorAttendance')} style={[styles.digestRow, { backgroundColor: colors.surface }]}>
                 <View style={{ flex: 1 }}>
                   <Text variant="label">Absentee streaks</Text>
-                  <Text variant="small" tone="muted" numberOfLines={2}>{data.absentStreaks.length === 0 ? 'No one absent 2+ classes in a row' : data.absentStreaks.slice(0, 4).map((s) => `${s.name} (${s.days})`).join(', ') + (data.absentStreaks.length > 4 ? ` +${data.absentStreaks.length - 4}` : '')}</Text>
+                  <Text variant="small" tone="muted" numberOfLines={2}>{absentStreaks.length === 0 ? 'No one absent 2+ classes in a row' : absentStreaks.slice(0, 4).map((s) => `${s.name} (${s.days})`).join(', ') + (absentStreaks.length > 4 ? ` +${absentStreaks.length - 4}` : '')}</Text>
                 </View>
-                <Badge label={String(data.absentStreaks.length)} tone={data.absentStreaks.length ? 'destructive' : 'success'} />
+                <Badge label={String(absentStreaks.length)} tone={absentStreaks.length ? 'destructive' : 'success'} />
               </Pressable>
               <Pressable onPress={() => navigation.navigate('TutorFees')} style={[styles.digestRow, { backgroundColor: colors.surface }]}>
                 <View style={{ flex: 1 }}>
                   <Text variant="label">Unpaid fees this month</Text>
-                  <Text variant="small" tone="muted" numberOfLines={2}>{data.feeDue.length === 0 ? 'Everyone has paid' : data.feeDue.slice(0, 4).join(', ') + (data.feeDue.length > 4 ? ` +${data.feeDue.length - 4}` : '')}</Text>
+                  <Text variant="small" tone="muted" numberOfLines={2}>{feeDue.length === 0 ? 'Everyone has paid' : feeDue.slice(0, 4).join(', ') + (feeDue.length > 4 ? ` +${feeDue.length - 4}` : '')}</Text>
                 </View>
-                <Badge label={String(data.feeDue.length)} tone={data.feeDue.length ? 'warning' : 'success'} />
+                <Badge label={String(feeDue.length)} tone={feeDue.length ? 'warning' : 'success'} />
               </Pressable>
               <Pressable onPress={() => navigation.navigate('TutorTabs', { screen: 'TutorHomework' })} style={[styles.digestRow, { backgroundColor: colors.surface }]}>
                 <View style={{ flex: 1 }}>
                   <Text variant="label">Ungraded submissions</Text>
-                  <Text variant="small" tone="muted">{data.pendingReviews === 0 ? 'Inbox zero' : `${data.pendingReviews} waiting for marks`}</Text>
+                  <Text variant="small" tone="muted">{pendingReviews === 0 ? 'Inbox zero' : `${pendingReviews} waiting for marks`}</Text>
                 </View>
-                <Badge label={String(data.pendingReviews)} tone={data.pendingReviews ? 'destructive' : 'success'} />
+                <Badge label={String(pendingReviews)} tone={pendingReviews ? 'destructive' : 'success'} />
               </Pressable>
             </View>
           </Card>
@@ -226,17 +242,17 @@ export default function DashboardScreen({ navigation }: TutorTabProps<'TutorDash
             <CardHeader title="Weekly Activity" right={<TrendingUp size={18} color={colors.mutedForeground} />} />
             <View style={styles.rowBetween}>
               <View style={[styles.metric, { backgroundColor: colors.surface }]}>
-                <Text variant="title">{data.weekAttendance}</Text>
+                <Text variant="title">{weekAttendance}</Text>
                 <Text variant="small" tone="muted">Attendance Entries</Text>
               </View>
               <View style={[styles.metric, { backgroundColor: colors.surface }]}>
-                <Text variant="title">{data.totalStudents}</Text>
+                <Text variant="title">{totalStudents}</Text>
                 <Text variant="small" tone="muted">Active Students</Text>
               </View>
             </View>
           </Card>
 
-          <BatchMessageSheet visible={broadcastOpen} onClose={() => setBroadcastOpen(false)} batches={data.activeBatches.map((b) => ({ id: b.id, name: b.name }))} />
+          <BatchMessageSheet visible={broadcastOpen} onClose={() => setBroadcastOpen(false)} batches={activeBatches.map((b) => ({ id: b.id, name: b.name }))} />
         </>
       ) : null}
     </Screen>

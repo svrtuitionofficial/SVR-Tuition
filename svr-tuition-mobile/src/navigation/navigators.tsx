@@ -16,6 +16,8 @@ import type { AdminStackParamList, AdminTabParamList, ParentStackParamList, Pare
 import NotificationsScreen from '../screens/shared/NotificationsScreen'
 import ProfileScreen from '../screens/shared/ProfileScreen'
 import WebViewerScreen from '../screens/shared/WebViewerScreen'
+import DoubtsScreen from '../screens/shared/DoubtsScreen'
+import DoubtThreadScreen from '../screens/shared/DoubtThreadScreen'
 import ContactScreen from '../screens/auth/ContactScreen'
 import PrivacyScreen from '../screens/auth/PrivacyScreen'
 import TermsScreen from '../screens/auth/TermsScreen'
@@ -35,6 +37,8 @@ import StudentExamsScreen from '../screens/student/ExamsScreen'
 import StudentTestPapersScreen from '../screens/student/TestPapersScreen'
 import StudentQuestionPapersScreen from '../screens/student/QuestionPapersScreen'
 import StudentMaterialsScreen from '../screens/student/MaterialsScreen'
+import StudentQuizzesScreen from '../screens/student/QuizzesScreen'
+import StudentQuizAttemptScreen from '../screens/student/QuizAttemptScreen'
 
 // Tutor
 import TutorDashboardScreen from '../screens/tutor/DashboardScreen'
@@ -309,6 +313,8 @@ export function StudentNavigator() {
       <StudentStack.Screen name="StudentTestPapers" component={StudentTestPapersScreen} options={{ title: 'Test Papers' }} />
       <StudentStack.Screen name="StudentQuestionPapers" component={StudentQuestionPapersScreen} options={{ title: 'Question Papers' }} />
       <StudentStack.Screen name="StudentMaterials" component={StudentMaterialsScreen} options={{ title: 'Class Materials' }} />
+      <StudentStack.Screen name="StudentQuizzes" component={StudentQuizzesScreen} options={{ title: 'Quizzes' }} />
+      <StudentStack.Screen name="StudentQuizAttempt" component={StudentQuizAttemptScreen} options={{ title: 'Quiz', gestureEnabled: false, fullScreenGestureEnabled: false }} />
       <StudentStack.Screen
         name="StudentHomeworkView"
         component={StudentHomeworkViewScreen}
@@ -443,6 +449,8 @@ function sharedScreens(Stack: any) {
       <Stack.Screen name="Notifications" component={NotificationsScreen} options={{ title: 'Notifications' }} />
       <Stack.Screen name="Profile" component={ProfileScreen} options={{ title: 'Profile' }} />
       <Stack.Screen name="WebViewer" component={WebViewerScreen} options={{ title: 'Document' }} />
+      <Stack.Screen name="Doubts" component={DoubtsScreen} options={{ title: 'Doubt Desk' }} />
+      <Stack.Screen name="DoubtThread" component={DoubtThreadScreen} options={{ title: 'Doubt' }} />
       <Stack.Screen name="Contact" component={ContactScreen} options={{ title: 'Contact' }} />
       <Stack.Screen name="Privacy" component={PrivacyScreen} options={{ title: 'Privacy Policy' }} />
       <Stack.Screen name="Terms" component={TermsScreen} options={{ title: 'Terms of Service' }} />

@@ -50,6 +50,10 @@ const ITEM_META: Record<string, { bg: string; color: string; desc?: string }> = 
   Payments: { bg: 'rgba(34, 197, 94, 0.12)', color: '#22c55e', desc: 'Fee transactions' },
   Analytics: { bg: 'rgba(14, 165, 233, 0.12)', color: '#0ea5e9', desc: 'Academic trends' },
   'Export Data': { bg: 'rgba(100, 116, 139, 0.12)', color: '#64748b', desc: 'CSV & sheet downloads' },
+  'Class Materials': { bg: 'rgba(59, 130, 246, 0.12)', color: '#3b82f6', desc: 'Study notes & downloads' },
+  Quizzes: { bg: 'rgba(168, 85, 247, 0.12)', color: '#a855f7', desc: 'Online tests & instant score' },
+  'Doubt Desk': { bg: 'rgba(20, 184, 166, 0.12)', color: '#14b8a6', desc: 'Ask doubts & tutor replies' },
+  'Fee Collection': { bg: 'rgba(34, 197, 94, 0.12)', color: '#22c55e', desc: 'Record & collect fees' },
 }
 
 interface NavGroup {
@@ -61,7 +65,7 @@ function getGroupedNav(role: UserRole): NavGroup[] {
   const all = ROLE_NAV[role] || []
   if (role === 'student') {
     const core = all.filter((i) => ['Dashboard', 'Messages', 'Attendance'].includes(i.label))
-    const academic = all.filter((i) => ['Academic Papers', 'Homework', 'Test Papers', 'Question Papers'].includes(i.label))
+    const academic = all.filter((i) => ['Academic Papers', 'Homework', 'Quizzes', 'Doubt Desk', 'Test Papers', 'Question Papers', 'Class Materials'].includes(i.label))
     const performance = all.filter((i) => ['View Results', 'Exam Timetable', 'Calendar', 'Fee Status'].includes(i.label))
     return [
       { title: 'CORE HUB', items: core },
@@ -71,8 +75,8 @@ function getGroupedNav(role: UserRole): NavGroup[] {
   }
 
   if (role === 'tutor') {
-    const core = all.filter((i) => ['Dashboard', 'Messages'].includes(i.label))
-    const classes = all.filter((i) => ['Tuition Timings', 'My Batches', 'Calendar', 'Attendance'].includes(i.label))
+    const core = all.filter((i) => ['Dashboard', 'Messages', 'Doubt Desk'].includes(i.label))
+    const classes = all.filter((i) => ['Tuition Timings', 'My Batches', 'Calendar', 'Attendance', 'Fee Collection', 'Class Materials'].includes(i.label))
     const evals = all.filter((i) => ['Test Papers', 'Quiz Builder', 'Marks Entry', 'Homework'].includes(i.label))
     return [
       { title: 'CORE', items: core },
@@ -94,7 +98,7 @@ function getGroupedNav(role: UserRole): NavGroup[] {
 
   // Admin
   const adminCore = all.filter((i) => ['Dashboard', 'Students', 'Tutors', 'Batches', 'Link Audit'].includes(i.label))
-  const adminAcad = all.filter((i) => ['Tuition Timings', 'Exams', 'Question Papers'].includes(i.label))
+  const adminAcad = all.filter((i) => ['Tuition Timings', 'Exams', 'Question Papers', 'Doubt Desk'].includes(i.label))
   const adminFin = all.filter((i) => ['Payments', 'Analytics', 'Export Data'].includes(i.label))
   return [
     { title: 'MANAGEMENT', items: adminCore },

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Pressable, StyleSheet, View } from 'react-native'
-import { Award, Calendar, ClipboardCheck, FileImage, FileSpreadsheet, Save, Trash2, Upload, Users, X } from 'lucide-react-native'
+import { Award, Calendar, ClipboardCheck, FileDown, FileImage, FileSpreadsheet, Save, Trash2, Upload, Users, X } from 'lucide-react-native'
 import { Button, Card, EmptyState, IconButton, Input, LoadingState, Screen, Select, Sheet, Text, useToast } from '../../components/ui'
 import { useAuth } from '../../auth/AuthProvider'
 import { isOnlineNow } from '../../hooks/useOnline'
@@ -13,7 +13,8 @@ import { parseMarksCsv, readTextFile, type CsvMarkRow } from '../../lib/marks-cs
 import { onQueueEvent, sendOrQueue } from '../../lib/offline-queue'
 import { storage, KEYS } from '../../lib/storage'
 import { parseScoreExpression } from '../../lib/marks'
-import { getTodayIST } from '../../lib/date-utils'
+import { getDaysAgoIST, getTodayIST } from '../../lib/date-utils'
+import { shareReportCards, type ReportCardMeta, type ReportCardStudent } from '../../lib/report-card'
 import type { TutorTabProps } from '../../navigation/types'
 import { palette, radius, spacing, useTheme } from '../../theme'
 import type { Batch, Exam, Profile } from '../../types/database'
@@ -67,6 +68,9 @@ export default function MarksScreen(_props: TutorTabProps<'TutorMarks'>) {
   const [csvRows, setCsvRows] = useState<CsvMarkRow[] | null>(null)
   const [syncFailure, setSyncFailure] = useState(false)
   const [lastSavedAt, setLastSavedAt] = useState<string | null>(null)
+  const [reportCards, setReportCards] = useState<{ meta: ReportCardMeta; students: (ReportCardStudent & { id: string })[] } | null>(null)
+  const [buildingReports, setBuildingReports] = useState(false)
+  const [sharingId, setSharingId] = useState<string | null>(null)
   const selectedExamRef = useRef(selectedExam)
   selectedExamRef.current = selectedExam
 
@@ -272,6 +276,56 @@ export default function MarksScreen(_props: TutorTabProps<'TutorMarks'>) {
     }
   }
 
+  // Report cards: selected exam (live, incl. unsaved edits + remarks) + last 6 batch exams, rank, 90-day attendance.
+  const buildReportCards = async () => {
+    if (!currentExam?.batch_id || students.length === 0) return
+    setBuildingReports(true)
+    try {
+      const ids = students.map((s) => s.student_id)
+      const [{ data: batchExams, error: exErr }, { data: att, error: attErr }] = await Promise.all([
+        supabase.from('exams').select('id, name, exam_date, total_marks').eq('batch_id', currentExam.batch_id).lte('exam_date', getTodayIST()).order('exam_date', { ascending: false }).limit(8),
+        supabase.from('attendance').select('student_id, status').eq('batch_id', currentExam.batch_id).gte('date', getDaysAgoIST(90)).in('student_id', ids),
+      ])
+      if (exErr || attErr) throw exErr || attErr
+      const others = (batchExams || []).filter((e) => e.id !== currentExam.id).slice(0, 6)
+      const { data: otherMarks, error: mErr } = others.length
+        ? await supabase.from('marks').select('exam_id, student_id, score').in('exam_id', others.map((e) => e.id)).in('student_id', ids)
+        : { data: [] as { exam_id: string; student_id: string; score: number }[], error: null }
+      if (mErr) throw mErr
+      const markOf = new Map((otherMarks || []).map((m) => [`${m.exam_id}:${m.student_id}`, m.score]))
+      const scored = students.filter((s) => s.score !== null).map((s) => s.score as number)
+      const fmt = (d: string) => new Date(`${d.slice(0, 10)}T12:00:00`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })
+      const batch = batchMap.get(currentExam.batch_id)
+      setReportCards({
+        meta: { batchName: batch?.name || 'Batch', subject: batch?.subject || '', examName: currentExam.name, tutorName: profile?.full_name || 'Class Teacher', generatedOn: new Date().toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' }) },
+        students: students.map((s) => {
+          const rows = (att || []).filter((a) => a.student_id === s.student_id)
+          return {
+            id: s.student_id, name: s.full_name || s.email, email: s.email,
+            rank: s.score === null ? null : 1 + scored.filter((x) => x > (s.score as number)).length,
+            classSize: students.length,
+            attendance: { present: rows.filter((a) => a.status !== 'absent').length, total: rows.length },
+            remark: s.remarks,
+            rows: [
+              { exam: currentExam.name, date: fmt(currentExam.exam_date), score: s.score, total: currentExam.total_marks || 100 },
+              ...others.map((e) => ({ exam: e.name, date: fmt(e.exam_date), score: markOf.get(`${e.id}:${s.student_id}`) ?? null, total: e.total_marks || 100 })),
+            ],
+          }
+        }),
+      })
+    } catch (error) {
+      toast.error(error && typeof error === 'object' && 'message' in error ? String((error as { message: unknown }).message) : 'Could not prepare report cards')
+    } finally {
+      setBuildingReports(false)
+    }
+  }
+
+  const shareCards = async (cards: ReportCardStudent[], label: string, key: string) => {
+    if (!reportCards) return
+    setSharingId(key)
+    try { await shareReportCards(reportCards.meta, cards, label) } catch (error) { toast.error(error instanceof Error ? error.message : 'Could not create PDF') } finally { setSharingId(null) }
+  }
+
   const deleteExam = async () => {
     if (!selectedExam || !currentExam) return
     const isLinkedTest = getLinkedTestPaperId(currentExam.description) || getLinkedTestPaperId(currentExam.name)
@@ -338,6 +392,7 @@ export default function MarksScreen(_props: TutorTabProps<'TutorMarks'>) {
                   <Button title={saving ? 'Saving...' : syncFailure ? 'Retry Save' : pendingSync ? 'Queued' : 'Save Marks'} onPress={saveMarks} loading={saving} disabled={saving || students.length === 0} icon={<Save size={16} color={palette.white} />} style={{ flex: 1 }} />
                   <Button title="Import CSV" variant="outline" onPress={importCsv} disabled={saving || students.length === 0} icon={<FileSpreadsheet size={16} color={colors.foreground} />} />
                 </View>
+                <Button title={buildingReports ? 'Preparing...' : 'Report Cards (PDF)'} variant="outline" onPress={buildReportCards} loading={buildingReports} disabled={buildingReports || students.length === 0} icon={<FileDown size={16} color={colors.foreground} />} />
                 {pendingSync ? <Text variant="small" style={{ color: palette.amber[600], textAlign: 'center' }}>Queued for sync</Text> : syncFailure ? <Text variant="small" tone="destructive" style={{ textAlign: 'center' }}>Sync failed. Review and save again.</Text> : lastSavedAt ? <Text variant="small" tone="muted" style={{ textAlign: 'center' }}>Saved {new Date(lastSavedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</Text> : null}
               </View>
 
@@ -402,6 +457,19 @@ export default function MarksScreen(_props: TutorTabProps<'TutorMarks'>) {
             </Pressable>
           )
         })}
+      </Sheet>
+
+      <Sheet visible={!!reportCards} onClose={() => !sharingId && setReportCards(null)} title="Report Cards" subtitle={reportCards ? `${reportCards.meta.examName} · includes each student's remark` : undefined}
+        footer={<Button title={sharingId === 'all' ? 'Preparing PDF...' : `Share all ${reportCards?.students.length ?? 0} (one PDF)`} onPress={() => reportCards && shareCards(reportCards.students, `${reportCards.meta.batchName} ${reportCards.meta.examName} report cards`, 'all')} loading={sharingId === 'all'} disabled={!!sharingId} icon={<FileDown size={16} color={palette.white} />} style={{ flex: 1 }} />}>
+        {(reportCards?.students || []).map((c) => (
+          <View key={c.id} style={[styles.csvRow, { borderColor: colors.border }]}>
+            <View style={{ flex: 1 }}>
+              <Text variant="label" numberOfLines={1}>{c.name}</Text>
+              <Text variant="small" tone="muted">{c.rows[0].score ?? '—'}/{c.rows[0].total}{c.rank ? ` · Rank ${c.rank}` : ''} · Attendance {c.attendance.total ? `${Math.round((c.attendance.present / c.attendance.total) * 100)}%` : '—'}</Text>
+            </View>
+            <Button title="Share" size="sm" variant="outline" onPress={() => shareCards([c], `${c.name} ${reportCards!.meta.examName} report card`, c.id)} loading={sharingId === c.id} disabled={!!sharingId} />
+          </View>
+        ))}
       </Sheet>
     </Screen>
   )

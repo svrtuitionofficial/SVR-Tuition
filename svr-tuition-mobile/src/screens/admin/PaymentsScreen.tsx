@@ -1,9 +1,12 @@
 import React, { useMemo, useState } from 'react'
-import { StyleSheet, View } from 'react-native'
-import { BadgeCheck, Calendar, Clock, ImageIcon, IndianRupee, Pencil, Plus, Receipt, Search, SendHorizontal } from 'lucide-react-native'
+import { StyleSheet, Switch, View } from 'react-native'
+import { BadgeCheck, BellRing, Calendar, Clock, ImageIcon, IndianRupee, MessageCircle, Pencil, Plus, Receipt, Search, SendHorizontal } from 'lucide-react-native'
 import { Badge, Button, Card, CardHeader, EmptyState, ErrorState, IconButton, Input, LoadingState, Screen, Select, Sheet, Text, useToast, type BadgeTone } from '../../components/ui'
 import { useAsyncData } from '../../hooks/useAsyncData'
 import { api, ApiError } from '../../lib/api'
+import { confirm } from '../../lib/confirm'
+import { generateUPILink, UPI_CONFIG } from '../../lib/upi-payment'
+import { openWhatsApp, toWhatsAppNumber } from '../../lib/whatsapp'
 import { formatRupees, MONTH_NAMES } from '../../lib/date-utils'
 import { formatPaymentStatusLabel, isPaidLikePaymentStatus, normalizePaymentStatus } from '../../lib/payment-status'
 import { openFile } from '../../lib/files'
@@ -18,6 +21,16 @@ type Method = 'cash' | 'gpay'
 type Form = { studentId: string; amount: string; month: string; year: string; status: PaymentStatus; paymentMethod: Method; transactionId: string; description: string }
 type Errors = Partial<Record<keyof Form, string>>
 type ReminderResult = { skipped?: boolean; reason?: string; sentEmails?: number; remindersMarked?: number; failedEmails?: number; failures?: { reason?: string }[]; error?: string }
+
+type Dunning = { enabled: boolean; beforeDue: boolean; dueDay: boolean; overdueWeekly: boolean; lastRunDate?: string | null }
+const DUNNING_KEY = 'fee_dunning' // chat_settings row read by the backend engagement cron
+const DUNNING_DEFAULT: Dunning = { enabled: true, beforeDue: true, dueDay: true, overdueWeekly: true }
+const DUNNING_STAGES: { key: 'beforeDue' | 'dueDay' | 'overdueWeekly'; label: string }[] = [
+  { key: 'beforeDue', label: '3 days before the due date' },
+  { key: 'dueDay', label: 'On the due date' },
+  { key: 'overdueWeekly', label: 'Every 7 days while overdue' },
+]
+const familyPhone = (s: Profile) => s.father_phone || s.mother_phone || s.phone
 
 const emptyForm = (): Form => ({ studentId: '', amount: '', month: '', year: String(new Date().getFullYear()), status: 'paid', paymentMethod: 'cash', transactionId: '', description: '' })
 const STATUS_TONE: Record<string, BadgeTone> = { paid: 'success', pending: 'warning', failed: 'destructive' }
@@ -48,6 +61,38 @@ export default function PaymentsScreen(_props: AdminTabProps<'AdminPayments'>) {
   const [saving, setSaving] = useState(false)
   const [sendingReminders, setSendingReminders] = useState(false)
   const [verifying, setVerifying] = useState<string | null>(null)
+  const [runningDunning, setRunningDunning] = useState(false)
+
+  const dun = useAsyncData<Dunning>(async () => {
+    const { data: row, error: e } = await supabase.from('chat_settings').select('setting_value').eq('setting_key', DUNNING_KEY).maybeSingle()
+    if (e) throw e
+    return { ...DUNNING_DEFAULT, ...((row?.setting_value as Partial<Dunning> | null) || {}) }
+  }, { cacheKey: 'admin-fee-dunning' })
+
+  const saveDunning = async (patch: Partial<Dunning>) => {
+    const next: Dunning = { ...(dun.data || DUNNING_DEFAULT), ...patch }
+    dun.setData(next)
+    const { error: e } = await supabase.from('chat_settings').upsert({ setting_key: DUNNING_KEY, setting_value: next, updated_at: new Date().toISOString() }, { onConflict: 'setting_key' })
+    if (e) { toast.error('Could not save reminder settings', e.message); await dun.refetch() }
+  }
+
+  const runDunning = async () => {
+    if (!(await confirm('Send fee reminders now to every student whose fee is due within 3 days or overdue? Linked parents are included.', { title: 'Send fee reminders', confirmLabel: 'Send now' }))) return
+    setRunningDunning(true)
+    try {
+      const r = await api<{ studentsReminded?: number; notifications?: number; pushSent?: number }>('/api/admin/engagement', { body: { job: 'dunning' } })
+      toast.success(`Reminded ${r.studentsReminded ?? 0} student(s): ${r.notifications ?? 0} alerts, ${r.pushSent ?? 0} push delivered`)
+    } catch (err) {
+      toast.error(err instanceof ApiError && err.message ? err.message : 'Failed to send fee reminders')
+    } finally { setRunningDunning(false) }
+  }
+
+  const remindOnWhatsApp = async (p: Payment, s: Profile) => {
+    const period = p.month ? `${MONTH_NAMES[p.month - 1]} ${p.year}` : String(p.year || 'this term')
+    const upi = generateUPILink({ amount: p.amount / 100, studentId: s.id, studentName: s.full_name || s.email, description: period })
+    const text = `Dear Parent, the SVR Tuition fee of ${formatRupees(p.amount)} for ${s.full_name || 'your ward'} (${period}) is pending. Pay instantly with any UPI app to ${UPI_CONFIG.merchantId} (${UPI_CONFIG.merchantName}), or open the SVR Tuition app → Fee Status → Pay.\n${upi}\nThank you!`
+    if (!(await openWhatsApp(familyPhone(s), text))) toast.error('No phone number on this student profile')
+  }
 
   const payments = data?.payments || []
   const studentMap = useMemo(() => new Map((data?.students || []).map((s) => [s.id, s])), [data])
@@ -160,6 +205,20 @@ export default function PaymentsScreen(_props: AdminTabProps<'AdminPayments'>) {
               </View>
             ))}
           </View>
+          <Card style={{ gap: spacing.sm }}>
+            <CardHeader title="Automatic Fee Reminders" subtitle="Push + in-app alert with a 1-tap UPI pay link, daily 9 AM" right={<Switch value={!!dun.data?.enabled} onValueChange={(v) => saveDunning({ enabled: v })} disabled={!dun.data} accessibilityLabel="Automatic fee reminders" />} />
+            {DUNNING_STAGES.map((st) => (
+              <View key={st.key} style={styles.rowBetween}>
+                <Text variant="caption" tone={dun.data?.enabled ? 'default' : 'muted'}>{st.label}</Text>
+                <Switch value={!!dun.data?.[st.key]} onValueChange={(v) => saveDunning({ [st.key]: v })} disabled={!dun.data?.enabled} accessibilityLabel={st.label} />
+              </View>
+            ))}
+            {dun.error && !dun.data ? <Text variant="small" tone="destructive">Could not load reminder settings.</Text> : null}
+            <View style={styles.rowBetween}>
+              <Text variant="small" tone="muted" style={{ flex: 1 }}>{dun.data?.lastRunDate ? `Last automatic run: ${dun.data.lastRunDate}` : 'Automatic run has not happened yet'}</Text>
+              <Button title={runningDunning ? 'Sending...' : 'Send now'} size="sm" variant="outline" onPress={runDunning} loading={runningDunning} disabled={runningDunning} icon={<BellRing size={14} color={colors.foreground} />} />
+            </View>
+          </Card>
           <Input placeholder="Search by student name or email..." value={search} onChangeText={setSearch} left={<Search size={18} color={colors.mutedForeground} />} autoCapitalize="none" />
           <Select<StatusFilter> value={statusFilter} onChange={setStatusFilter} options={[{ value: 'all', label: 'All Status' }, { value: 'paid', label: 'Paid' }, { value: 'pending', label: 'Pending' }, { value: 'failed', label: 'Failed' }, { value: 'refunded', label: 'Refunded' }]} />
 
@@ -195,6 +254,7 @@ export default function PaymentsScreen(_props: AdminTabProps<'AdminPayments'>) {
                         {p.paid_by && p.paid_by !== p.student_id && !p.verified_by ? <Button title={verifying === p.id ? 'Verifying...' : 'Verify'} size="sm" onPress={() => verify(p)} loading={verifying === p.id} disabled={!!verifying} icon={<BadgeCheck size={14} color={palette.white} />} style={{ backgroundColor: palette.green[600] }} /> : null}
                       </View>
                     ) : null}
+                    {status === 'pending' && s && toWhatsAppNumber(familyPhone(s)) ? <Button title="WhatsApp reminder" size="sm" variant="outline" onPress={() => remindOnWhatsApp(p, s)} icon={<MessageCircle size={14} color={palette.green[600]} />} style={{ alignSelf: 'flex-start' }} /> : null}
                   </View>
                 </View>
               )

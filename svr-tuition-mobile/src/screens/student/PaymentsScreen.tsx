@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { Pressable, StyleSheet, View } from 'react-native'
 import { AlertTriangle, CheckCircle2, CreditCard, Receipt, Wallet } from 'lucide-react-native'
 import { Badge, Button, Card, CardHeader, EmptyState, ErrorState, Reveal, Screen, Select, SkeletonPayments, Tap, Text, useCountUp, useToast, type BadgeTone } from '../../components/ui'
@@ -37,12 +37,13 @@ function AnimatedRupeeTile({ label, amount, color, colors }: { label: string; am
   )
 }
 
-export default function PaymentsScreen(_: StudentScreenProps<'StudentPayments'>) {
+export default function PaymentsScreen({ route }: StudentScreenProps<'StudentPayments'>) {
   const { colors, isDark } = useTheme()
   const toast = useToast()
   const { profile } = useAuth()
   const uid = profile!.id
-  const { data, loading, refreshing, error, refresh, refetch } = useAsyncData(() => loadPayments(uid), { cacheKey: `student-payments:${uid}`, deps: [uid] })
+  const { data, loading, refreshing, error, fromCache, refresh, refetch } = useAsyncData(() => loadPayments(uid), { cacheKey: `student-payments:${uid}`, deps: [uid] })
+  const autoPaid = useRef<string | null>(null)
   const currentYear = new Date().getFullYear()
   const [yearFilter, setYearFilter] = useState(String(currentYear))
   const [confirmFor, setConfirmFor] = useState<Payment | null>(null)
@@ -69,6 +70,17 @@ export default function PaymentsScreen(_: StudentScreenProps<'StudentPayments'>)
     const ok = await openUpiLink(buildGPayDeepLink({ amountRupees: p.amount / 100, transactionNote: paymentNoteOf(p) }))
     if (!ok) toast.error('No UPI app found on this device.')
   }
+  // Fee-reminder push tap ('/student/payments?pay=<id>'): open the UPI app for that bill once, using fresh (non-cached) data.
+  useEffect(() => {
+    const payId = route.params?.payId
+    if (!payId || autoPaid.current === payId || !data || fromCache) return
+    autoPaid.current = payId
+    const target = data.payments.find((p) => p.id === payId)
+    if (target && isPendingPaymentStatus(target.status)) payNow(target)
+    else if (target) toast.success('This fee is already cleared. Thank you!')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [route.params?.payId, data, fromCache])
+
   const showReceipt = (p: Payment) => setReceipt({
     receiptNumber: `SVR-${p.id.slice(0, 8).toUpperCase()}`, institutionName: 'SVR Tuition', studentName: data?.studentInfo?.full_name || profile?.full_name || 'Student', amountPaise: p.amount, currency: p.currency,
     paymentStatus: p.status, paymentMethod: p.payment_method || 'upi', transactionId: p.transaction_id || p.stripe_payment_id, description: p.description, month: p.month, year: p.year, createdAt: p.created_at, paidAt: p.paid_at,

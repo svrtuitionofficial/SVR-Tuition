@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { ratelimit } from '@/lib/rate-limit';
-import { sanitizeInput } from '@/lib/sanitize';
+import { sanitizeInput, sanitizeUUID } from '@/lib/sanitize';
 import { sendPushToUsers } from '@/lib/send-push';
+import { createAdminClient } from '@/lib/supabase/admin';
 
 /**
  * Send notification endpoint
@@ -56,11 +57,15 @@ export async function POST(request: NextRequest) {
     const { 
       title, 
       message, 
-      recipients, // 'all', 'batch:{id}', 'student:{id}', 'role:{role}'
+      recipients, // 'all', 'batch:{id}', 'student:{id}', 'family:{studentId}', 'role:{role}'
       type, // 'announcement', 'homework', 'test', 'payment', 'class'
       priority, // 'low', 'normal', 'high'
-      relatedId // Optional: related entity ID (homework_id, test_id, etc.)
+      relatedId, // Optional: related entity ID (homework_id, test_id, etc.)
+      link // Optional: in-app deep link path, e.g. '/student/quizzes'
     } = body;
+
+    // Only same-app relative paths; anything else falls back to the per-type default.
+    const safeLink = typeof link === 'string' && /^\/[a-z0-9/_?=&.-]*$/i.test(link) && !link.startsWith('//') ? link.slice(0, 200) : null;
 
     // Validate required fields
     if (!title || !message) {
@@ -124,6 +129,31 @@ export async function POST(request: NextRequest) {
       // Single student
       const studentId = recipients.replace('student:', '');
       recipientIds = [studentId];
+    } else if (recipients?.startsWith('family:')) {
+      // Student + linked parents who accept notifications (absentee alerts, report cards)
+      const studentId = sanitizeUUID(recipients.replace('family:', ''));
+      const adminClient = createAdminClient() as any;
+      if (!studentId || !adminClient) {
+        return NextResponse.json({ error: 'Invalid student' }, { status: 400 });
+      }
+
+      if (profile.role === 'tutor') {
+        const { data: tutorBatches } = await adminClient.from('batch_tutors').select('batch_id').eq('tutor_id', user.id);
+        const batchIds = (tutorBatches || []).map((b: { batch_id: string }) => b.batch_id);
+        const { data: enrolled } = batchIds.length
+          ? await adminClient.from('enrollments').select('id').eq('student_id', studentId).eq('is_active', true).in('batch_id', batchIds).limit(1)
+          : { data: [] };
+        if (!enrolled?.length) {
+          return NextResponse.json({ error: 'This student is not in your batches' }, { status: 403 });
+        }
+      }
+
+      const { data: links } = await adminClient
+        .from('parent_student')
+        .select('parent_id')
+        .eq('student_id', studentId)
+        .eq('can_receive_notifications', true);
+      recipientIds = [studentId, ...((links || []) as { parent_id: string }[]).map((l) => l.parent_id)];
     } else if (recipients?.startsWith('role:')) {
       // Users by role (admin only)
       if (profile.role !== 'admin') {
@@ -159,6 +189,7 @@ export async function POST(request: NextRequest) {
       type: type || 'announcement',
       priority: priority || 'normal',
       related_id: relatedId || null,
+      link: safeLink,
       read: false,
       created_at: new Date().toISOString()
     }));
@@ -188,7 +219,7 @@ export async function POST(request: NextRequest) {
       const pushResult = await sendPushToUsers(recipientIds, {
         title: sanitizedTitle,
         body: sanitizedMessage,
-        url: pushUrlByType[type || ''] || '/',
+        url: safeLink || pushUrlByType[type || ''] || '/',
         tag: type || 'announcement',
         requireInteraction: priority === 'high',
       });

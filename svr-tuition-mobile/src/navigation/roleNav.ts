@@ -28,6 +28,8 @@ export const ROLE_NAV: Record<UserRole, RoleNavItem[]> = {
     { label: 'Test Papers', icon: 'FileText', screen: 'StudentTestPapers' },
     { label: 'Question Papers', icon: 'FolderOpen', screen: 'StudentQuestionPapers' },
     { label: 'Class Materials', icon: 'FolderDown', screen: 'StudentMaterials' },
+    { label: 'Quizzes', icon: 'ListChecks', screen: 'StudentQuizzes' },
+    { label: 'Doubt Desk', icon: 'MessageCircleQuestionMark', screen: 'Doubts' },
   ],
   tutor: [
     { label: 'Dashboard', icon: 'LayoutDashboard', screen: 'TutorTabs', tab: 'TutorDashboard' },
@@ -41,6 +43,7 @@ export const ROLE_NAV: Record<UserRole, RoleNavItem[]> = {
     { label: 'Quiz Builder', icon: 'ListChecks', screen: 'TutorQuizBuilder' },
     { label: 'Marks Entry', icon: 'Award', screen: 'TutorTabs', tab: 'TutorMarks' },
     { label: 'Homework', icon: 'BookOpen', screen: 'TutorTabs', tab: 'TutorHomework' },
+    { label: 'Doubt Desk', icon: 'MessageCircleQuestionMark', screen: 'Doubts' },
     { label: 'Messages', icon: 'MessageSquare', screen: 'TutorTabs', tab: 'TutorMessages' },
   ],
   parent: [
@@ -62,6 +65,7 @@ export const ROLE_NAV: Record<UserRole, RoleNavItem[]> = {
     { label: 'Analytics', icon: 'BarChart3', screen: 'AdminAnalytics' },
     { label: 'Question Papers', icon: 'FileText', screen: 'AdminQuestionPapers' },
     { label: 'Export Data', icon: 'FileSpreadsheet', screen: 'AdminSheets' },
+    { label: 'Doubt Desk', icon: 'MessageCircleQuestionMark', screen: 'Doubts' },
   ],
 }
 
@@ -119,6 +123,9 @@ export const ROLE_ROOT: Record<UserRole, 'Student' | 'Tutor' | 'Parent' | 'Admin
 export function screenForWebPath(path: string | null | undefined): { screen: string; params?: Record<string, unknown> } | null {
   if (!path) return null
   const clean = path.split('?')[0].replace(/\/+$/, '')
+  // Fee reminder push: '/student/payments?pay=<id>' opens the UPI app for that bill.
+  const payId = clean === '/student/payments' ? path.match(/[?&]pay=([0-9a-f-]{36})/i)?.[1] : undefined
+  if (payId) return { screen: 'StudentPayments', params: { payId } }
   const table: Record<string, { screen: string; params?: Record<string, unknown> }> = {
     '/student': { screen: 'StudentTabs', params: { screen: 'StudentDashboard' } },
     '/student/papers': { screen: 'StudentTabs', params: { screen: 'StudentPapers' } },
@@ -132,6 +139,13 @@ export function screenForWebPath(path: string | null | undefined): { screen: str
     '/student/test-papers': { screen: 'StudentTestPapers' },
     '/student/question-papers': { screen: 'StudentQuestionPapers' },
     '/student/notifications': { screen: 'Notifications' },
+    '/student/materials': { screen: 'StudentMaterials' },
+    '/student/quizzes': { screen: 'StudentQuizzes' },
+    '/student/doubts': { screen: 'Doubts' },
+    '/tutor/doubts': { screen: 'Doubts' },
+    '/tutor/fees': { screen: 'TutorFees' },
+    '/tutor/materials': { screen: 'TutorMaterials' },
+    '/admin/doubts': { screen: 'Doubts' },
     '/tutor': { screen: 'TutorTabs', params: { screen: 'TutorDashboard' } },
     '/tutor/test-papers': { screen: 'TutorTabs', params: { screen: 'TutorTestPapers' } },
     '/tutor/homework': { screen: 'TutorTabs', params: { screen: 'TutorHomework' } },
@@ -172,5 +186,9 @@ export function screenForWebPath(path: string | null | undefined): { screen: str
   if (hws) return { screen: 'TutorHomeworkSubmissions', params: { id: hws[1] } }
   const enr = clean.match(/^\/admin\/batches\/([^/]+)\/enrollments$/)
   if (enr) return { screen: 'AdminBatchEnrollments', params: { batchId: enr[1] } }
+  const quiz = clean.match(/^\/student\/quizzes\/([^/]+)$/)
+  if (quiz) return { screen: 'StudentQuizAttempt', params: { id: quiz[1] } }
+  const doubt = clean.match(/^\/(?:student|tutor|admin)\/doubts\/([^/]+)$/)
+  if (doubt) return { screen: 'DoubtThread', params: { id: doubt[1] } }
   return null
 }

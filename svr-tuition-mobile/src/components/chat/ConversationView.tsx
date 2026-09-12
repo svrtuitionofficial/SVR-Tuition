@@ -15,6 +15,7 @@ import Svg, { Circle, Defs, G, LinearGradient, Path, Rect, Stop } from 'react-na
 import {
   AlertCircle,
   ArrowLeft,
+  Ban,
   Check,
   CheckCheck,
   ChevronRight,
@@ -37,6 +38,7 @@ import { Avatar, Button, Sheet, Tap, Text } from '../ui'
 import { palette, radius, spacing, useTheme } from '../../theme'
 import { downloadAndShare, openFile } from '../../lib/files'
 import { absoluteApiUrl, isApiOrigin } from '../../lib/api'
+import { confirm } from '../../lib/confirm'
 import { getAccessToken } from '../../lib/supabase'
 import { ENV } from '../../lib/env'
 
@@ -50,9 +52,17 @@ export type ChatMessage = {
   is_read: boolean
   /** Set by the receiver's device once it has fetched the message (double grey tick). */
   delivered_at?: string | null
+  /** Soft "delete for everyone": content is cleared and both sides show a placeholder. */
+  deleted_at?: string | null
   created_at: string
   is_pending?: boolean
   is_failed?: boolean
+}
+
+/** Merge a realtime UPDATE row (ticks, delete-for-everyone) into a local message. */
+export function applyMessageUpdate(x: ChatMessage, m: Partial<ChatMessage>): ChatMessage {
+  const next = { ...x, is_read: m.is_read ?? x.is_read, delivered_at: m.delivered_at ?? x.delivered_at ?? null }
+  return m.deleted_at ? { ...next, deleted_at: m.deleted_at, text: null, attachment_url: null, attachment_name: null } : next
 }
 
 export type ConversationPeer = {
@@ -83,6 +93,8 @@ type Props = {
   peerOnline?: boolean | null
   /** Both sides allow read receipts → blue double tick on read. Default true. */
   readReceipts?: boolean
+  /** When set (tutor chat), long-pressing any sent message offers "Delete for everyone". */
+  onDeleteForEveryone?: (msg: ChatMessage) => void
 }
 
 const DEFAULT_QUICK_DOUBTS = [
@@ -169,6 +181,7 @@ export function ConversationView({
   onBack,
   peerOnline = null,
   readReceipts = true,
+  onDeleteForEveryone,
 }: Props) {
   const { colors, isDark } = useTheme()
   const insets = useSafeAreaInsets()
@@ -258,6 +271,12 @@ export function ConversationView({
     // WhatsApp ticks: clock = sending · single = sent · double grey = delivered · double blue = read (if allowed)
     const delivered = Boolean(m.delivered_at) || m.is_read
     const StatusIcon = m.is_pending ? Clock : m.is_failed ? AlertCircle : delivered ? CheckCheck : Check
+    const deleted = Boolean(m.deleted_at)
+    const canDelete = Boolean(onDeleteForEveryone) && !deleted && !m.is_pending && !m.is_failed
+    const askDelete = async () => {
+      const ok = await confirm(mine ? `This message will be removed for you and ${peer.name}.` : `This message from ${peer.name} will be removed for both of you.`, { title: 'Delete for everyone?', confirmLabel: 'Delete', destructive: true })
+      if (ok) onDeleteForEveryone?.(m)
+    }
 
     return (
       <View
@@ -280,7 +299,10 @@ export function ConversationView({
           </Pressable>
         ) : null}
 
-        <View
+        <Pressable
+          onLongPress={canDelete ? askDelete : undefined}
+          delayLongPress={350}
+          accessibilityHint={canDelete ? 'Long press to delete for everyone' : undefined}
           style={[
             styles.bubble,
             mine
@@ -320,6 +342,14 @@ export function ConversationView({
             </Text>
           ) : null}
 
+          {deleted ? (
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, paddingVertical: 1 }}>
+              <Ban size={13} color={mine ? 'rgba(255,255,255,0.75)' : colors.mutedForeground} />
+              <Text style={[styles.bubbleText, { color: mine ? 'rgba(255,255,255,0.75)' : colors.mutedForeground, fontStyle: 'italic', fontSize: 13 }]}>
+                {mine ? 'You deleted this message' : 'This message was deleted'}
+              </Text>
+            </View>
+          ) : (<>
           {/* Attachment Preview */}
           {m.attachment_url ? (
             isImage ? (
@@ -433,6 +463,7 @@ export function ConversationView({
               </Text>
             </View>
           ) : null}
+          </>)}
 
           {/* Metadata Row: Time + Read Receipts */}
           <View style={styles.metaRow}>
@@ -451,7 +482,7 @@ export function ConversationView({
               })}
             </Text>
 
-            {mine && (
+            {mine && !deleted && (
               <StatusIcon
                 size={13}
                 color={
@@ -487,7 +518,7 @@ export function ConversationView({
               </Pressable>
             </View>
           )}
-        </View>
+        </Pressable>
       </View>
     )
   }

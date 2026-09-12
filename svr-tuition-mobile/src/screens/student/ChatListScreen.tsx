@@ -36,6 +36,8 @@ type Tutor = {
     createdAt: string
     isMe: boolean
     isRead: boolean
+    /** Tutor used "delete for everyone" (content cleared). */
+    deleted?: boolean
   } | null
   unreadCount?: number
 }
@@ -187,7 +189,7 @@ async function loadStudentTutors(uid: string): Promise<Tutor[]> {
       const tutorIds = rawTutors.map((t) => t.id)
       const { data: msgs } = await supabase
         .from('messages')
-        .select('id, sender_id, receiver_id, text, attachment_name, is_read, created_at')
+        .select('id, sender_id, receiver_id, text, attachment_url, attachment_name, is_read, created_at')
         .or(`sender_id.eq.${uid},receiver_id.eq.${uid}`)
         .order('created_at', { ascending: false })
 
@@ -207,6 +209,7 @@ async function loadStudentTutors(uid: string): Promise<Tutor[]> {
                 createdAt: m.created_at,
                 isMe: m.sender_id === uid,
                 isRead: m.is_read,
+                deleted: !m.text && !m.attachment_url,
               },
               unreadCount: 0,
             }
@@ -632,7 +635,9 @@ export default function ChatListScreen({ navigation }: StudentTabProps<'StudentM
                                   {t.lastMessage.text ||
                                     (t.lastMessage.attachmentName
                                       ? `📎 ${t.lastMessage.attachmentName}`
-                                      : 'Attachment')}
+                                      : t.lastMessage.deleted
+                                        ? '🚫 Message deleted'
+                                        : 'Attachment')}
                                 </Text>
                               </>
                             ) : (

@@ -1,6 +1,6 @@
 import React, { useMemo } from 'react'
 import { StyleSheet, View } from 'react-native'
-import { Award, Bell, BookOpen, CalendarCheck2, CalendarDays, ChevronRight, ClipboardCheck, GraduationCap, Moon, Palmtree, ReceiptText, Sun, TrendingUp, Users } from 'lucide-react-native'
+import { Award, Bell, BookOpen, CalendarCheck2, CalendarDays, ChevronRight, ClipboardCheck, GraduationCap, ListChecks, MessageCircleQuestionMark, Moon, Palmtree, ReceiptText, Sun, TrendingUp, Users } from 'lucide-react-native'
 import { Avatar, Badge, badgeColors, Card, ErrorState, Reveal, SkeletonList, Screen, Tap, Text, useCountUp, type BadgeTone } from '../../components/ui'
 import { palette, radius, shadow, spacing, useTheme } from '../../theme'
 import { useAuth } from '../../auth/AuthProvider'
@@ -100,20 +100,24 @@ export default function DashboardScreen({ navigation }: StudentTabProps<'Student
       const diffDays = Math.round((dueSortKey(v) - startOfToday.getTime()) / 86400000)
       return diffDays <= 0 ? 'today' : diffDays === 1 ? 'tomorrow' : `in ${diffDays} days`
     }
-    const upcomingHw = data.pendingHomeworkRows.filter((h) => h.due_date && dueSortKey(h.due_date) >= startOfToday.getTime()).sort((a, b) => dueSortKey(a.due_date!) - dueSortKey(b.due_date!))
+    const pendingHomeworkRows = data.pendingHomeworkRows || []
+    const upcomingTests = data.upcomingTests || []
+    const notifications = data.notifications || []
+    const messages = data.messages || []
+    const upcomingHw = pendingHomeworkRows.filter((h) => h.due_date && dueSortKey(h.due_date) >= startOfToday.getTime()).sort((a, b) => dueSortKey(a.due_date!) - dueSortKey(b.due_date!))
     const due: QuickNotificationItem[] = [
       ...upcomingHw.map((h) => { const l = getDueLabel(h.due_date!); return { id: `due-homework-${h.id}`, title: l === 'tomorrow' ? 'Tomorrow homework due' : 'Homework due soon', message: `${h.title || 'Homework'} is due ${l}`, created_at: h.due_date!, link: '/student/homework', kind: 'homework-due' } }),
-      ...data.upcomingTests.slice(0, 3).map((t) => { const l = getDueLabel(t.test_date); return { id: `due-test-${t.id}`, title: l === 'tomorrow' ? 'Tomorrow test' : 'Upcoming test', message: `${t.title || 'Test paper'} is scheduled ${l}`, created_at: t.test_date, link: '/student/test-papers', kind: 'test-due' } }),
+      ...upcomingTests.slice(0, 3).map((t) => { const l = getDueLabel(t.test_date); return { id: `due-test-${t.id}`, title: l === 'tomorrow' ? 'Tomorrow test' : 'Upcoming test', message: `${t.title || 'Test paper'} is scheduled ${l}`, created_at: t.test_date, link: '/student/test-papers', kind: 'test-due' } }),
     ]
-    const notifs: QuickNotificationItem[] = data.notifications.map((n) => ({ id: n.id, title: n.title, message: n.message, created_at: n.created_at, link: n.link, kind: 'announcement', is_read: n.read ?? n.is_read }))
-    const msgs: QuickNotificationItem[] = data.messages.map((m) => ({ id: `msg-${m.id}`, title: `Message from ${m.sender?.full_name || 'Tutor'}`, message: m.text, created_at: m.created_at, link: '/student/chat', kind: 'message', is_read: m.is_read }))
+    const notifs: QuickNotificationItem[] = notifications.map((n) => ({ id: n.id, title: n.title, message: n.message, created_at: n.created_at, link: n.link, kind: 'announcement', is_read: n.read ?? n.is_read }))
+    const msgs: QuickNotificationItem[] = messages.map((m) => ({ id: `msg-${m.id}`, title: `Message from ${m.sender?.full_name || 'Tutor'}`, message: m.text, created_at: m.created_at, link: '/student/chat', kind: 'message', is_read: m.is_read }))
     const quick = [...due, ...notifs, ...msgs].sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
     const nextHw = upcomingHw[0]
-    const nextTest = data.upcomingTests[0]
+    const nextTest = upcomingTests[0]
     let upcomingTask: { title: string; dueLabel: string; kind: 'homework' | 'test' } | null = null
     if (nextHw && (!nextTest || dueSortKey(nextHw.due_date!) <= dueSortKey(nextTest.test_date))) upcomingTask = { title: nextHw.title || 'Homework', dueLabel: getDueLabel(nextHw.due_date!), kind: 'homework' }
     else if (nextTest) upcomingTask = { title: nextTest.title || 'Test paper', dueLabel: getDueLabel(nextTest.test_date), kind: 'test' }
-    const unread = data.notifications.filter((n) => !(n.read ?? n.is_read)).length + data.messages.filter((m) => !m.is_read).length
+    const unread = notifications.filter((n) => !(n.read ?? n.is_read)).length + messages.filter((m) => !m.is_read).length
     return { quick, upcomingTask, unread }
   }, [data])
 
@@ -138,7 +142,7 @@ export default function DashboardScreen({ navigation }: StudentTabProps<'Student
   })()
 
   const goTask = () => taskPill.screen === 'StudentHomework' ? navigation.navigate('StudentHomework') : navigation.getParent()?.navigate('StudentTestPapers')
-  const go = (screen: 'StudentAttendance' | 'StudentPayments' | 'StudentCalendar' | 'Notifications') => navigation.getParent()?.navigate(screen)
+  const go = (screen: 'StudentAttendance' | 'StudentPayments' | 'StudentCalendar' | 'Notifications' | 'StudentQuizzes' | 'Doubts') => navigation.getParent()?.navigate(screen)
 
   const rate = data?.attendanceRate ?? 0
   const avg = data?.avgScore ?? 0
@@ -318,6 +322,30 @@ export default function DashboardScreen({ navigation }: StudentTabProps<'Student
                   ringColor={isDark ? 'rgba(99,102,241,0.18)' : palette.indigo[100]}
                   badge="Receipts"
                   badgeTone="violet"
+                />
+              </View>
+              <View style={[styles.row, { gap: spacing.md, marginTop: spacing.md }]}>
+                <Action
+                  onPress={() => go('StudentQuizzes')}
+                  label="Quizzes"
+                  Icon={ListChecks}
+                  color={palette.violet[600]}
+                  soft={isDark ? 'rgba(139,92,246,0.08)' : '#faf8ff'}
+                  border={isDark ? 'rgba(139,92,246,0.25)' : palette.violet[200]}
+                  ringColor={isDark ? 'rgba(139,92,246,0.18)' : palette.violet[100]}
+                  badge="Timed MCQ"
+                  badgeTone="violet"
+                />
+                <Action
+                  onPress={() => go('Doubts')}
+                  label="Ask a Doubt"
+                  Icon={MessageCircleQuestionMark}
+                  color={palette.teal[600]}
+                  soft={isDark ? 'rgba(20,184,166,0.08)' : '#f5fdfb'}
+                  border={isDark ? 'rgba(20,184,166,0.25)' : palette.teal[200]}
+                  ringColor={isDark ? 'rgba(20,184,166,0.18)' : palette.teal[100]}
+                  badge="Tutor replies"
+                  badgeTone="info"
                 />
               </View>
             </SectionCard>

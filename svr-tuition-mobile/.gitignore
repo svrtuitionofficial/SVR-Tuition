@@ -49,3 +49,7 @@ yarn-error.*
 app.env
 android/
 ios/
+
+# AI and local tooling artifacts
+.codegraph/
+graphify-out/

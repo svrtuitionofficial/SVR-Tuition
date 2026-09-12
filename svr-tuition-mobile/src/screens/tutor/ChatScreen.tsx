@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useState } from 'react'
 import * as Crypto from 'expo-crypto'
-import { ConversationView, type ChatMessage } from '../../components/chat/ConversationView'
+import { applyMessageUpdate, ConversationView, type ChatMessage } from '../../components/chat/ConversationView'
 import { useToast } from '../../components/ui'
 import { useAuth } from '../../auth/AuthProvider'
 import { supabase } from '../../lib/supabase'
@@ -54,7 +54,8 @@ export default function ChatScreen({ route, navigation }: TutorScreenProps<'Tuto
   const loadMessages = useCallback(async () => {
     const { data, error } = await supabase
       .from('messages')
-      .select('id, sender_id, receiver_id, text, attachment_url, attachment_name, is_read, created_at')
+      // '*' (not a column list) so deleted_at is picked up when present without failing on databases that lack it.
+      .select('*')
       .or(`and(sender_id.eq.${me},receiver_id.eq.${studentId}),and(sender_id.eq.${studentId},receiver_id.eq.${me})`)
       .order('created_at', { ascending: false })
       .limit(60)
@@ -94,7 +95,7 @@ export default function ChatScreen({ route, navigation }: TutorScreenProps<'Tuto
       // Student stamped delivered/read on my messages → ticks update live.
       .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'messages', filter: `sender_id=eq.${me}` }, (payload) => {
         const m = payload.new as ChatMessage
-        setMessages((prev) => prev.map((x) => (x.id === m.id ? { ...x, is_read: m.is_read, delivered_at: (m as any).delivered_at ?? null } : x)))
+        setMessages((prev) => prev.map((x) => (x.id === m.id ? applyMessageUpdate(x, m) : x)))
       })
       .subscribe()
     return () => { supabase.removeChannel(channel) }
@@ -152,6 +153,21 @@ export default function ChatScreen({ route, navigation }: TutorScreenProps<'Tuto
     }
   }
 
+  // Delete for everyone: soft delete (content cleared, deleted_at stamped) so the student sees "This message was deleted".
+  // RLS "Users can update own messages" already lets a participant update either side of the conversation.
+  const deleteForEveryone = async (message: ChatMessage) => {
+    const patch = { deleted_at: new Date().toISOString(), text: null, attachment_url: null, attachment_name: null }
+    setMessages((prev) => prev.map((m) => (m.id === message.id ? { ...m, ...patch } : m)))
+    const { error } = await supabase.from('messages').update(patch).eq('id', message.id)
+    if (error) {
+      setMessages((prev) => prev.map((m) => (m.id === message.id ? message : m)))
+      haptics.errorPattern()
+      toast.error('Could not delete message', /deleted_at/.test(error.message) ? 'Apply the chat edit/delete database migration (20260909_chat_edit_delete_forward.sql).' : error.message)
+      return
+    }
+    haptics.successPattern()
+  }
+
   const discardFailedMessage = (message: ChatMessage) => {
     haptics.lightClick()
     setMessages((prev) => prev.filter((m) => m.id !== message.id))
@@ -194,6 +210,7 @@ export default function ChatScreen({ route, navigation }: TutorScreenProps<'Tuto
       onPickAttachment={handleAttachment}
       onRetry={retryMessage}
       onDiscard={discardFailedMessage}
+      onDeleteForEveryone={deleteForEveryone}
       onRefresh={loadMessages}
       sending={uploading}
       onBack={() => navigation.goBack()}
