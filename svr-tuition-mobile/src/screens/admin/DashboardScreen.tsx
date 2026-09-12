@@ -27,16 +27,19 @@ export default function DashboardScreen({ navigation }: AdminTabProps<'AdminDash
       supabase.from('profiles').select('id', { count: 'exact', head: true }).eq('role', 'student'),
       supabase.from('profiles').select('id', { count: 'exact', head: true }).eq('role', 'tutor'),
       supabase.from('batches').select('id', { count: 'exact', head: true }).eq('is_active', true),
-      supabase.from('payments').select('amount').eq('status', 'paid').gte('created_at', monthStart).lt('created_at', nextMonthStart),
+      supabase.from('payments').select('amount, month, year, paid_at, created_at').eq('status', 'paid'),
       supabase.from('tuition_timings').select('*').eq('date', getTodayIST()).is('batch_id', null).maybeSingle(),
     ])
     const firstError = students.error || tutors.error || batches.error || payments.error
     if (firstError) throw firstError
+    const monthRevenue = (payments.data || [])
+      .filter((p) => (p.month === month && p.year === year) || (p.paid_at && p.paid_at >= monthStart && p.paid_at < nextMonthStart))
+      .reduce((sum, p) => sum + (p.amount || 0), 0)
     return {
       students: students.count || 0,
       tutors: tutors.count || 0,
       batches: batches.count || 0,
-      monthRevenue: (payments.data || []).reduce((sum, p) => sum + (p.amount || 0), 0),
+      monthRevenue,
       todayTiming: (timing.data as TuitionTiming | null) ?? null,
     }
   }, { cacheKey: 'admin-dashboard' })

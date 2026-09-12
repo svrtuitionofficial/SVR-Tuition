@@ -195,6 +195,9 @@ export default function DashboardScreen({ navigation }: ParentTabProps<'ParentDa
       <PaymentConfirmationModal
         visible={!!confirmFor}
         paymentId={confirmFor?.payment.id ?? null}
+        studentId={confirmFor?.student.id}
+        month={confirmFor?.payment.month ?? undefined}
+        year={confirmFor?.payment.year ?? undefined}
         paymentLabel={confirmFor ? paymentLabelOf(confirmFor.payment) : 'Fee Payment'}
         dueAmountPaise={confirmFor?.payment.amount ?? 0}
         studentLabel={confirmFor ? confirmFor.student.full_name || confirmFor.student.email : undefined}

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { AccessibilityInfo, Animated, Easing, Pressable, type PressableProps, type StyleProp, type ViewStyle } from 'react-native'
+import { AccessibilityInfo, Animated, Easing, Pressable, StyleSheet, type PressableProps, type StyleProp, type ViewStyle } from 'react-native'
 import { haptics } from '../../lib/haptics'
 import { motionScale } from '../../lib/device-tier'
 
@@ -158,10 +158,24 @@ export function Tap({
     outputRange: [0.92, 1],
   })
 
+  // If containerStyle is not explicitly provided, pass through flex layout properties to Pressable so it doesn't collapse
+  const flattened = StyleSheet.flatten(style)
+  const resolvedContainerStyle =
+    containerStyle ??
+    (flattened && (flattened.flex !== undefined || flattened.flexGrow !== undefined || flattened.width !== undefined)
+      ? {
+          flex: flattened.flex,
+          flexGrow: flattened.flexGrow,
+          flexShrink: flattened.flexShrink,
+          flexBasis: flattened.flexBasis,
+          width: flattened.width,
+        }
+      : undefined)
+
   return (
     <Pressable
       {...rest}
-      style={containerStyle}
+      style={resolvedContainerStyle}
       onPressIn={(e) => {
         to(scale)
         onPressIn?.(e)

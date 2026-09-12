@@ -416,7 +416,7 @@ export default function DashboardScreen({ navigation }: StudentTabProps<'Student
           </Reveal>
 
           {/* Performance Summary */}
-          {data.todayClasses.length > 0 ? (
+          {(data.attendanceTotal > 0 || data.marksCount > 0) ? (
             <Reveal delay={360}>
               <SectionCard title="Performance Summary" accent={palette.purple[500]}>
                 <View style={{ gap: spacing.md }}>

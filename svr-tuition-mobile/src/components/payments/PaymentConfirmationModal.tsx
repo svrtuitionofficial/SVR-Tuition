@@ -40,12 +40,15 @@ import type { PickedFile } from '../../lib/file-validation'
 type Props = {
   visible: boolean
   paymentId: string | null
+  studentId?: string
+  month?: number
+  year?: number
   paymentLabel: string
   dueAmountPaise: number
   studentLabel?: string
   onClose: () => void
-  onOpenGPayAgain: () => void
-  /** Called after POST /api/payments/attempt succeeds. */
+  onOpenGPayAgain?: () => void
+  /** Called after payment submission succeeds. */
   onSaved: () => void
 }
 
@@ -63,6 +66,9 @@ const TROUBLE_REASONS = [
 export function PaymentConfirmationModal({
   visible,
   paymentId,
+  studentId,
+  month,
+  year,
   paymentLabel,
   dueAmountPaise,
   studentLabel,
@@ -199,7 +205,6 @@ export function PaymentConfirmationModal({
   }
 
   const submit = async () => {
-    if (!paymentId) return
     const txn = transactionId.trim()
     if (!txn && !proofUrl) {
       toast.error('Please enter the 12-digit UTR number or attach a payment screenshot.')
@@ -229,22 +234,63 @@ export function PaymentConfirmationModal({
       if (troubleReason) {
         notesParts.push(`[Reason: ${troubleReason}]`)
       }
+      const finalTxn = txn ? `${txn}${activeAccountIndex > 0 ? ' (Backup UPI)' : ''}` : `UPI-${activeAccount.id.toUpperCase()}`
+      const amountPaise = Math.round(enteredRupees * 100)
 
-      await api('/api/payments/attempt', {
-        method: 'POST',
-        body: {
-          paymentId,
-          transactionId: txn ? `${txn}${activeAccountIndex > 0 ? ' (Backup UPI)' : ''}` : `UPI-${activeAccount.id.toUpperCase()}`,
-          amountPaid: Math.round(enteredRupees * 100),
-          paidAt: paidAt.toISOString(),
-          proofUrl: proofUrl || undefined,
-        },
-      })
-      toast.success('Payment details saved. Fee marked as paid!')
+      if (paymentId) {
+        let apiSuccess = false
+        try {
+          await api('/api/payments/attempt', {
+            method: 'POST',
+            body: {
+              paymentId,
+              transactionId: finalTxn,
+              amountPaid: amountPaise,
+              paidAt: paidAt.toISOString(),
+              proofUrl: proofUrl || undefined,
+            },
+          })
+          apiSuccess = true
+        } catch {
+          // If API route is unreachable or fails, fall back to Supabase RPC
+        }
+
+        if (!apiSuccess && studentId && month && year) {
+          const { error: rpcErr } = await (supabase.rpc as any)('submit_student_payment', {
+            p_student_id: studentId,
+            p_month: month,
+            p_year: year,
+            p_amount: amountPaise,
+            p_transaction_id: finalTxn,
+            p_proof_url: proofUrl || null,
+            p_paid_at: paidAt.toISOString(),
+            p_notes: notesParts.join(' • '),
+          })
+          if (rpcErr) throw rpcErr
+        }
+      } else if (studentId && month && year) {
+        // Direct payment attempt for a month without an existing row
+        const { error: rpcErr } = await (supabase.rpc as any)('submit_student_payment', {
+          p_student_id: studentId,
+          p_month: month,
+          p_year: year,
+          p_amount: amountPaise,
+          p_transaction_id: finalTxn,
+          p_proof_url: proofUrl || null,
+          p_paid_at: paidAt.toISOString(),
+          p_notes: notesParts.join(' • '),
+        })
+        if (rpcErr) throw rpcErr
+      } else {
+        toast.error('Unable to match fee period. Please select a month to pay.')
+        return
+      }
+
+      toast.success('Payment submitted! Awaiting tutor/admin verification.')
       onClose()
       onSaved()
     } catch (e) {
-      toast.error(e instanceof ApiError ? e.message : 'Failed to save payment details')
+      toast.error(e instanceof ApiError ? e.message : e instanceof Error ? e.message : 'Failed to save payment details')
     } finally {
       setSaving(false)
     }

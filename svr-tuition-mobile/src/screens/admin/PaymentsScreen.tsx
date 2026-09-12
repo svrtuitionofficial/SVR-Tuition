@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react'
 import { Image, StyleSheet, Switch, View } from 'react-native'
 import QRCode from 'react-native-qrcode-svg'
 import {
+  AlertTriangle,
   BadgeCheck,
   BellRing,
   Calendar,
@@ -20,19 +21,23 @@ import {
   Search,
   SendHorizontal,
   Trash2,
+  Users,
   Wallet,
 } from 'lucide-react-native'
 import {
+  Avatar,
   Badge,
   Button,
   Card,
   CardHeader,
+  DateField,
   EmptyState,
   ErrorState,
   IconButton,
   Input,
   LoadingState,
   Screen,
+  Segmented,
   Select,
   Sheet,
   Tap,
@@ -51,12 +56,13 @@ import {
   type UpiAccount,
 } from '../../lib/upi-payment'
 import { openWhatsApp, toWhatsAppNumber } from '../../lib/whatsapp'
-import { formatRupees, MONTH_NAMES } from '../../lib/date-utils'
-import { formatPaymentStatusLabel, isPaidLikePaymentStatus, normalizePaymentStatus } from '../../lib/payment-status'
+import { formatDateISO, formatRupees, MONTH_NAMES } from '../../lib/date-utils'
+import { formatPaymentStatusLabel, isPaidLikePaymentStatus, isPendingPaymentStatus, normalizePaymentStatus } from '../../lib/payment-status'
 import { openFile } from '../../lib/files'
 import { supabase } from '../../lib/supabase'
 import { exportData } from './lib/csv-export'
 import { ReceiptSheet, type ReceiptData } from '../../components/payments/ReceiptSheet'
+import { computeStudentDues, type StudentDuesSummary } from '../../lib/tuition-dues'
 import type { AdminTabProps } from '../../navigation/types'
 import { palette, radius, spacing, useTheme } from '../../theme'
 import type { Json, Payment, PaymentStatus, Profile } from '../../types/database'
@@ -72,6 +78,7 @@ type Form = {
   year: string
   status: PaymentStatus
   paymentMethod: Method
+  paidAtDate: string
   transactionId: string
   description: string
 }
@@ -98,13 +105,19 @@ const familyPhone = (s: Profile) => s.father_phone || s.mother_phone || s.phone
 
 const PRESET_AMOUNTS = [500, 1000, 1500, 2000, 2500, 3000]
 
-const emptyForm = (): Form => ({
-  studentId: '',
-  amount: '1500',
-  month: String(new Date().getMonth() + 1),
-  year: String(new Date().getFullYear()),
+const emptyForm = (
+  defaultStudentId?: string,
+  defaultMonth?: string,
+  defaultYear?: string,
+  defaultAmount?: string
+): Form => ({
+  studentId: defaultStudentId || '',
+  amount: defaultAmount || '1000',
+  month: defaultMonth || String(new Date().getMonth() + 1),
+  year: defaultYear || String(new Date().getFullYear()),
   status: 'paid',
   paymentMethod: 'cash',
+  paidAtDate: formatDateISO(new Date()),
   transactionId: '',
   description: '',
 })
@@ -156,6 +169,10 @@ export default function PaymentsScreen(_props: AdminTabProps<'AdminPayments'>) {
   const [upiModalOpen, setUpiModalOpen] = useState(false)
   const [upiAccounts, setUpiAccounts] = useState<UpiAccount[]>(DEFAULT_UPI_ACCOUNTS)
   const [savingUpi, setSavingUpi] = useState(false)
+  const [feeStartTarget, setFeeStartTarget] = useState<{ studentId: string; studentName: string; currentYear: number } | null>(null)
+  const [feeStartMonth, setFeeStartMonth] = useState('6')
+  const [feeStartYear, setFeeStartYear] = useState(String(new Date().getFullYear()))
+  const [applyingFeeStart, setApplyingFeeStart] = useState(false)
 
   useEffect(() => {
     let active = true
@@ -297,21 +314,41 @@ export default function PaymentsScreen(_props: AdminTabProps<'AdminPayments'>) {
   const payments = data?.payments || []
   const studentMap = useMemo(() => new Map((data?.students || []).map((s) => [s.id, s])), [data])
 
+  const [viewMode, setViewMode] = useState<'ledger' | 'records'>('ledger')
+
+  const studentDuesList = useMemo(() => {
+    const students = data?.students || []
+    return students
+      .map((s) => {
+        const sPayments = payments.filter((p) => p.student_id === s.id)
+        const dues = computeStudentDues(s.created_at, sPayments, new Date().getFullYear())
+        return {
+          student: s,
+          payments: sPayments,
+          dues,
+        }
+      })
+      .sort((a, b) => b.dues.totalDuePaise - a.dues.totalDuePaise)
+  }, [data?.students, payments])
+
   const stats = useMemo(() => {
     const now = new Date()
-    const thisMonthPaid = payments.filter((p) => isPaidLikePaymentStatus(p.status) && p.month === now.getMonth() + 1 && p.year === now.getFullYear()).reduce((s, p) => s + p.amount, 0)
-    const thisMonthPending = payments.filter((p) => normalizePaymentStatus(p.status) === 'pending' && p.month === now.getMonth() + 1 && p.year === now.getFullYear()).reduce((s, p) => s + p.amount, 0)
-    const totalMonth = thisMonthPaid + thisMonthPending
-    const rate = totalMonth > 0 ? Math.round((thisMonthPaid / totalMonth) * 100) : 0
+    const thisMonthPaid = payments
+      .filter((p) => isPaidLikePaymentStatus(p.status) && p.month === now.getMonth() + 1 && p.year === now.getFullYear())
+      .reduce((s, p) => s + p.amount, 0)
+    const totalCollected = payments
+      .filter((p) => isPaidLikePaymentStatus(p.status))
+      .reduce((s, p) => s + p.amount, 0)
+    const totalPendingDues = studentDuesList.reduce((s, item) => s + item.dues.totalDuePaise, 0)
+    const studentsWithDues = studentDuesList.filter((item) => item.dues.totalDuePaise > 0).length
 
     return {
-      total: payments.filter((p) => isPaidLikePaymentStatus(p.status)).reduce((s, p) => s + p.amount, 0),
-      pending: payments.filter((p) => normalizePaymentStatus(p.status) === 'pending').reduce((s, p) => s + p.amount, 0),
+      total: totalCollected,
+      pending: totalPendingDues,
       month: thisMonthPaid,
-      monthRate: rate,
-      monthTotalExpected: totalMonth,
+      studentsWithDues,
     }
-  }, [payments])
+  }, [payments, studentDuesList])
 
   const now = new Date()
   const currentMonthNum = now.getMonth() + 1
@@ -334,6 +371,19 @@ export default function PaymentsScreen(_props: AdminTabProps<'AdminPayments'>) {
     })
   }, [payments, studentMap, search, statusFilter, monthFilter, currentMonthNum, now])
 
+  const filteredLedger = useMemo(() => {
+    const q = search.toLowerCase()
+    return studentDuesList.filter((item) => {
+      const name = (item.student.full_name || '').toLowerCase()
+      const email = item.student.email.toLowerCase()
+      const matchesSearch = !q || name.includes(q) || email.includes(q)
+      if (statusFilter === 'all') return matchesSearch
+      if (statusFilter === 'pending') return matchesSearch && item.dues.totalDuePaise > 0
+      if (statusFilter === 'paid') return matchesSearch && item.dues.totalDuePaise === 0
+      return matchesSearch
+    })
+  }, [studentDuesList, search, statusFilter])
+
   const filteredTotal = useMemo(() => {
     return filtered.reduce((acc, p) => acc + (isPaidLikePaymentStatus(p.status) ? p.amount : 0), 0)
   }, [filtered])
@@ -343,9 +393,16 @@ export default function PaymentsScreen(_props: AdminTabProps<'AdminPayments'>) {
     setErrors((e) => ({ ...e, [k]: undefined }))
   }
 
-  const openRecord = () => {
+  const openRecord = (studentId?: string, month?: number, year?: number, amountPaise?: number) => {
     setEditing(null)
-    setForm(emptyForm())
+    setForm(
+      emptyForm(
+        studentId,
+        month ? String(month) : undefined,
+        year ? String(year) : undefined,
+        amountPaise ? String(amountPaise / 100) : undefined
+      )
+    )
     setErrors({})
     setSummary([])
     setOpen(true)
@@ -360,6 +417,7 @@ export default function PaymentsScreen(_props: AdminTabProps<'AdminPayments'>) {
       year: String(p.year || new Date().getFullYear()),
       status: normalizePaymentStatus(p.status) || 'paid',
       paymentMethod: p.payment_method === 'gpay' ? 'gpay' : 'cash',
+      paidAtDate: p.paid_at ? formatDateISO(new Date(p.paid_at)) : formatDateISO(new Date()),
       transactionId: p.transaction_id || '',
       description: decodeHtml(p.description),
     })
@@ -397,6 +455,25 @@ export default function PaymentsScreen(_props: AdminTabProps<'AdminPayments'>) {
     }
   }
 
+  const remindStudentDuesOnWhatsApp = async (item: (typeof studentDuesList)[0]) => {
+    const s = item.student
+    const dues = item.dues
+    const phone = familyPhone(s)
+    if (!phone) {
+      toast.error('No phone number found on this student profile')
+      return
+    }
+    const unpaidListStr = dues.unpaidMonths.map((m) => `${m.monthName} ${m.year}`).join(', ')
+    const upi = generateUPILink({
+      amount: dues.totalDuePaise / 100,
+      studentId: s.id,
+      studentName: s.full_name || s.email,
+      description: `Tuition fee (${unpaidListStr})`,
+    })
+    const text = `Dear Parent, SVR Tuition fee for ${s.full_name || 'your ward'} is pending for: ${unpaidListStr} (Total: ${formatRupees(dues.totalDuePaise)}).\nPay instantly with any UPI app (GPay/PhonePe/Paytm) to ${UPI_CONFIG.merchantId} (${UPI_CONFIG.merchantName}) or tap:\n${upi}\nOr open SVR Tuition app → Fee Status → Pay.\nThank you!`
+    if (!(await openWhatsApp(phone, text))) toast.error('Could not open WhatsApp on this device')
+  }
+
   const submit = async () => {
     const e: Errors = {}
     const s: string[] = []
@@ -423,42 +500,193 @@ export default function PaymentsScreen(_props: AdminTabProps<'AdminPayments'>) {
     if (s.length > 0) return
     setSaving(true)
     const month = form.month ? parseInt(form.month, 10) : null
+    const paidAtISO =
+      form.status === 'paid' && form.paidAtDate
+        ? new Date(`${form.paidAtDate}T12:00:00Z`).toISOString()
+        : undefined
+
     try {
-      await api('/api/payments/record', {
-        method: editing ? 'PATCH' : 'POST',
-        body: {
-          paymentId: editing?.id ?? null,
-          studentId: form.studentId,
+      let saved = false
+      try {
+        await api('/api/payments/record', {
+          method: editing ? 'PATCH' : 'POST',
+          body: {
+            paymentId: editing?.id ?? null,
+            studentId: form.studentId,
+            amount: amount * 100,
+            month,
+            year,
+            status: form.status,
+            paymentMethod: form.paymentMethod,
+            paidAt: paidAtISO,
+            transactionId: form.paymentMethod === 'gpay' ? form.transactionId.trim() : null,
+            description:
+              form.description.trim() || `Fee payment for ${month ? `${MONTH_NAMES[month - 1]} ` : ''}${year}`,
+          },
+        })
+        saved = true
+      } catch {
+        // Fallback to Supabase direct write
+        const adminUid = (await supabase.auth.getUser()).data.user?.id
+        const rowPayload: any = {
+          student_id: form.studentId,
           amount: amount * 100,
+          currency: 'INR',
           month,
           year,
           status: form.status,
-          paymentMethod: form.paymentMethod,
-          transactionId: form.paymentMethod === 'gpay' ? form.transactionId.trim() : null,
-          description: form.description.trim() || `Fee payment for ${month ? `${MONTH_NAMES[month - 1]} ` : ''}${year}`,
-        },
-      })
+          payment_method: form.paymentMethod,
+          transaction_id: form.paymentMethod === 'gpay' ? form.transactionId.trim() : null,
+          description:
+            form.description.trim() || `Fee payment for ${month ? `${MONTH_NAMES[month - 1]} ` : ''}${year}`,
+          updated_at: new Date().toISOString(),
+        }
+        if (form.status === 'paid') {
+          rowPayload.paid_at = paidAtISO || new Date().toISOString()
+          rowPayload.paid_by = adminUid
+          rowPayload.verified_by = adminUid
+          rowPayload.verified_at = new Date().toISOString()
+        }
+        if (editing?.id) {
+          const { error: updErr } = await supabase.from('payments').update(rowPayload).eq('id', editing.id)
+          if (updErr) throw updErr
+        } else {
+          const { error: insErr } = await supabase.from('payments').insert(rowPayload)
+          if (insErr) throw insErr
+        }
+        saved = true
+      }
       toast.success(editing ? 'Payment updated successfully' : 'Payment recorded successfully')
       close()
       await refetch()
     } catch (err) {
-      toast.error(err instanceof ApiError && err.message ? err.message : editing ? 'Failed to update payment record' : 'Failed to create payment record')
+      toast.error(
+        err instanceof ApiError && err.message
+          ? err.message
+          : err instanceof Error
+          ? err.message
+          : editing
+          ? 'Failed to update payment record'
+          : 'Failed to create payment record'
+      )
     } finally {
       setSaving(false)
     }
   }
 
-  const verify = async (p: Payment) => {
+  const verify = async (p: Payment, newStatus: 'paid' | 'failed' = 'paid') => {
     setVerifying(p.id)
     try {
-      await api('/api/payments/record', { method: 'PATCH', body: { paymentId: p.id, status: 'paid' } })
-      toast.success('Payment verified & marked paid!')
+      try {
+        await api('/api/payments/record', { method: 'PATCH', body: { paymentId: p.id, status: newStatus } })
+      } catch {
+        const adminUid = (await supabase.auth.getUser()).data.user?.id
+        const updatePayload: any = {
+          status: newStatus,
+          updated_at: new Date().toISOString(),
+        }
+        if (newStatus === 'paid') {
+          updatePayload.verified_by = adminUid
+          updatePayload.verified_at = new Date().toISOString()
+          if (!p.paid_at) {
+            updatePayload.paid_at = new Date().toISOString()
+          }
+        }
+        const { error: sbErr } = await supabase.from('payments').update(updatePayload).eq('id', p.id)
+        if (sbErr) throw sbErr
+      }
+      toast.success(newStatus === 'paid' ? 'Payment verified & marked paid!' : 'Payment marked as failed/rejected')
       if (previewProof) setPreviewProof(null)
       await refetch()
     } catch (err) {
-      toast.error(err instanceof ApiError && err.message ? err.message : 'Failed to verify payment')
+      toast.error(
+        err instanceof ApiError && err.message
+          ? err.message
+          : err instanceof Error
+          ? err.message
+          : 'Failed to update payment verification'
+      )
     } finally {
       setVerifying(null)
+    }
+  }
+
+  const waiveMonth = async (studentId: string, monthStr: string, yearStr: string) => {
+    if (!studentId || !monthStr || !yearStr) {
+      toast.error('Please select student, month, and year')
+      return
+    }
+    const m = parseInt(monthStr, 10)
+    const y = parseInt(yearStr, 10)
+    setSaving(true)
+    try {
+      const adminUid = (await supabase.auth.getUser()).data.user?.id
+      const payload: any = {
+        student_id: studentId,
+        amount: 0,
+        currency: 'INR',
+        month: m,
+        year: y,
+        status: 'paid',
+        payment_method: 'cash',
+        paid_at: new Date().toISOString(),
+        waived_at: new Date().toISOString(),
+        waived_by: adminUid,
+        description: `Fee Waived / Exempted for ${MONTH_NAMES[m - 1]} ${y}`,
+        notes: 'Exempted by admin. No fee due.',
+      }
+      const { error: insErr } = await supabase.from('payments').insert(payload)
+      if (insErr) throw insErr
+      toast.success(`Marked ${MONTH_NAMES[m - 1]} ${y} as Exempt / Waived!`)
+      close()
+      await refetch()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to waive fee for this month')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const applyFeeStart = async () => {
+    if (!feeStartTarget) return
+    setApplyingFeeStart(true)
+    try {
+      const adminUid = (await supabase.auth.getUser()).data.user?.id
+      const startM = parseInt(feeStartMonth, 10)
+      const startY = parseInt(feeStartYear, 10)
+
+      const studentPayments = payments.filter((p) => p.student_id === feeStartTarget.studentId && p.year === startY)
+      const waivedRows: any[] = []
+      for (let m = 1; m < startM; m++) {
+        const existing = studentPayments.find((p) => p.month === m)
+        if (!existing) {
+          waivedRows.push({
+            student_id: feeStartTarget.studentId,
+            amount: 0,
+            currency: 'INR',
+            month: m,
+            year: startY,
+            status: 'paid',
+            payment_method: 'cash',
+            paid_at: new Date().toISOString(),
+            waived_at: new Date().toISOString(),
+            waived_by: adminUid,
+            description: `Exempted - Student joined in ${MONTH_NAMES[startM - 1]} ${startY}`,
+            notes: 'Tuition start month adjustment by admin.',
+          })
+        }
+      }
+      if (waivedRows.length > 0) {
+        const { error: insErr } = await supabase.from('payments').insert(waivedRows)
+        if (insErr) throw insErr
+      }
+      toast.success(`Fee start set to ${MONTH_NAMES[startM - 1]} ${startY}. Prior months exempted!`)
+      setFeeStartTarget(null)
+      await refetch()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to set fee start month')
+    } finally {
+      setApplyingFeeStart(false)
     }
   }
 
@@ -549,7 +777,7 @@ export default function PaymentsScreen(_props: AdminTabProps<'AdminPayments'>) {
         </IconButton>
         <Button title="UPI & QR" size="sm" variant="outline" onPress={() => setUpiModalOpen(true)} icon={<QrCode size={15} color={colors.foreground} />} />
         <Button title="Export CSV" size="sm" variant="outline" onPress={handleExport} loading={exporting} icon={<FileSpreadsheet size={15} color={colors.foreground} />} />
-        <Button title="Record" size="sm" onPress={openRecord} icon={<Plus size={16} color={palette.white} />} />
+        <Button title="Record" size="sm" onPress={() => openRecord()} icon={<Plus size={16} color={palette.white} />} />
       </View>
 
       {loading && !data ? (
@@ -567,71 +795,256 @@ export default function PaymentsScreen(_props: AdminTabProps<'AdminPayments'>) {
                 {formatRupees(stats.total)}
               </Text>
             </View>
-            <View style={[styles.tile, { backgroundColor: colors.card, borderColor: colors.cardBorder }]}>
-              <Clock size={18} color={palette.amber[500]} />
-              <Text variant="small" tone="muted">Pending Amount</Text>
-              <Text variant="heading" style={{ color: palette.amber[500] }} numberOfLines={1} adjustsFontSizeToFit>
+            <View style={[styles.tile, { backgroundColor: colors.card, borderColor: stats.pending > 0 ? palette.red[500] : colors.cardBorder }]}>
+              <Clock size={18} color={stats.pending > 0 ? palette.red[500] : palette.emerald[600]} />
+              <Text variant="small" tone="muted">Outstanding Dues</Text>
+              <Text variant="heading" style={{ color: stats.pending > 0 ? palette.red[600] : palette.emerald[600] }} numberOfLines={1} adjustsFontSizeToFit>
                 {formatRupees(stats.pending)}
+              </Text>
+              <Text variant="caption" tone="muted">
+                {stats.studentsWithDues} student{stats.studentsWithDues === 1 ? '' : 's'} with back-dues
               </Text>
             </View>
             <View style={[styles.tile, { backgroundColor: colors.card, borderColor: colors.cardBorder }]}>
               <Calendar size={18} color={palette.blue[600]} />
-              <Text variant="small" tone="muted">This Month ({stats.monthRate}%)</Text>
+              <Text variant="small" tone="muted">This Month Paid</Text>
               <Text variant="heading" style={{ color: palette.blue[600] }} numberOfLines={1} adjustsFontSizeToFit>
                 {formatRupees(stats.month)}
               </Text>
             </View>
           </View>
 
-          {/* Automated Fee Dunning Card */}
-          <Card style={{ gap: spacing.sm }}>
-            <CardHeader
-              title="Automatic Fee Reminders"
-              subtitle="Push + in-app alert with a 1-tap UPI pay link, daily 9 AM"
-              right={<Switch value={!!dun.data?.enabled} onValueChange={(v) => saveDunning({ enabled: v })} disabled={!dun.data} accessibilityLabel="Automatic fee reminders" />}
+          {/* View Mode Switcher */}
+          <View style={{ marginVertical: spacing.xs }}>
+            <Segmented<'ledger' | 'records'>
+              value={viewMode}
+              onChange={setViewMode}
+              options={[
+                { value: 'ledger', label: 'Student Dues Ledger', count: stats.studentsWithDues },
+                { value: 'records', label: 'All Transactions', count: filtered.length },
+              ]}
             />
-            {DUNNING_STAGES.map((st) => (
-              <View key={st.key} style={styles.rowBetween}>
-                <Text variant="caption" tone={dun.data?.enabled ? 'default' : 'muted'}>{st.label}</Text>
-                <Switch value={!!dun.data?.[st.key]} onValueChange={(v) => saveDunning({ [st.key]: v })} disabled={!dun.data?.enabled} accessibilityLabel={st.label} />
-              </View>
-            ))}
-            {dun.error && !dun.data ? <Text variant="small" tone="destructive">Could not load reminder settings.</Text> : null}
-            <View style={styles.rowBetween}>
-              <Text variant="small" tone="muted" style={{ flex: 1 }}>
-                {dun.data?.lastRunDate ? `Last automatic run: ${dun.data.lastRunDate}` : 'Automatic run has not happened yet'}
-              </Text>
-              <Button title={runningDunning ? 'Sending...' : 'Send now'} size="sm" variant="outline" onPress={runDunning} loading={runningDunning} disabled={runningDunning} icon={<BellRing size={14} color={colors.foreground} />} />
-            </View>
-          </Card>
-
-          {/* Search & Filters */}
-          <Input placeholder="Search student name or email..." value={search} onChangeText={setSearch} left={<Search size={18} color={colors.mutedForeground} />} autoCapitalize="none" />
-          <View style={{ flexDirection: 'row', gap: spacing.sm }}>
-            <View style={{ flex: 1 }}>
-              <Select<StatusFilter>
-                value={statusFilter}
-                onChange={setStatusFilter}
-                options={[
-                  { value: 'all', label: 'All Status' },
-                  { value: 'paid', label: 'Paid' },
-                  { value: 'pending', label: 'Pending' },
-                  { value: 'failed', label: 'Failed' },
-                  { value: 'refunded', label: 'Refunded' },
-                ]}
-              />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Select<MonthFilter> value={monthFilter} onChange={setMonthFilter} options={monthOpts} />
-            </View>
           </View>
 
-          {/* Payment Records List */}
-          <Card>
-            <CardHeader
-              title={`Payment Records (${filtered.length})`}
-              subtitle={`Total Collected in View: ${formatRupees(filteredTotal)} · Filter by month or status`}
-            />
+          {viewMode === 'ledger' ? (
+            <Card>
+              <CardHeader
+                title={`Student Dues Ledger (${filteredLedger.length})`}
+                subtitle={`Total Outstanding Back-Dues: ${formatRupees(stats.pending)} • Tap any unpaid month chip to record fee`}
+              />
+              <Input
+                placeholder="Search student name or email..."
+                value={search}
+                onChangeText={setSearch}
+                left={<Search size={18} color={colors.mutedForeground} />}
+                autoCapitalize="none"
+              />
+              <View style={{ flexDirection: 'row', gap: spacing.xs, marginVertical: spacing.xs, flexWrap: 'wrap' }}>
+                <Tap
+                  onPress={() => setStatusFilter('all')}
+                  style={[styles.filterChip, { backgroundColor: statusFilter === 'all' ? palette.blue[600] : colors.muted }]}
+                >
+                  <Text variant="small" style={{ color: statusFilter === 'all' ? palette.white : colors.foreground, fontWeight: '700' }}>
+                    All Students ({studentDuesList.length})
+                  </Text>
+                </Tap>
+                <Tap
+                  onPress={() => setStatusFilter('pending')}
+                  style={[styles.filterChip, { backgroundColor: statusFilter === 'pending' ? palette.red[600] : colors.muted }]}
+                >
+                  <Text variant="small" style={{ color: statusFilter === 'pending' ? palette.white : colors.foreground, fontWeight: '700' }}>
+                    With Dues ({stats.studentsWithDues})
+                  </Text>
+                </Tap>
+                <Tap
+                  onPress={() => setStatusFilter('paid')}
+                  style={[styles.filterChip, { backgroundColor: statusFilter === 'paid' ? palette.green[600] : colors.muted }]}
+                >
+                  <Text variant="small" style={{ color: statusFilter === 'paid' ? palette.white : colors.foreground, fontWeight: '700' }}>
+                    Cleared ({studentDuesList.length - stats.studentsWithDues})
+                  </Text>
+                </Tap>
+              </View>
+
+              {filteredLedger.length === 0 ? (
+                <EmptyState
+                  title="No students found"
+                  description="No students match the current search or status filter."
+                />
+              ) : (
+                filteredLedger.map((item, i) => {
+                  const s = item.student
+                  const dues = item.dues
+                  const hasDues = dues.totalDuePaise > 0
+                  const pendingVerification = item.payments.find(
+                    (p) => isPendingPaymentStatus(p.status) && (p.proof_url || p.transaction_id)
+                  )
+                  const isLast = i === filteredLedger.length - 1
+
+                  return (
+                    <View
+                      key={s.id}
+                      style={[
+                        styles.ledgerRow,
+                        !isLast && { borderBottomWidth: StyleSheet.hairlineWidth, borderColor: colors.border },
+                      ]}
+                    >
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm }}>
+                        <Avatar name={s.full_name || s.email} size={40} />
+                        <View style={{ flex: 1 }}>
+                          <Text variant="label" style={{ fontWeight: '800' }}>{s.full_name || s.email}</Text>
+                          <Text variant="caption" tone="muted">
+                            {familyPhone(s) || s.email} • Joined {new Date(s.created_at).toLocaleDateString('en-IN', { month: 'short', year: 'numeric' })}
+                          </Text>
+                        </View>
+                        <View style={{ alignItems: 'flex-end', gap: 2 }}>
+                          {pendingVerification ? (
+                            <Badge label="Needs Verification" tone="warning" />
+                          ) : null}
+                          <Badge
+                            label={hasDues ? `${formatRupees(dues.totalDuePaise)} Due` : 'Cleared ✓'}
+                            tone={hasDues ? 'destructive' : 'success'}
+                          />
+                        </View>
+                      </View>
+
+                      {/* Unpaid Month Pills */}
+                      {dues.unpaidMonths.length > 0 ? (
+                        <View style={{ gap: spacing.xs, marginTop: 4 }}>
+                          <Text variant="caption" tone="muted">Unpaid Months (tap chip to record payment):</Text>
+                          <View style={styles.chips}>
+                            {dues.unpaidMonths.map((m) => (
+                              <Tap
+                                key={`${m.year}-${m.month}`}
+                                onPress={() => openRecord(s.id, m.month, m.year, m.amountPaise)}
+                                style={[
+                                  styles.monthDueChip,
+                                  {
+                                    backgroundColor: m.status === 'overdue' ? (isDark ? 'rgba(239,68,68,0.2)' : palette.red[50]) : (isDark ? 'rgba(99,102,241,0.2)' : palette.indigo[50]),
+                                    borderColor: m.status === 'overdue' ? palette.red[500] : palette.indigo[400],
+                                  },
+                                ]}
+                              >
+                                <Text
+                                  variant="caption"
+                                  style={{
+                                    fontWeight: '700',
+                                    color: m.status === 'overdue' ? palette.red[700] : palette.indigo[700],
+                                  }}
+                                >
+                                  {m.shortMonthName} {m.year}: {formatRupees(m.amountPaise)}
+                                </Text>
+                              </Tap>
+                            ))}
+                          </View>
+                        </View>
+                      ) : (
+                        <Text variant="caption" style={{ color: palette.emerald[600], marginTop: 2 }}>
+                          ✓ All tuition fees paid up to date through {MONTH_NAMES[now.getMonth()]}
+                        </Text>
+                      )}
+
+                      {/* Quick Actions */}
+                      <View style={[styles.actionRow, { justifyContent: 'flex-end', marginTop: 6 }]}>
+                        {pendingVerification ? (
+                          <Button
+                            title="Review Proof"
+                            size="sm"
+                            onPress={() =>
+                              setPreviewProof({
+                                url: pendingVerification.proof_url || '',
+                                studentName: s.full_name || s.email || 'Student',
+                                amount: pendingVerification.amount,
+                                payment: pendingVerification,
+                              })
+                            }
+                            icon={<ImageIcon size={14} color={palette.white} />}
+                            style={{ backgroundColor: palette.amber[600] }}
+                          />
+                        ) : null}
+                        <Button
+                          title="Record Payment"
+                          size="sm"
+                          onPress={() => openRecord(s.id, dues.oldestUnpaidMonth?.month, dues.oldestUnpaidMonth?.year, dues.oldestUnpaidMonth?.amountPaise)}
+                          icon={<Plus size={14} color={palette.white} />}
+                        />
+                        <Button
+                          title="Set Start Month"
+                          size="sm"
+                          variant="outline"
+                          onPress={() => {
+                            setFeeStartTarget({ studentId: s.id, studentName: s.full_name || s.email, currentYear: now.getFullYear() })
+                            setFeeStartMonth(String(now.getMonth() + 1))
+                            setFeeStartYear(String(now.getFullYear()))
+                          }}
+                          icon={<Calendar size={14} color={colors.foreground} />}
+                        />
+                        {hasDues && familyPhone(s) ? (
+                          <Button
+                            title="Remind (WhatsApp)"
+                            size="sm"
+                            variant="outline"
+                            onPress={() => remindStudentDuesOnWhatsApp(item)}
+                            icon={<MessageCircle size={14} color={palette.green[600]} />}
+                          />
+                        ) : null}
+                      </View>
+                    </View>
+                  )
+                })
+              )}
+            </Card>
+          ) : (
+            <>
+              {/* Automated Fee Dunning Card */}
+              <Card style={{ gap: spacing.sm }}>
+                <CardHeader
+                  title="Automatic Fee Reminders"
+                  subtitle="Push + in-app alert with a 1-tap UPI pay link, daily 9 AM"
+                  right={<Switch value={!!dun.data?.enabled} onValueChange={(v) => saveDunning({ enabled: v })} disabled={!dun.data} accessibilityLabel="Automatic fee reminders" />}
+                />
+                {DUNNING_STAGES.map((st) => (
+                  <View key={st.key} style={styles.rowBetween}>
+                    <Text variant="caption" tone={dun.data?.enabled ? 'default' : 'muted'}>{st.label}</Text>
+                    <Switch value={!!dun.data?.[st.key]} onValueChange={(v) => saveDunning({ [st.key]: v })} disabled={!dun.data?.enabled} accessibilityLabel={st.label} />
+                  </View>
+                ))}
+                {dun.error && !dun.data ? <Text variant="small" tone="destructive">Could not load reminder settings.</Text> : null}
+                <View style={styles.rowBetween}>
+                  <Text variant="small" tone="muted" style={{ flex: 1 }}>
+                    {dun.data?.lastRunDate ? `Last automatic run: ${dun.data.lastRunDate}` : 'Automatic run has not happened yet'}
+                  </Text>
+                  <Button title={runningDunning ? 'Sending...' : 'Send now'} size="sm" variant="outline" onPress={runDunning} loading={runningDunning} disabled={runningDunning} icon={<BellRing size={14} color={colors.foreground} />} />
+                </View>
+              </Card>
+
+              {/* Search & Filters */}
+              <Input placeholder="Search student name or email..." value={search} onChangeText={setSearch} left={<Search size={18} color={colors.mutedForeground} />} autoCapitalize="none" />
+              <View style={{ flexDirection: 'row', gap: spacing.sm }}>
+                <View style={{ flex: 1 }}>
+                  <Select<StatusFilter>
+                    value={statusFilter}
+                    onChange={setStatusFilter}
+                    options={[
+                      { value: 'all', label: 'All Status' },
+                      { value: 'paid', label: 'Paid' },
+                      { value: 'pending', label: 'Pending' },
+                      { value: 'failed', label: 'Failed' },
+                      { value: 'refunded', label: 'Refunded' },
+                    ]}
+                  />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Select<MonthFilter> value={monthFilter} onChange={setMonthFilter} options={monthOpts} />
+                </View>
+              </View>
+
+              {/* Payment Records List */}
+              <Card>
+                <CardHeader
+                  title={`Payment Records (${filtered.length})`}
+                  subtitle={`Total Collected in View: ${formatRupees(filteredTotal)} · Filter by month or status`}
+                />
             {filtered.length === 0 ? (
               <EmptyState title="No payment records found" description="Try clearing filters or search to view records." />
             ) : (
@@ -702,15 +1115,25 @@ export default function PaymentsScreen(_props: AdminTabProps<'AdminPayments'>) {
                         ) : null}
 
                         {unverified || (p.paid_by && p.paid_by !== p.student_id && !p.verified_by) ? (
-                          <Button
-                            title={verifying === p.id ? 'Verifying...' : 'Verify'}
-                            size="sm"
-                            onPress={() => verify(p)}
-                            loading={verifying === p.id}
-                            disabled={!!verifying}
-                            icon={<BadgeCheck size={14} color={palette.white} />}
-                            style={{ backgroundColor: palette.green[600] }}
-                          />
+                          <>
+                            <Button
+                              title={verifying === p.id ? 'Verifying...' : 'Verify'}
+                              size="sm"
+                              onPress={() => verify(p, 'paid')}
+                              loading={verifying === p.id}
+                              disabled={!!verifying}
+                              icon={<BadgeCheck size={14} color={palette.white} />}
+                              style={{ backgroundColor: palette.green[600] }}
+                            />
+                            <Button
+                              title="Reject"
+                              size="sm"
+                              variant="destructive"
+                              onPress={() => verify(p, 'failed')}
+                              loading={verifying === p.id}
+                              disabled={!!verifying}
+                            />
+                          </>
                         ) : !isPaid ? (
                           <Button
                             title={verifying === p.id ? 'Marking...' : 'Mark Paid'}
@@ -738,7 +1161,9 @@ export default function PaymentsScreen(_props: AdminTabProps<'AdminPayments'>) {
                 )
               })
             )}
-          </Card>
+              </Card>
+            </>
+          )}
         </>
       )}
 
@@ -760,11 +1185,20 @@ export default function PaymentsScreen(_props: AdminTabProps<'AdminPayments'>) {
               />
             ) : null}
             <Button title="Cancel" variant="outline" onPress={close} style={{ flex: 1 }} disabled={saving} />
+            {!editing && form.studentId && form.month && form.year ? (
+              <Button
+                title="Waive / Exempt"
+                variant="outline"
+                onPress={() => waiveMonth(form.studentId, form.month, form.year)}
+                disabled={saving}
+                style={{ flex: 1 }}
+              />
+            ) : null}
             <Button
               title={saving ? (editing ? 'Updating...' : 'Recording...') : editing ? 'Update Payment' : 'Record Payment'}
               onPress={submit}
               loading={saving}
-              style={{ flex: 1 }}
+              style={{ flex: 1.2 }}
             />
           </View>
         }
@@ -812,12 +1246,55 @@ export default function PaymentsScreen(_props: AdminTabProps<'AdminPayments'>) {
 
         <View style={{ flexDirection: 'row', gap: spacing.sm }}>
           <View style={{ flex: 1 }}>
-            <Select label="Month" value={form.month} options={[{ value: '', label: 'Select month' }, ...MONTH_NAMES.map((m, i) => ({ value: String(i + 1), label: m }))]} onChange={set('month')} />
+            <Select label="Month *" value={form.month} options={[{ value: '', label: 'Select month' }, ...MONTH_NAMES.map((m, i) => ({ value: String(i + 1), label: m }))]} onChange={set('month')} />
           </View>
           <View style={{ flex: 1 }}>
             <Input label="Year *" keyboardType="number-pad" value={form.year} onChangeText={set('year')} />
           </View>
         </View>
+
+        {/* Quick Month Chips */}
+        <View style={{ gap: spacing.xs }}>
+          <Text variant="caption" tone="muted">Quick Select Month:</Text>
+          <View style={styles.presets}>
+            {MONTH_NAMES.map((mName, idx) => {
+              const mNum = String(idx + 1)
+              const isSelected = form.month === mNum
+              return (
+                <Tap
+                  key={mNum}
+                  onPress={() => set('month')(mNum)}
+                  style={[
+                    styles.presetChip,
+                    {
+                      borderColor: isSelected ? palette.blue[600] : colors.border,
+                      backgroundColor: isSelected ? `${palette.blue[600]}18` : colors.surface,
+                    },
+                  ]}
+                >
+                  <Text
+                    variant="caption"
+                    style={{
+                      fontWeight: isSelected ? '700' : '500',
+                      color: isSelected ? palette.blue[600] : colors.foreground,
+                    }}
+                  >
+                    {mName.slice(0, 3)}
+                  </Text>
+                </Tap>
+              )
+            })}
+          </View>
+        </View>
+
+        {/* Date Received / Backdate */}
+        <DateField
+          label="Date Received (Set backdate if paid earlier)"
+          value={form.paidAtDate}
+          onChange={set('paidAtDate')}
+          mode="date"
+          maximumDate={new Date()}
+        />
 
         <View style={{ flexDirection: 'row', gap: spacing.sm }}>
           <View style={{ flex: 1 }}>
@@ -864,14 +1341,24 @@ export default function PaymentsScreen(_props: AdminTabProps<'AdminPayments'>) {
             <View style={{ flexDirection: 'row', gap: spacing.sm, flex: 1 }}>
               <Button title="Close" variant="outline" onPress={() => setPreviewProof(null)} style={{ flex: 1 }} />
               {normalizePaymentStatus(previewProof.payment.status) !== 'paid' ? (
-                <Button
-                  title={verifying === previewProof.payment.id ? 'Verifying...' : 'Verify & Mark Paid'}
-                  onPress={() => verify(previewProof.payment)}
-                  loading={verifying === previewProof.payment.id}
-                  disabled={!!verifying}
-                  icon={<BadgeCheck size={16} color={palette.white} />}
-                  style={{ flex: 2, backgroundColor: palette.green[600] }}
-                />
+                <>
+                  <Button
+                    title="Reject"
+                    variant="destructive"
+                    onPress={() => verify(previewProof.payment, 'failed')}
+                    loading={verifying === previewProof.payment.id}
+                    disabled={!!verifying}
+                    style={{ flex: 1 }}
+                  />
+                  <Button
+                    title={verifying === previewProof.payment.id ? 'Verifying...' : 'Verify & Mark Paid'}
+                    onPress={() => verify(previewProof.payment, 'paid')}
+                    loading={verifying === previewProof.payment.id}
+                    disabled={!!verifying}
+                    icon={<BadgeCheck size={16} color={palette.white} />}
+                    style={{ flex: 2, backgroundColor: palette.green[600] }}
+                  />
+                </>
               ) : null}
             </View>
           ) : undefined
@@ -994,6 +1481,59 @@ export default function PaymentsScreen(_props: AdminTabProps<'AdminPayments'>) {
         </View>
       </Sheet>
 
+      {/* Set Fee Start Month / Exemption Sheet */}
+      <Sheet
+        visible={!!feeStartTarget}
+        onClose={() => setFeeStartTarget(null)}
+        title="Set Tuition Start Month"
+        subtitle={feeStartTarget ? `${feeStartTarget.studentName} · Exempt months before joining` : undefined}
+        footer={
+          <View style={{ flexDirection: 'row', gap: spacing.sm, flex: 1 }}>
+            <Button title="Cancel" variant="outline" onPress={() => setFeeStartTarget(null)} style={{ flex: 1 }} disabled={applyingFeeStart} />
+            <Button
+              title={applyingFeeStart ? 'Applying...' : 'Apply Start Month'}
+              onPress={applyFeeStart}
+              loading={applyingFeeStart}
+              style={{ flex: 2 }}
+            />
+          </View>
+        }
+      >
+        <View style={{ gap: spacing.md }}>
+          <Text variant="body" tone="muted">
+            Select the month this student officially joined SVR Tuition. All prior months in this year will be automatically marked as Exempt / Not Enrolled (no dues calculated and no alert symbols shown).
+          </Text>
+
+          <View style={{ flexDirection: 'row', gap: spacing.sm }}>
+            <View style={{ flex: 2 }}>
+              <Select
+                label="Student Joined Month *"
+                value={feeStartMonth}
+                options={MONTH_NAMES.map((m, i) => ({ value: String(i + 1), label: m }))}
+                onChange={setFeeStartMonth}
+              />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Input
+                label="Year *"
+                keyboardType="number-pad"
+                value={feeStartYear}
+                onChangeText={setFeeStartYear}
+              />
+            </View>
+          </View>
+
+          <View style={[styles.summary, { backgroundColor: isDark ? 'rgba(99,102,241,0.1)' : palette.indigo[50], borderColor: palette.indigo[200] }]}>
+            <Text variant="small" style={{ color: palette.indigo[700], fontWeight: '700' }}>
+              What this does:
+            </Text>
+            <Text variant="caption" tone="muted" style={{ marginTop: 2 }}>
+              Months 1 through {parseInt(feeStartMonth, 10) - 1 > 0 ? MONTH_NAMES[parseInt(feeStartMonth, 10) - 2] : 'None'} will be exempted for {feeStartYear}. The student will only owe tuition starting from {MONTH_NAMES[parseInt(feeStartMonth, 10) - 1]} {feeStartYear}.
+            </Text>
+          </View>
+        </View>
+      </Sheet>
+
       {/* Digital Receipt Sheet */}
       <ReceiptSheet receipt={receipt} visible={!!receipt} onClose={() => setReceipt(null)} />
     </Screen>
@@ -1016,4 +1556,7 @@ const styles = StyleSheet.create({
   proofModalImage: { width: '100%', height: 380, borderRadius: radius.md },
   upiQrPreviewBox: { marginTop: spacing.sm, padding: spacing.sm, backgroundColor: '#00000008', borderRadius: radius.md, alignItems: 'center', gap: 6 },
   miniQrWrapper: { padding: spacing.sm, backgroundColor: '#ffffff', borderRadius: radius.lg, borderWidth: 1, borderColor: '#00000015', alignItems: 'center', justifyContent: 'center' },
+  ledgerRow: { paddingVertical: spacing.md, gap: spacing.xs },
+  monthDueChip: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: radius.sm, borderWidth: 1, marginRight: 4, marginBottom: 4 },
+  filterChip: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: radius.full, marginRight: 6 },
 })
