@@ -3,6 +3,7 @@ import { Image, StyleSheet, View } from 'react-native'
 import * as Clipboard from 'expo-clipboard'
 import QRCode from 'react-native-qrcode-svg'
 import {
+  AlertTriangle,
   Camera,
   CheckCircle2,
   Copy,
@@ -10,6 +11,7 @@ import {
   ImageIcon,
   MessageCircle,
   QrCode,
+  RefreshCw,
   Smartphone,
   Sparkles,
   Trash2,
@@ -18,13 +20,17 @@ import {
 import { Badge, Button, DateField, IconButton, Input, Segmented, Sheet, Tap, Text, useToast } from '../ui'
 import { palette, radius, spacing, useTheme } from '../../theme'
 import { api, ApiError } from '../../lib/api'
+import { supabase } from '../../lib/supabase'
 import {
   buildGenericUpiLink,
   buildGPayDeepLink,
   buildPaytmDeepLink,
   buildPhonePeDeepLink,
+  DEFAULT_UPI_ACCOUNTS,
   openUpiLink,
   UPI_CONFIG,
+  UPI_CONFIG_SETTING_KEY,
+  type UpiAccount,
 } from '../../lib/upi-payment'
 import { formatDateISO } from '../../lib/date-utils'
 import { pickImage, uploadFile, UploadCancelledError } from '../../lib/upload'
@@ -47,6 +53,13 @@ type PayTab = 'apps' | 'qr' | 'details'
 
 const hhmm = (d: Date) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 
+const TROUBLE_REASONS = [
+  { key: 'Bank Server Busy', label: '⚡ Bank Server Busy' },
+  { key: 'Scanner Not Working', label: '🚫 Scanner Failed' },
+  { key: 'Payment Declined', label: '⚠️ Payment Declined' },
+  { key: 'Daily Limit Reached', label: '📉 Limit Reached' },
+]
+
 export function PaymentConfirmationModal({
   visible,
   paymentId,
@@ -67,8 +80,35 @@ export function PaymentConfirmationModal({
   const [uploadingProof, setUploadingProof] = useState(false)
   const [proofFile, setProofFile] = useState<PickedFile | null>(null)
   const [proofUrl, setProofUrl] = useState<string | null>(null)
+  const [accounts, setAccounts] = useState<UpiAccount[]>(DEFAULT_UPI_ACCOUNTS)
+  const [activeAccountIndex, setActiveAccountIndex] = useState(0)
+  const [troubleReason, setTroubleReason] = useState<string | null>(null)
 
   const rupees = dueAmountPaise > 0 ? dueAmountPaise / 100 : 0
+
+  useEffect(() => {
+    // Load accounts from chat_settings
+    let active = true
+    const load = async () => {
+      try {
+        const { data } = await supabase
+          .from('chat_settings')
+          .select('setting_value')
+          .eq('setting_key', UPI_CONFIG_SETTING_KEY)
+          .maybeSingle()
+        const val = data?.setting_value as { accounts?: UpiAccount[] } | null
+        if (active && val?.accounts && Array.isArray(val.accounts) && val.accounts.length > 0) {
+          setAccounts(val.accounts)
+        }
+      } catch {
+        // use default fallback
+      }
+    }
+    load()
+    return () => {
+      active = false
+    }
+  }, [])
 
   useEffect(() => {
     if (!visible) return
@@ -80,34 +120,53 @@ export function PaymentConfirmationModal({
     setProofFile(null)
     setProofUrl(null)
     setActiveTab('apps')
+    setActiveAccountIndex(0)
+    setTroubleReason(null)
   }, [visible, rupees])
 
+  const activeAccount = accounts[activeAccountIndex] || accounts[0] || DEFAULT_UPI_ACCOUNTS[0]
+
   const upiUri = useMemo(() => {
-    return buildGenericUpiLink({
-      amountRupees: rupees,
-      transactionNote: `${paymentLabel} - ${studentLabel || 'SVR Tuition'}`.slice(0, 50),
-    })
-  }, [rupees, paymentLabel, studentLabel])
+    return buildGenericUpiLink(
+      {
+        amountRupees: rupees,
+        transactionNote: `${paymentLabel} - ${studentLabel || 'SVR Tuition'}`.slice(0, 50),
+      },
+      activeAccount
+    )
+  }, [rupees, paymentLabel, studentLabel, activeAccount])
 
   const copyUpi = async () => {
-    await Clipboard.setStringAsync(UPI_CONFIG.merchantId)
-    toast.success('UPI ID copied (9344628724@ybl)')
+    await Clipboard.setStringAsync(activeAccount.upiId)
+    toast.success(`UPI ID copied (${activeAccount.upiId})`)
   }
 
   const copyPhone = async () => {
-    await Clipboard.setStringAsync(UPI_CONFIG.merchantPhone)
-    toast.success('Phone number copied (9344628724)')
+    await Clipboard.setStringAsync(activeAccount.phone)
+    toast.success(`Phone number copied (${activeAccount.phone})`)
   }
 
   const handleLaunchApp = async (type: 'gpay' | 'phonepe' | 'paytm' | 'generic') => {
     const note = `${paymentLabel} - ${studentLabel || 'SVR Tuition'}`.slice(0, 50)
     let url = upiUri
-    if (type === 'gpay') url = buildGPayDeepLink({ amountRupees: rupees, transactionNote: note })
-    else if (type === 'phonepe') url = buildPhonePeDeepLink({ amountRupees: rupees, transactionNote: note })
-    else if (type === 'paytm') url = buildPaytmDeepLink({ amountRupees: rupees, transactionNote: note })
+    if (type === 'gpay') url = buildGPayDeepLink({ amountRupees: rupees, transactionNote: note }, activeAccount)
+    else if (type === 'phonepe') url = buildPhonePeDeepLink({ amountRupees: rupees, transactionNote: note }, activeAccount)
+    else if (type === 'paytm') url = buildPaytmDeepLink({ amountRupees: rupees, transactionNote: note }, activeAccount)
 
     const ok = await openUpiLink(url)
     if (!ok) toast.error('Could not open this app. Try another app or scan the QR code.')
+  }
+
+  const handleSelectTroubleReason = (reason: string) => {
+    setTroubleReason(reason)
+    if (accounts.length > 1) {
+      const nextIndex = (activeAccountIndex + 1) % accounts.length
+      setActiveAccountIndex(nextIndex)
+      const nextAcc = accounts[nextIndex]
+      toast.info(`Switched to ${nextAcc.label} (${nextAcc.upiId})`)
+    } else {
+      toast.info('Issue noted. Please try scanning the QR code directly.')
+    }
   }
 
   const handlePickProof = async () => {
@@ -134,8 +193,8 @@ export function PaymentConfirmationModal({
     const period = paymentLabel || 'Tuition Fee'
     const student = studentLabel || 'Student'
     const utrText = transactionId.trim() ? `\nTransaction UTR: ${transactionId.trim()}` : ''
-    const text = `Hi SVR Tuition, I have paid the fee of ₹${rupees} for ${student} (${period}).${utrText}\nPlease verify and clear the bill. Thank you!`
-    const ok = await openWhatsApp(UPI_CONFIG.merchantPhone, text)
+    const text = `Hi SVR Tuition, I have paid the fee of ₹${rupees} for ${student} (${period}) to ${activeAccount.upiId}.${utrText}\nPlease verify and clear the bill. Thank you!`
+    const ok = await openWhatsApp(activeAccount.phone, text)
     if (!ok) toast.error('Could not open WhatsApp on this device.')
   }
 
@@ -163,11 +222,19 @@ export function PaymentConfirmationModal({
 
     setSaving(true)
     try {
+      const notesParts = [
+        `Paid on ${paidDate} at ${paidTime}`,
+        `[UPI: ${activeAccount.upiId}]`,
+      ]
+      if (troubleReason) {
+        notesParts.push(`[Reason: ${troubleReason}]`)
+      }
+
       await api('/api/payments/attempt', {
         method: 'POST',
         body: {
           paymentId,
-          transactionId: txn || 'UPI-RECEIPT',
+          transactionId: txn ? `${txn}${activeAccountIndex > 0 ? ' (Backup UPI)' : ''}` : `UPI-${activeAccount.id.toUpperCase()}`,
           amountPaid: Math.round(enteredRupees * 100),
           paidAt: paidAt.toISOString(),
           proofUrl: proofUrl || undefined,
@@ -198,6 +265,46 @@ export function PaymentConfirmationModal({
           ₹{rupees.toLocaleString('en-IN')}
         </Text>
       </View>
+
+      {/* Account Switcher (Primary / Backup UPI) */}
+      {accounts.length > 1 ? (
+        <View style={styles.accountSwitcherWrap}>
+          <Text variant="caption" tone="muted" style={{ fontWeight: '600' }}>
+            RECEIVING UPI ACCOUNT:
+          </Text>
+          <View style={styles.accountChipsRow}>
+            {accounts.map((acc, idx) => {
+              const isSelected = activeAccountIndex === idx
+              return (
+                <Tap
+                  key={acc.id || idx}
+                  onPress={() => {
+                    setActiveAccountIndex(idx)
+                    setTroubleReason(null)
+                  }}
+                  style={[
+                    styles.accountChip,
+                    {
+                      borderColor: isSelected ? palette.blue[600] : colors.border,
+                      backgroundColor: isSelected ? `${palette.blue[600]}15` : colors.surface,
+                    },
+                  ]}
+                >
+                  <Text
+                    variant="caption"
+                    style={{
+                      fontWeight: isSelected ? '700' : '500',
+                      color: isSelected ? palette.blue[600] : colors.foreground,
+                    }}
+                  >
+                    {isSelected ? '✓ ' : ''}{acc.label}
+                  </Text>
+                </Tap>
+              )
+            })}
+          </View>
+        </View>
+      ) : null}
 
       {/* Mode Selector */}
       <Segmented<PayTab>
@@ -266,7 +373,10 @@ export function PaymentConfirmationModal({
               ₹{rupees.toLocaleString('en-IN')} prefilled
             </Text>
             <Text variant="small" tone="muted" style={{ textAlign: 'center' }}>
-              Payee: SVR Tuition ({UPI_CONFIG.merchantId})
+              Payee: {activeAccount.merchantName} ({activeAccount.upiId})
+            </Text>
+            <Text variant="caption" tone="muted" style={{ textAlign: 'center', fontStyle: 'italic' }}>
+              QR Code: {activeAccount.label}
             </Text>
           </View>
         </View>
@@ -282,7 +392,7 @@ export function PaymentConfirmationModal({
             <View style={{ flex: 1 }}>
               <Text variant="small" tone="muted">GPay / PhonePe Mobile Number</Text>
               <Text variant="subheading" style={{ fontWeight: '700', fontFamily: 'monospace' }}>
-                {UPI_CONFIG.merchantPhone}
+                {activeAccount.phone}
               </Text>
             </View>
             <Button title="Copy" size="sm" variant="outline" onPress={copyPhone} icon={<Copy size={14} color={colors.foreground} />} />
@@ -291,13 +401,65 @@ export function PaymentConfirmationModal({
             <View style={{ flex: 1 }}>
               <Text variant="small" tone="muted">Tuition UPI ID (VPA)</Text>
               <Text variant="subheading" style={{ fontWeight: '700', fontFamily: 'monospace' }}>
-                {UPI_CONFIG.merchantId}
+                {activeAccount.upiId}
               </Text>
             </View>
             <Button title="Copy" size="sm" variant="outline" onPress={copyUpi} icon={<Copy size={14} color={colors.foreground} />} />
           </View>
         </View>
       ) : null}
+
+      {/* Troubleshooting Fallback Assistant */}
+      <View style={[styles.troubleCard, { backgroundColor: isDark ? 'rgba(245,158,11,0.08)' : palette.amber[50], borderColor: palette.amber[200] }]}>
+        <View style={styles.rowBetween}>
+          <View style={{ flex: 1 }}>
+            <Text variant="label" style={{ color: palette.amber[800], fontWeight: '700' }}>
+              Facing payment issues or scanner busy?
+            </Text>
+            <Text variant="caption" style={{ color: palette.amber[700] }}>
+              Tap a reason below to instantly switch to our Backup UPI ID & QR:
+            </Text>
+          </View>
+          {troubleReason ? (
+            <Badge label={troubleReason} tone="warning" />
+          ) : null}
+        </View>
+
+        <View style={styles.reasonChipsRow}>
+          {TROUBLE_REASONS.map((r) => (
+            <Tap
+              key={r.key}
+              onPress={() => handleSelectTroubleReason(r.key)}
+              style={[
+                styles.reasonChip,
+                {
+                  borderColor: troubleReason === r.key ? palette.amber[600] : palette.amber[300],
+                  backgroundColor: troubleReason === r.key ? palette.amber[600] : '#ffffffcc',
+                },
+              ]}
+            >
+              <Text
+                variant="caption"
+                style={{
+                  color: troubleReason === r.key ? palette.white : palette.amber[900],
+                  fontWeight: '600',
+                }}
+              >
+                {r.label}
+              </Text>
+            </Tap>
+          ))}
+        </View>
+
+        {activeAccountIndex > 0 ? (
+          <View style={styles.backupActiveBanner}>
+            <CheckCircle2 size={14} color={palette.emerald[600]} />
+            <Text variant="caption" style={{ color: palette.emerald[700], fontWeight: '600', flex: 1 }}>
+              Switched to {activeAccount.label} ({activeAccount.upiId}). Scan or launch apps above.
+            </Text>
+          </View>
+        ) : null}
+      </View>
 
       {/* Proof & Verification Section */}
       <View style={[styles.proofSection, { borderTopColor: colors.border }]}>
@@ -391,4 +553,12 @@ const styles = StyleSheet.create({
   proofSection: { marginTop: spacing.md, paddingTop: spacing.md, borderTopWidth: StyleSheet.hairlineWidth, gap: spacing.sm },
   proofPreview: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, padding: spacing.sm, borderRadius: radius.lg, borderWidth: 1 },
   proofThumb: { width: 44, height: 44, borderRadius: radius.md },
+  accountSwitcherWrap: { gap: 4 },
+  accountChipsRow: { flexDirection: 'row', gap: spacing.xs, flexWrap: 'wrap' },
+  accountChip: { paddingHorizontal: spacing.sm, paddingVertical: 6, borderRadius: radius.full, borderWidth: 1 },
+  troubleCard: { padding: spacing.md, borderRadius: radius.lg, borderWidth: 1, gap: spacing.sm },
+  troubleHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm },
+  reasonChipsRow: { flexDirection: 'row', gap: spacing.xs, flexWrap: 'wrap' },
+  reasonChip: { paddingHorizontal: spacing.sm, paddingVertical: 5, borderRadius: radius.full, borderWidth: 1 },
+  backupActiveBanner: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: '#10b98115', padding: spacing.xs, borderRadius: radius.sm },
 })

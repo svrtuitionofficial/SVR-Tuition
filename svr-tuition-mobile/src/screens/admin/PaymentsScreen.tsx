@@ -1,5 +1,6 @@
-import React, { useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import { Image, StyleSheet, Switch, View } from 'react-native'
+import QRCode from 'react-native-qrcode-svg'
 import {
   BadgeCheck,
   BellRing,
@@ -14,6 +15,7 @@ import {
   MessageCircle,
   Pencil,
   Plus,
+  QrCode,
   Receipt,
   Search,
   SendHorizontal,
@@ -41,7 +43,13 @@ import {
 import { useAsyncData } from '../../hooks/useAsyncData'
 import { api, ApiError } from '../../lib/api'
 import { confirm } from '../../lib/confirm'
-import { generateUPILink, UPI_CONFIG } from '../../lib/upi-payment'
+import {
+  DEFAULT_UPI_ACCOUNTS,
+  generateUPILink,
+  UPI_CONFIG,
+  UPI_CONFIG_SETTING_KEY,
+  type UpiAccount,
+} from '../../lib/upi-payment'
 import { openWhatsApp, toWhatsAppNumber } from '../../lib/whatsapp'
 import { formatRupees, MONTH_NAMES } from '../../lib/date-utils'
 import { formatPaymentStatusLabel, isPaidLikePaymentStatus, normalizePaymentStatus } from '../../lib/payment-status'
@@ -51,7 +59,7 @@ import { exportData } from './lib/csv-export'
 import { ReceiptSheet, type ReceiptData } from '../../components/payments/ReceiptSheet'
 import type { AdminTabProps } from '../../navigation/types'
 import { palette, radius, spacing, useTheme } from '../../theme'
-import type { Payment, PaymentStatus, Profile } from '../../types/database'
+import type { Json, Payment, PaymentStatus, Profile } from '../../types/database'
 
 type Data = { payments: Payment[]; students: Profile[] }
 type StatusFilter = 'all' | PaymentStatus
@@ -145,6 +153,97 @@ export default function PaymentsScreen(_props: AdminTabProps<'AdminPayments'>) {
   const [runningDunning, setRunningDunning] = useState(false)
   const [receipt, setReceipt] = useState<ReceiptData | null>(null)
   const [previewProof, setPreviewProof] = useState<{ url: string; studentName: string; amount: number; payment: Payment } | null>(null)
+  const [upiModalOpen, setUpiModalOpen] = useState(false)
+  const [upiAccounts, setUpiAccounts] = useState<UpiAccount[]>(DEFAULT_UPI_ACCOUNTS)
+  const [savingUpi, setSavingUpi] = useState(false)
+
+  useEffect(() => {
+    let active = true
+    const load = async () => {
+      try {
+        const { data } = await supabase
+          .from('chat_settings')
+          .select('setting_value')
+          .eq('setting_key', UPI_CONFIG_SETTING_KEY)
+          .maybeSingle()
+        const val = data?.setting_value as { accounts?: UpiAccount[] } | null
+        if (active && val?.accounts && Array.isArray(val.accounts) && val.accounts.length > 0) {
+          setUpiAccounts(val.accounts)
+        }
+      } catch {
+        // fallback
+      }
+    }
+    load()
+    return () => {
+      active = false
+    }
+  }, [])
+
+  const saveUpiConfig = async () => {
+    for (let i = 0; i < upiAccounts.length; i++) {
+      const a = upiAccounts[i]
+      if (!a.upiId.trim() || !a.upiId.includes('@')) {
+        toast.error(`Account #${i + 1}: Valid UPI ID (e.g. name@bank) is required`)
+        return
+      }
+      if (!a.phone.trim() || a.phone.trim().length < 10) {
+        toast.error(`Account #${i + 1}: Valid 10-digit phone number is required`)
+        return
+      }
+    }
+
+    setSavingUpi(true)
+    try {
+      const payload = { accounts: upiAccounts }
+      const { error: e } = await supabase
+        .from('chat_settings')
+        .upsert(
+          { setting_key: UPI_CONFIG_SETTING_KEY, setting_value: payload as unknown as Json, updated_at: new Date().toISOString() },
+          { onConflict: 'setting_key' }
+        )
+      if (e) throw e
+      toast.success('UPI & QR settings updated! Students will now see these options.')
+      setUpiModalOpen(false)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to save UPI config')
+    } finally {
+      setSavingUpi(false)
+    }
+  }
+
+  const addUpiAccount = () => {
+    if (upiAccounts.length >= 3) {
+      toast.error('Maximum 3 UPI accounts supported')
+      return
+    }
+    const newIdx = upiAccounts.length + 1
+    setUpiAccounts([
+      ...upiAccounts,
+      {
+        id: `backup_${Date.now()}`,
+        label: `Backup UPI #${newIdx}`,
+        upiId: '',
+        phone: '9344628724',
+        merchantName: 'SVR Tuition',
+        isDefault: false,
+      },
+    ])
+  }
+
+  const removeUpiAccount = (index: number) => {
+    if (upiAccounts.length <= 1) {
+      toast.error('At least 1 UPI account is required')
+      return
+    }
+    setUpiAccounts(upiAccounts.filter((_, i) => i !== index))
+  }
+
+  const updateUpiAccount = (index: number, field: keyof UpiAccount, val: string) => {
+    const copy = [...upiAccounts]
+    copy[index] = { ...copy[index], [field]: val }
+    setUpiAccounts(copy)
+  }
 
   const dun = useAsyncData<Dunning>(
     async () => {
@@ -448,6 +547,7 @@ export default function PaymentsScreen(_props: AdminTabProps<'AdminPayments'>) {
         <IconButton label="Send reminder emails" onPress={sendReminders} disabled={sendingReminders} size={40} style={{ borderWidth: 1, borderColor: colors.inputBorder }}>
           <SendHorizontal size={18} color={sendingReminders ? colors.mutedForeground : colors.foreground} />
         </IconButton>
+        <Button title="UPI & QR" size="sm" variant="outline" onPress={() => setUpiModalOpen(true)} icon={<QrCode size={15} color={colors.foreground} />} />
         <Button title="Export CSV" size="sm" variant="outline" onPress={handleExport} loading={exporting} icon={<FileSpreadsheet size={15} color={colors.foreground} />} />
         <Button title="Record" size="sm" onPress={openRecord} icon={<Plus size={16} color={palette.white} />} />
       </View>
@@ -784,6 +884,116 @@ export default function PaymentsScreen(_props: AdminTabProps<'AdminPayments'>) {
         ) : null}
       </Sheet>
 
+      {/* UPI & Dual QR Setup Sheet */}
+      <Sheet
+        visible={upiModalOpen}
+        onClose={() => setUpiModalOpen(false)}
+        title="UPI & Dual QR Setup"
+        subtitle="Manage Primary & Backup UPI accounts. If bank servers are busy or a scanner fails, students can switch to the backup QR."
+        footer={
+          <View style={{ flexDirection: 'row', gap: spacing.sm, flex: 1 }}>
+            <Button title="Cancel" variant="outline" onPress={() => setUpiModalOpen(false)} style={{ flex: 1 }} disabled={savingUpi} />
+            <Button
+              title={savingUpi ? 'Saving...' : 'Save Settings'}
+              onPress={saveUpiConfig}
+              loading={savingUpi}
+              style={{ flex: 1 }}
+            />
+          </View>
+        }
+      >
+        <View style={{ gap: spacing.md }}>
+          {upiAccounts.map((acc, idx) => (
+            <Card key={acc.id || idx} style={{ gap: spacing.sm, borderColor: idx === 0 ? palette.blue[500] : colors.border }}>
+              <View style={styles.rowBetween}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.xs }}>
+                  <Badge
+                    label={idx === 0 ? 'Primary QR #1' : `Backup QR #${idx + 1}`}
+                    tone={idx === 0 ? 'primary' : 'warning'}
+                  />
+                  <Text variant="subheading" style={{ fontWeight: '700' }}>
+                    {acc.label || `Account ${idx + 1}`}
+                  </Text>
+                </View>
+                {upiAccounts.length > 1 ? (
+                  <IconButton label="Remove UPI account" onPress={() => removeUpiAccount(idx)} size={32}>
+                    <Trash2 size={15} color={colors.destructive} />
+                  </IconButton>
+                ) : null}
+              </View>
+
+              <Input
+                label="Account Label *"
+                placeholder="e.g. Primary Account (PhonePe / YBL)"
+                value={acc.label}
+                onChangeText={(v) => updateUpiAccount(idx, 'label', v)}
+              />
+
+              <Input
+                label="UPI ID (VPA) *"
+                placeholder="e.g. 9344628724@ybl"
+                value={acc.upiId}
+                onChangeText={(v) => updateUpiAccount(idx, 'upiId', v)}
+                autoCapitalize="none"
+              />
+
+              <View style={{ flexDirection: 'row', gap: spacing.sm }}>
+                <View style={{ flex: 1 }}>
+                  <Input
+                    label="Phone Number *"
+                    placeholder="10-digit phone"
+                    keyboardType="phone-pad"
+                    value={acc.phone}
+                    onChangeText={(v) => updateUpiAccount(idx, 'phone', v)}
+                  />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Input
+                    label="Payee Name"
+                    placeholder="SVR Tuition"
+                    value={acc.merchantName}
+                    onChangeText={(v) => updateUpiAccount(idx, 'merchantName', v)}
+                  />
+                </View>
+              </View>
+
+              {/* Dynamic QR Preview */}
+              {acc.upiId && acc.upiId.includes('@') ? (
+                <View style={styles.upiQrPreviewBox}>
+                  <Text variant="caption" tone="muted" style={{ fontWeight: '600' }}>
+                    LIVE QR PREVIEW FOR {acc.label.toUpperCase()}:
+                  </Text>
+                  <View style={styles.miniQrWrapper}>
+                    <QRCode
+                      value={generateUPILink({ amount: 1500, studentId: 'preview', studentName: 'Student', description: 'Tuition Fee' }, acc)}
+                      size={110}
+                      color="#0f172a"
+                      backgroundColor="#ffffff"
+                    />
+                  </View>
+                  <Text variant="caption" tone="muted" style={{ fontSize: 11 }}>
+                    Scans directly to: {acc.upiId} ({acc.merchantName})
+                  </Text>
+                </View>
+              ) : (
+                <Text variant="caption" tone="muted" style={{ fontStyle: 'italic' }}>
+                  Enter a valid UPI ID (e.g. 9344628724@ybl) to preview its QR code
+                </Text>
+              )}
+            </Card>
+          ))}
+
+          {upiAccounts.length < 3 ? (
+            <Button
+              title="+ Add Another UPI ID & QR"
+              variant="outline"
+              onPress={addUpiAccount}
+              icon={<Plus size={15} color={colors.foreground} />}
+            />
+          ) : null}
+        </View>
+      </Sheet>
+
       {/* Digital Receipt Sheet */}
       <ReceiptSheet receipt={receipt} visible={!!receipt} onClose={() => setReceipt(null)} />
     </Screen>
@@ -804,4 +1014,6 @@ const styles = StyleSheet.create({
   presetChip: { paddingHorizontal: spacing.sm, paddingVertical: 4, borderRadius: radius.full, borderWidth: 1 },
   proofModalWrap: { alignItems: 'center', justifyContent: 'center', backgroundColor: '#00000010', borderRadius: radius.lg, overflow: 'hidden', padding: spacing.sm },
   proofModalImage: { width: '100%', height: 380, borderRadius: radius.md },
+  upiQrPreviewBox: { marginTop: spacing.sm, padding: spacing.sm, backgroundColor: '#00000008', borderRadius: radius.md, alignItems: 'center', gap: 6 },
+  miniQrWrapper: { padding: spacing.sm, backgroundColor: '#ffffff', borderRadius: radius.lg, borderWidth: 1, borderColor: '#00000015', alignItems: 'center', justifyContent: 'center' },
 })

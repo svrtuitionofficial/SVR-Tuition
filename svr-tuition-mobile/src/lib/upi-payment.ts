@@ -11,6 +11,44 @@ export const UPI_CONFIG = {
   currency: 'INR',
 }
 
+export interface UpiAccount {
+  id: string
+  label: string
+  upiId: string
+  phone: string
+  merchantName: string
+  isDefault?: boolean
+}
+
+export interface PaymentGatewaysConfig {
+  accounts: UpiAccount[]
+}
+
+export const DEFAULT_UPI_ACCOUNTS: UpiAccount[] = [
+  {
+    id: 'primary',
+    label: 'Primary UPI (PhonePe / YBL)',
+    upiId: '9344628724@ybl',
+    phone: '9344628724',
+    merchantName: 'SVR Tuition',
+    isDefault: true,
+  },
+  {
+    id: 'backup',
+    label: 'Backup UPI (Paytm / GPay)',
+    upiId: '9344628724@paytm',
+    phone: '9344628724',
+    merchantName: 'SVR Tuition',
+    isDefault: false,
+  },
+]
+
+export const DEFAULT_UPI_CONFIG: PaymentGatewaysConfig = {
+  accounts: DEFAULT_UPI_ACCOUNTS,
+}
+
+export const UPI_CONFIG_SETTING_KEY = 'payment_upi_config'
+
 export interface PaymentDetails {
   amount: number // rupees
   studentId: string
@@ -29,18 +67,24 @@ function params(entries: Record<string, string>): string {
   return Object.entries(entries).map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join('&')
 }
 
-export function generateUPILink(payment: PaymentDetails): string {
-  return `upi://pay?${params({ pa: UPI_CONFIG.merchantId, pn: UPI_CONFIG.merchantName, am: payment.amount.toFixed(2), cu: UPI_CONFIG.currency, tn: `Fee payment - ${payment.description}` })}`
+export function generateUPILink(payment: PaymentDetails, account?: Partial<UpiAccount>): string {
+  const pa = account?.upiId || UPI_CONFIG.merchantId
+  const pn = account?.merchantName || UPI_CONFIG.merchantName
+  return `upi://pay?${params({ pa, pn, am: payment.amount.toFixed(2), cu: UPI_CONFIG.currency, tn: `Fee payment - ${payment.description}` })}`
 }
 
-export function generateGPayLink(payment: PaymentDetails): string {
-  return `gpay://upi/pay?${params({ pa: UPI_CONFIG.merchantId, pn: UPI_CONFIG.merchantName, am: payment.amount.toFixed(2), cu: UPI_CONFIG.currency, tn: `Fee payment - ${payment.description}` })}`
+export function generateGPayLink(payment: PaymentDetails, account?: Partial<UpiAccount>): string {
+  const pa = account?.upiId || UPI_CONFIG.merchantId
+  const pn = account?.merchantName || UPI_CONFIG.merchantName
+  return `gpay://upi/pay?${params({ pa, pn, am: payment.amount.toFixed(2), cu: UPI_CONFIG.currency, tn: `Fee payment - ${payment.description}` })}`
 }
 
-export function buildGPayDeepLink(options: GPayDeepLinkOptions = {}): string {
+export function buildGPayDeepLink(options: GPayDeepLinkOptions = {}, account?: Partial<UpiAccount>): string {
+  const pa = account?.upiId || UPI_CONFIG.merchantId
+  const pn = account?.merchantName || UPI_CONFIG.merchantName
   const p: Record<string, string> = {
-    pa: UPI_CONFIG.merchantId,
-    pn: UPI_CONFIG.merchantName,
+    pa,
+    pn,
     cu: UPI_CONFIG.currency,
     tn: options.transactionNote || 'Fee payment - SVR Tuition',
   }
@@ -48,14 +92,18 @@ export function buildGPayDeepLink(options: GPayDeepLinkOptions = {}): string {
   return `gpay://upi/pay?${params(p)}`
 }
 
-export function generatePhonePeLink(payment: PaymentDetails): string {
-  return `phonepe://pay?${params({ pa: UPI_CONFIG.merchantId, pn: UPI_CONFIG.merchantName, am: payment.amount.toFixed(2), cu: UPI_CONFIG.currency, tn: `Fee payment - ${payment.description}` })}`
+export function generatePhonePeLink(payment: PaymentDetails, account?: Partial<UpiAccount>): string {
+  const pa = account?.upiId || UPI_CONFIG.merchantId
+  const pn = account?.merchantName || UPI_CONFIG.merchantName
+  return `phonepe://pay?${params({ pa, pn, am: payment.amount.toFixed(2), cu: UPI_CONFIG.currency, tn: `Fee payment - ${payment.description}` })}`
 }
 
-export function buildPhonePeDeepLink(options: GPayDeepLinkOptions = {}): string {
+export function buildPhonePeDeepLink(options: GPayDeepLinkOptions = {}, account?: Partial<UpiAccount>): string {
+  const pa = account?.upiId || UPI_CONFIG.merchantId
+  const pn = account?.merchantName || UPI_CONFIG.merchantName
   const p: Record<string, string> = {
-    pa: UPI_CONFIG.merchantId,
-    pn: UPI_CONFIG.merchantName,
+    pa,
+    pn,
     cu: UPI_CONFIG.currency,
     tn: options.transactionNote || 'Fee payment - SVR Tuition',
   }
@@ -63,14 +111,18 @@ export function buildPhonePeDeepLink(options: GPayDeepLinkOptions = {}): string 
   return `phonepe://pay?${params(p)}`
 }
 
-export function generatePaytmLink(payment: PaymentDetails): string {
-  return `paytmmp://pay?${params({ pa: UPI_CONFIG.merchantId, pn: UPI_CONFIG.merchantName, am: payment.amount.toFixed(2), cu: UPI_CONFIG.currency, tn: `Fee payment - ${payment.description}` })}`
+export function generatePaytmLink(payment: PaymentDetails, account?: Partial<UpiAccount>): string {
+  const pa = account?.upiId || UPI_CONFIG.merchantId
+  const pn = account?.merchantName || UPI_CONFIG.merchantName
+  return `paytmmp://pay?${params({ pa, pn, am: payment.amount.toFixed(2), cu: UPI_CONFIG.currency, tn: `Fee payment - ${payment.description}` })}`
 }
 
-export function buildPaytmDeepLink(options: GPayDeepLinkOptions = {}): string {
+export function buildPaytmDeepLink(options: GPayDeepLinkOptions = {}, account?: Partial<UpiAccount>): string {
+  const pa = account?.upiId || UPI_CONFIG.merchantId
+  const pn = account?.merchantName || UPI_CONFIG.merchantName
   const p: Record<string, string> = {
-    pa: UPI_CONFIG.merchantId,
-    pn: UPI_CONFIG.merchantName,
+    pa,
+    pn,
     cu: UPI_CONFIG.currency,
     tn: options.transactionNote || 'Fee payment - SVR Tuition',
   }
@@ -78,10 +130,12 @@ export function buildPaytmDeepLink(options: GPayDeepLinkOptions = {}): string {
   return `paytmmp://pay?${params(p)}`
 }
 
-export function buildGenericUpiLink(options: GPayDeepLinkOptions = {}): string {
+export function buildGenericUpiLink(options: GPayDeepLinkOptions = {}, account?: Partial<UpiAccount>): string {
+  const pa = account?.upiId || UPI_CONFIG.merchantId
+  const pn = account?.merchantName || UPI_CONFIG.merchantName
   const p: Record<string, string> = {
-    pa: UPI_CONFIG.merchantId,
-    pn: UPI_CONFIG.merchantName,
+    pa,
+    pn,
     cu: UPI_CONFIG.currency,
     tn: options.transactionNote || 'Fee payment - SVR Tuition',
   }
