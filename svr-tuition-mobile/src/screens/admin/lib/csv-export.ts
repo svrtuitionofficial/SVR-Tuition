@@ -9,7 +9,14 @@ import type { AnalyticsDaily, Attendance, Marks, Payment, Profile } from '../../
 
 export type ExportType = 'students' | 'tutors' | 'attendance' | 'payments' | 'marks' | 'analytics'
 
-export type ExportOptions = { dateFrom?: string; dateTo?: string; batchId?: string; status?: string }
+export type ExportOptions = {
+  dateFrom?: string
+  dateTo?: string
+  batchId?: string
+  status?: string
+  month?: number
+  year?: number
+}
 
 const dateIN = (v: string | null | undefined) => (v ? new Date(v).toLocaleDateString('en-IN') : '')
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
@@ -50,17 +57,31 @@ export async function exportAttendance(options?: ExportOptions): Promise<string>
 
 export async function exportPayments(options?: ExportOptions): Promise<string> {
   let query = supabase.from('payments').select('*, student:profiles!payments_student_id_fkey(full_name, email)').order('created_at', { ascending: false })
-  if (options?.status) query = query.eq('status', options.status as Payment['status'])
+  if (options?.status && options.status !== 'all') query = query.eq('status', options.status as Payment['status'])
   if (options?.dateFrom) query = query.gte('created_at', options.dateFrom)
   if (options?.dateTo) query = query.lte('created_at', options.dateTo)
+  if (options?.month) query = query.eq('month', options.month)
+  if (options?.year) query = query.eq('year', options.year)
   const { data, error } = await query.limit(5000)
   if (error) throw error
   const rows = ((data || []) as unknown as (Payment & { student: { full_name: string; email: string } | null })[]).map((p) => [
-    p.student?.full_name || 'Unknown', p.student?.email || '', `₹${(p.amount / 100).toFixed(2)}`, cap(p.status),
+    p.student?.full_name || 'Unknown',
+    p.student?.email || '',
+    `₹${(p.amount / 100).toFixed(2)}`,
+    cap(p.status),
+    p.payment_method ? cap(p.payment_method) : 'Cash',
+    p.transaction_id || 'N/A',
+    p.month && p.year ? `${p.month}/${p.year}` : String(p.year || 'N/A'),
     p.description || (p.month && p.year ? `Fee for ${p.month}/${p.year}` : 'Tuition Fee'),
-    dateIN(p.due_date), dateIN(p.paid_at), dateIN(p.created_at),
+    dateIN(p.due_date),
+    dateIN(p.paid_at),
+    p.proof_url ? 'Yes' : 'No',
+    dateIN(p.created_at),
   ])
-  return toCsv(['Student', 'Email', 'Amount', 'Status', 'Description', 'Due Date', 'Paid Date', 'Created'], rows)
+  return toCsv(
+    ['Student', 'Email', 'Amount', 'Status', 'Payment Method', 'Transaction ID / UTR', 'Period', 'Description', 'Due Date', 'Paid Date', 'Proof Attached', 'Created'],
+    rows
+  )
 }
 
 export async function exportMarks(options?: ExportOptions): Promise<string> {

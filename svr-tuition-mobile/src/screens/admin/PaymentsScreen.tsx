@@ -17,6 +17,7 @@ import {
   Receipt,
   Search,
   SendHorizontal,
+  Trash2,
   Wallet,
 } from 'lucide-react-native'
 import {
@@ -234,6 +235,10 @@ export default function PaymentsScreen(_props: AdminTabProps<'AdminPayments'>) {
     })
   }, [payments, studentMap, search, statusFilter, monthFilter, currentMonthNum, now])
 
+  const filteredTotal = useMemo(() => {
+    return filtered.reduce((acc, p) => acc + (isPaidLikePaymentStatus(p.status) ? p.amount : 0), 0)
+  }, [filtered])
+
   const set = (k: keyof Form) => (v: string) => {
     setForm((f) => ({ ...f, [k]: v }))
     setErrors((e) => ({ ...e, [k]: undefined }))
@@ -270,6 +275,27 @@ export default function PaymentsScreen(_props: AdminTabProps<'AdminPayments'>) {
     setForm(emptyForm())
     setErrors({})
     setSummary([])
+  }
+
+  const deletePayment = async (p: Payment) => {
+    const s = studentMap.get(p.student_id)
+    const who = s?.full_name || 'this student'
+    if (
+      !(await confirm(
+        `Are you sure you want to delete the ${formatRupees(p.amount)} fee record for ${who}? This action cannot be undone.`,
+        { destructive: true, confirmLabel: 'Delete Record' }
+      ))
+    )
+      return
+
+    try {
+      await api(`/api/payments/record?paymentId=${encodeURIComponent(p.id)}`, { method: 'DELETE' })
+      toast.success('Payment record deleted')
+      close()
+      await refetch()
+    } catch (err) {
+      toast.error(err instanceof ApiError && err.message ? err.message : 'Failed to delete payment record')
+    }
   }
 
   const submit = async () => {
@@ -340,7 +366,16 @@ export default function PaymentsScreen(_props: AdminTabProps<'AdminPayments'>) {
   const handleExport = async () => {
     setExporting(true)
     try {
-      await exportData('payments')
+      const opts: { status?: string; month?: number; year?: number } = {}
+      if (statusFilter !== 'all') opts.status = statusFilter
+      if (monthFilter === 'current') {
+        opts.month = currentMonthNum
+        opts.year = now.getFullYear()
+      } else if (monthFilter !== 'all') {
+        opts.month = parseInt(monthFilter, 10)
+        opts.year = now.getFullYear()
+      }
+      await exportData('payments', opts)
       toast.success('Payment report ready for share / download')
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'Failed to export payment report')
@@ -495,7 +530,7 @@ export default function PaymentsScreen(_props: AdminTabProps<'AdminPayments'>) {
           <Card>
             <CardHeader
               title={`Payment Records (${filtered.length})`}
-              subtitle="Filter by status, search by student, or verify proofs"
+              subtitle={`Total Collected in View: ${formatRupees(filteredTotal)} · Filter by month or status`}
             />
             {filtered.length === 0 ? (
               <EmptyState title="No payment records found" description="Try clearing filters or search to view records." />
@@ -576,6 +611,16 @@ export default function PaymentsScreen(_props: AdminTabProps<'AdminPayments'>) {
                             icon={<BadgeCheck size={14} color={palette.white} />}
                             style={{ backgroundColor: palette.green[600] }}
                           />
+                        ) : !isPaid ? (
+                          <Button
+                            title={verifying === p.id ? 'Marking...' : 'Mark Paid'}
+                            size="sm"
+                            variant="outline"
+                            onPress={() => verify(p)}
+                            loading={verifying === p.id}
+                            disabled={!!verifying}
+                            icon={<CheckCircle2 size={14} color={palette.green[600]} />}
+                          />
                         ) : null}
 
                         {status === 'pending' && s && toWhatsAppNumber(familyPhone(s)) ? (
@@ -604,7 +649,16 @@ export default function PaymentsScreen(_props: AdminTabProps<'AdminPayments'>) {
         title={editing ? 'Update Payment' : 'Record Payment'}
         subtitle={editing ? 'Update details for this payment record' : 'Add manual cash / offline / UPI payment for a student'}
         footer={
-          <>
+          <View style={{ flexDirection: 'row', gap: spacing.sm, flex: 1 }}>
+            {editing ? (
+              <Button
+                title="Delete"
+                variant="destructive"
+                onPress={() => deletePayment(editing)}
+                disabled={saving}
+                icon={<Trash2 size={15} color={palette.white} />}
+              />
+            ) : null}
             <Button title="Cancel" variant="outline" onPress={close} style={{ flex: 1 }} disabled={saving} />
             <Button
               title={saving ? (editing ? 'Updating...' : 'Recording...') : editing ? 'Update Payment' : 'Record Payment'}
@@ -612,7 +666,7 @@ export default function PaymentsScreen(_props: AdminTabProps<'AdminPayments'>) {
               loading={saving}
               style={{ flex: 1 }}
             />
-          </>
+          </View>
         }
       >
         {summary.length > 0 ? (
