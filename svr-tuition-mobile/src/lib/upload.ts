@@ -187,7 +187,7 @@ export async function uploadToSupabaseStorage(
     let accessUrl: string
     let isSecure = false
 
-    if (bucket === 'avatars') {
+    if (bucket === 'avatars' || bucket === 'payment-proofs') {
       const { data: urlData } = supabase.storage.from(bucket).getPublicUrl(storagePath)
       accessUrl = urlData.publicUrl
     } else {
