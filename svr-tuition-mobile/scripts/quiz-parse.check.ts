@@ -81,7 +81,104 @@ assert.deepEqual(r.questions[0].options, ['6', '9', '12'])
 assert.equal(r.questions[0].correctIndex, 1)
 assert.equal(r.questions[1].correctIndex, 1)
 
-// 5. Garbage in → nothing out, no crash.
+// 5. Inline options with the key appended as "n. X) text" lines, no heading, extra blank lines.
+r = parseQuizText(`1. The process by which green plants prepare food is called: A) Respiration B) Photosynthesis C) Transpiration D) Digestion
+
+
+2. The green pigment present in leaves is: A) Haemoglobin B) Chlorophyll C) Carotene D) Xanthophyll
+
+
+3. Which tissue transports water and minerals in plants? A) Phloem B) Xylem C) Cambium D) Cortex
+1. B) Photosynthesis
+
+
+2. B) Chlorophyll
+
+
+3. B) Xylem
+`)
+assert.equal(r.questions.length, 3)
+assert.equal(r.skipped, 0)
+assert.equal(r.questions[0].prompt, 'The process by which green plants prepare food is called:')
+assert.deepEqual(r.questions[2].options, ['Phloem', 'Xylem', 'Cambium', 'Cortex'])
+assert.deepEqual(r.questions.map((q) => q.correctIndex), [1, 1, 1])
+
+// 5b. Key lines without option text; a question starting with a capital letter word must not be mistaken for one.
+r = parseQuizText(`1. A triangle has how many sides?
+A) 2
+B) 3
+2. B is the second letter. True?
+A) Yes
+B) No
+1. B
+2. A`)
+assert.equal(r.questions.length, 2)
+assert.deepEqual(r.questions.map((q) => q.correctIndex), [1, 0])
+
+// 5c. Full 10 questions with answer key at the bottom as provided in user request
+r = parseQuizText(`1. The process by which green plants prepare food is called: A) Respiration B) Photosynthesis C) Transpiration D) Digestion
+
+
+2. The green pigment present in leaves is: A) Haemoglobin B) Chlorophyll C) Carotene D) Xanthophyll
+
+
+3. The site of photosynthesis in a plant cell is: A) Nucleus B) Mitochondria C) Chloroplast D) Ribosome
+
+
+4. The raw materials required for photosynthesis are: A) Oxygen and glucose B) Carbon dioxide and water C) Nitrogen and oxygen D) Glucose and oxygen
+
+
+5. The gas released during photosynthesis is: A) Carbon dioxide B) Nitrogen C) Oxygen D) Hydrogen
+
+
+6. The opening through which gaseous exchange occurs in leaves is called: A) Stomata B) Xylem C) Phloem D) Epidermis
+
+
+7. Which tissue transports water and minerals in plants? A) Phloem B) Xylem C) Cambium D) Cortex
+
+
+8. Which tissue transports prepared food in plants? A) Xylem B) Phloem C) Epidermis D) Meristem
+
+
+9. The loss of water in the form of water vapour from plants is called: A) Respiration B) Transpiration C) Excretion D) Absorption
+
+
+10. Which hormone promotes the growth of shoots in plants? A) Auxin B) Insulin C) Adrenaline D) Thyroxine
+1. B) Photosynthesis
+
+
+2. B) Chlorophyll
+
+
+3. C) Chloroplast
+
+
+4. B) Carbon dioxide and water
+
+
+5. C) Oxygen
+
+
+6. A) Stomata
+
+
+7. B) Xylem
+
+
+8. B) Phloem
+
+
+9. B) Transpiration
+
+
+10. A) Auxin`)
+assert.equal(r.questions.length, 10)
+assert.equal(r.skipped, 0)
+assert.deepEqual(r.questions.map((q) => q.correctIndex), [1, 1, 2, 1, 2, 0, 1, 1, 1, 0])
+assert.equal(r.questions[9].prompt, 'Which hormone promotes the growth of shoots in plants?')
+assert.deepEqual(r.questions[9].options, ['Auxin', 'Insulin', 'Adrenaline', 'Thyroxine'])
+
+// 6. Garbage in → nothing out, no crash.
 assert.deepEqual(parseQuizText('hello\nworld'), { questions: [], skipped: 1 })
 assert.deepEqual(parseQuizText(''), { questions: [], skipped: 0 })
 
