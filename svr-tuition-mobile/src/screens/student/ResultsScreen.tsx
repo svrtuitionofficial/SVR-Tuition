@@ -20,6 +20,7 @@ import {
   Globe,
   GraduationCap,
   Languages,
+  ListChecks,
   MessageSquare,
   Percent,
   School,
@@ -38,7 +39,7 @@ import { supabase } from '../../lib/supabase'
 import { openExternal } from '../../lib/files'
 import type { StudentTabProps } from '../../navigation/types'
 
-type Category = 'tuition' | 'school' | 'test' | 'homework'
+type Category = 'tuition' | 'school' | 'test' | 'homework' | 'quiz'
 type ResultItem = {
   id: string
   category: Category
@@ -108,7 +109,7 @@ async function loadResults(uid: string): Promise<{ results: ResultItem[]; stats:
       const total = exam.total_marks || 100
       results.push({
         id: `exam-${m.id}`,
-        category: exam.category === 'school' ? 'school' : 'tuition',
+        category: m.remarks === 'Auto-graded online quiz' ? 'quiz' : exam.category === 'school' ? 'school' : 'tuition',
         source: 'exam',
         title: exam.name,
         date: exam.exam_date,
@@ -219,6 +220,7 @@ const CAT: Record<Category, { label: string; tone: BadgeTone; Icon: typeof BookO
   school: { label: 'SCHOOL EXAM', tone: 'success', Icon: School, long: 'School Exam', color: palette.emerald[600], bg: 'rgba(16,185,129,0.12)', border: 'rgba(16,185,129,0.25)' },
   test: { label: 'TEST PAPER', tone: 'violet', Icon: FileText, long: 'Test Paper', color: palette.purple[600], bg: 'rgba(168,85,247,0.12)', border: 'rgba(168,85,247,0.25)' },
   homework: { label: 'HOMEWORK', tone: 'primary', Icon: ClipboardCheck, long: 'Homework', color: palette.blue[600], bg: 'rgba(59,130,246,0.12)', border: 'rgba(59,130,246,0.25)' },
+  quiz: { label: 'ONLINE QUIZ', tone: 'indigo', Icon: ListChecks, long: 'Online Quiz', color: palette.indigo[600], bg: 'rgba(99,102,241,0.12)', border: 'rgba(99,102,241,0.25)' },
 }
 
 export function getSubjectMeta(subjectOrTitle: string | null | undefined, isDark: boolean) {
@@ -385,6 +387,7 @@ export default function ResultsScreen(_: StudentTabProps<'StudentResults'>) {
     { v: 'tuition', label: 'Tuition' },
     { v: 'school', label: 'School' },
     { v: 'test', label: 'Test Papers' },
+    { v: 'quiz', label: 'Quizzes' },
     { v: 'homework', label: 'Homework' },
   ]
 

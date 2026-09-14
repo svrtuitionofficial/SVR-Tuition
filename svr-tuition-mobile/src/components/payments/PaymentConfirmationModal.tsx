@@ -3,22 +3,17 @@ import { Image, StyleSheet, View } from 'react-native'
 import * as Clipboard from 'expo-clipboard'
 import QRCode from 'react-native-qrcode-svg'
 import {
-  AlertTriangle,
+  ArrowUpRight,
   Camera,
+  Check,
   CheckCircle2,
   Copy,
-  CreditCard,
-  ImageIcon,
-  MessageCircle,
-  QrCode,
   RefreshCw,
-  Smartphone,
-  Sparkles,
   Trash2,
-  Wallet,
+  User,
 } from 'lucide-react-native'
-import { Badge, Button, DateField, IconButton, Input, Segmented, Sheet, Tap, Text, useToast } from '../ui'
-import { palette, radius, spacing, useTheme } from '../../theme'
+import { Button, DateField, IconButton, Input, Sheet, Tap, Text, useToast } from '../ui'
+import { palette, radius, shadow, spacing, useTheme } from '../../theme'
 import { api, ApiError } from '../../lib/api'
 import { supabase } from '../../lib/supabase'
 import {
@@ -28,7 +23,6 @@ import {
   buildPhonePeDeepLink,
   DEFAULT_UPI_ACCOUNTS,
   openUpiLink,
-  UPI_CONFIG,
   UPI_CONFIG_SETTING_KEY,
   type UpiAccount,
 } from '../../lib/upi-payment'
@@ -37,12 +31,22 @@ import { pickImage, uploadFile, UploadCancelledError } from '../../lib/upload'
 import { openWhatsApp } from '../../lib/whatsapp'
 import type { PickedFile } from '../../lib/file-validation'
 
+/* =========================================================================
+   AUTHENTIC BRAND LOGOS (Official Assets)
+   ========================================================================= */
+const GPAY_LOGO = require('../../../assets/logos/gpay.png')
+const PHONEPE_LOGO = require('../../../assets/logos/phonepe.png')
+const PAYTM_LOGO = require('../../../assets/logos/paytm.png')
+const UPI_LOGO = require('../../../assets/logos/upi.png')
+const WHATSAPP_LOGO = require('../../../assets/logos/whatsapp.png')
+
 type Props = {
   visible: boolean
   paymentId: string | null
   studentId?: string
-  month?: number
-  year?: number
+  month?: number | null
+  year?: number | null
+  monthsList?: { month: number; year: number; amountPaise: number }[]
   paymentLabel: string
   dueAmountPaise: number
   studentLabel?: string
@@ -56,19 +60,13 @@ type PayTab = 'apps' | 'qr' | 'details'
 
 const hhmm = (d: Date) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 
-const TROUBLE_REASONS = [
-  { key: 'Bank Server Busy', label: '⚡ Bank Server Busy' },
-  { key: 'Scanner Not Working', label: '🚫 Scanner Failed' },
-  { key: 'Payment Declined', label: '⚠️ Payment Declined' },
-  { key: 'Daily Limit Reached', label: '📉 Limit Reached' },
-]
-
 export function PaymentConfirmationModal({
   visible,
   paymentId,
   studentId,
   month,
   year,
+  monthsList,
   paymentLabel,
   dueAmountPaise,
   studentLabel,
@@ -88,12 +86,11 @@ export function PaymentConfirmationModal({
   const [proofUrl, setProofUrl] = useState<string | null>(null)
   const [accounts, setAccounts] = useState<UpiAccount[]>(DEFAULT_UPI_ACCOUNTS)
   const [activeAccountIndex, setActiveAccountIndex] = useState(0)
-  const [troubleReason, setTroubleReason] = useState<string | null>(null)
+  const [copiedField, setCopiedField] = useState<'upi' | 'phone' | null>(null)
 
   const rupees = dueAmountPaise > 0 ? dueAmountPaise / 100 : 0
 
   useEffect(() => {
-    // Load accounts from chat_settings
     let active = true
     const load = async () => {
       try {
@@ -103,141 +100,157 @@ export function PaymentConfirmationModal({
           .eq('setting_key', UPI_CONFIG_SETTING_KEY)
           .maybeSingle()
         const val = data?.setting_value as { accounts?: UpiAccount[] } | null
-        if (active && val?.accounts && Array.isArray(val.accounts) && val.accounts.length > 0) {
+        if (active && val?.accounts && val.accounts.length > 0) {
           setAccounts(val.accounts)
         }
       } catch {
-        // use default fallback
+        // use defaults
       }
     }
-    load()
+    if (visible) load()
     return () => {
       active = false
     }
-  }, [])
+  }, [visible])
 
+  // Reset inputs when modal opens
   useEffect(() => {
-    if (!visible) return
-    const now = new Date()
-    setTransactionId('')
-    setPaidAmount(rupees.toFixed(2))
-    setPaidDate(formatDateISO(now))
-    setPaidTime(hhmm(now))
-    setProofFile(null)
-    setProofUrl(null)
-    setActiveTab('apps')
-    setActiveAccountIndex(0)
-    setTroubleReason(null)
+    if (visible) {
+      setPaidAmount(rupees > 0 ? String(rupees) : '')
+      const now = new Date()
+      setPaidDate(formatDateISO(now))
+      setPaidTime(hhmm(now))
+      setTransactionId('')
+      setProofFile(null)
+      setProofUrl(null)
+      setActiveTab('apps')
+      setActiveAccountIndex(0)
+      setCopiedField(null)
+    }
   }, [visible, rupees])
 
-  const activeAccount = accounts[activeAccountIndex] || accounts[0] || DEFAULT_UPI_ACCOUNTS[0]
+  const activeAccount = accounts[activeAccountIndex] || DEFAULT_UPI_ACCOUNTS[0]
 
-  const upiUri = useMemo(() => {
-    return buildGenericUpiLink(
-      {
-        amountRupees: rupees,
-        transactionNote: `${paymentLabel} - ${studentLabel || 'SVR Tuition'}`.slice(0, 50),
-      },
-      activeAccount
-    )
-  }, [rupees, paymentLabel, studentLabel, activeAccount])
-
-  const copyUpi = async () => {
-    await Clipboard.setStringAsync(activeAccount.upiId)
-    toast.success(`UPI ID copied (${activeAccount.upiId})`)
+  const toggleAccount = () => {
+    setActiveAccountIndex((prev) => (prev + 1) % accounts.length)
+    toast.info(`Switched to ${accounts[(activeAccountIndex + 1) % accounts.length].label}`)
   }
 
-  const copyPhone = async () => {
-    await Clipboard.setStringAsync(activeAccount.phone)
-    toast.success(`Phone number copied (${activeAccount.phone})`)
-  }
+  // Generate deep links with real amount
+  const payRupees = useMemo(() => {
+    const custom = parseFloat(paidAmount)
+    return !Number.isNaN(custom) && custom > 0 ? custom : rupees
+  }, [paidAmount, rupees])
 
-  const handleLaunchApp = async (type: 'gpay' | 'phonepe' | 'paytm' | 'generic') => {
-    const note = `${paymentLabel} - ${studentLabel || 'SVR Tuition'}`.slice(0, 50)
-    let url = upiUri
-    if (type === 'gpay') url = buildGPayDeepLink({ amountRupees: rupees, transactionNote: note }, activeAccount)
-    else if (type === 'phonepe') url = buildPhonePeDeepLink({ amountRupees: rupees, transactionNote: note }, activeAccount)
-    else if (type === 'paytm') url = buildPaytmDeepLink({ amountRupees: rupees, transactionNote: note }, activeAccount)
+  const note = `Fee - ${paymentLabel}`
+  const gpayLink = useMemo(() => buildGPayDeepLink({ amountRupees: payRupees, transactionNote: note }, activeAccount), [activeAccount, payRupees, note])
+  const phonepeLink = useMemo(() => buildPhonePeDeepLink({ amountRupees: payRupees, transactionNote: note }, activeAccount), [activeAccount, payRupees, note])
+  const paytmLink = useMemo(() => buildPaytmDeepLink({ amountRupees: payRupees, transactionNote: note }, activeAccount), [activeAccount, payRupees, note])
+  const genericUpiLink = useMemo(() => buildGenericUpiLink({ amountRupees: payRupees, transactionNote: note }, activeAccount), [activeAccount, payRupees, note])
+  const upiUri = genericUpiLink
 
-    const ok = await openUpiLink(url)
-    if (!ok) toast.error('Could not open this app. Try another app or scan the QR code.')
-  }
-
-  const handleSelectTroubleReason = (reason: string) => {
-    setTroubleReason(reason)
-    if (accounts.length > 1) {
-      const nextIndex = (activeAccountIndex + 1) % accounts.length
-      setActiveAccountIndex(nextIndex)
-      const nextAcc = accounts[nextIndex]
-      toast.info(`Switched to ${nextAcc.label} (${nextAcc.upiId})`)
-    } else {
-      toast.info('Issue noted. Please try scanning the QR code directly.')
+  const handleLaunchApp = async (app: 'gpay' | 'phonepe' | 'paytm' | 'generic') => {
+    let url = genericUpiLink
+    let name = 'UPI App'
+    if (app === 'gpay') {
+      url = gpayLink
+      name = 'Google Pay'
+    } else if (app === 'phonepe') {
+      url = phonepeLink
+      name = 'PhonePe'
+    } else if (app === 'paytm') {
+      url = paytmLink
+      name = 'Paytm'
+    }
+    try {
+      await openUpiLink(url)
+    } catch {
+      toast.error(`Could not launch ${name}. Please scan QR or copy UPI ID.`)
     }
   }
 
-  const handlePickProof = async () => {
+  const handleCopy = async (textToCopy: string, field: 'upi' | 'phone') => {
+    await Clipboard.setStringAsync(textToCopy)
+    setCopiedField(field)
+    toast.success('Copied to clipboard')
+    setTimeout(() => setCopiedField(null), 2000)
+  }
+
+  const copyUpi = () => handleCopy(activeAccount.upiId, 'upi')
+  const copyPhone = () => handleCopy(activeAccount.phone, 'phone')
+
+  const handleAttachProof = async (source: 'camera' | 'library') => {
     try {
-      const file = await pickImage('library')
+      const file = await pickImage(source)
       if (!file) return
       setProofFile(file)
       setUploadingProof(true)
-      const upload = await uploadFile(file, 'payment_proof', `payments/${paymentId || 'proof'}`)
-      setProofUrl(upload.url)
-      toast.success('Payment receipt attached!')
+      const res = await uploadFile(file, 'payment_proof')
+      setProofUrl(res.url)
+      toast.success('Screenshot uploaded successfully')
     } catch (e) {
-      if (!(e instanceof UploadCancelledError)) {
-        toast.error('Could not upload receipt image. You can still enter the UTR number.')
-      }
-      setProofFile(null)
-      setProofUrl(null)
+      if (e instanceof UploadCancelledError) return
+      toast.error(e instanceof Error ? e.message : 'Could not upload screenshot')
     } finally {
       setUploadingProof(false)
     }
   }
 
+  const handlePickProof = () => handleAttachProof('library')
+
   const handleShareWhatsApp = async () => {
     const period = paymentLabel || 'Tuition Fee'
     const student = studentLabel || 'Student'
-    const utrText = transactionId.trim() ? `\nTransaction UTR: ${transactionId.trim()}` : ''
-    const text = `Hi SVR Tuition, I have paid the fee of ₹${rupees} for ${student} (${period}) to ${activeAccount.upiId}.${utrText}\nPlease verify and clear the bill. Thank you!`
+    const utrText = transactionId.trim() ? `\nUTR: ${transactionId.trim()}` : ''
+    const text = `Hi SVR Tuition, I have paid the tuition fee of ₹${payRupees} for ${student} (${period}) to ${activeAccount.upiId}.${utrText}\nPlease verify and clear the bill. Thank you!`
     const ok = await openWhatsApp(activeAccount.phone, text)
-    if (!ok) toast.error('Could not open WhatsApp on this device.')
+    if (!ok) toast.error('Could not open WhatsApp.')
   }
 
-  const submit = async () => {
+  const onConfirmPayment = async () => {
     const txn = transactionId.trim()
-    if (!txn && !proofUrl) {
-      toast.error('Please enter the 12-digit UTR number or attach a payment screenshot.')
-      return
-    }
-    const enteredRupees = Number(paidAmount)
-    if (!Number.isFinite(enteredRupees) || enteredRupees <= 0) {
-      toast.error('Please enter a valid paid amount.')
-      return
-    }
-    if (!paidDate || !paidTime) {
-      toast.error('Please select paid date and time.')
-      return
-    }
-    const paidAt = new Date(`${paidDate}T${paidTime}:00`)
-    if (Number.isNaN(paidAt.getTime())) {
-      toast.error('Invalid paid date and time.')
+    const enteredRupees = parseFloat(paidAmount)
+    if (Number.isNaN(enteredRupees) || enteredRupees <= 0) {
+      toast.error('Please enter a valid payment amount.')
       return
     }
 
     setSaving(true)
     try {
+      const paidAt = new Date(`${paidDate}T${paidTime || '12:00'}:00`)
       const notesParts = [
-        `Paid on ${paidDate} at ${paidTime}`,
-        `[UPI: ${activeAccount.upiId}]`,
+        `Via UPI to ${activeAccount.label} (${activeAccount.upiId})`,
+        `Amount: INR ${enteredRupees.toLocaleString('en-IN')}`,
       ]
-      if (troubleReason) {
-        notesParts.push(`[Reason: ${troubleReason}]`)
-      }
+      if (txn) notesParts.push(`UTR: ${txn}`)
+
       const finalTxn = txn ? `${txn}${activeAccountIndex > 0 ? ' (Backup UPI)' : ''}` : `UPI-${activeAccount.id.toUpperCase()}`
       const amountPaise = Math.round(enteredRupees * 100)
 
-      if (paymentId) {
+      if (monthsList && monthsList.length > 0 && studentId) {
+        // Multi-month or bulk dues payment: submit each month with the same transaction & proof
+        let submittedAny = false
+        for (const item of monthsList) {
+          try {
+            await (supabase.rpc as any)('submit_student_payment', {
+              p_student_id: studentId,
+              p_month: item.month,
+              p_year: item.year,
+              p_amount: item.amountPaise,
+              p_transaction_id: finalTxn,
+              p_proof_url: proofUrl || null,
+              p_paid_at: paidAt.toISOString(),
+              p_notes: `${paymentLabel} • ${notesParts.join(' • ')}`,
+            })
+            submittedAny = true
+          } catch (itemErr) {
+            console.warn(`[PaymentModal] submit failed for ${item.month}/${item.year}:`, itemErr)
+          }
+        }
+        if (!submittedAny) {
+          throw new Error('Failed to record fee submission')
+        }
+      } else if (paymentId) {
         let apiSuccess = false
         try {
           await api('/api/payments/attempt', {
@@ -252,7 +265,7 @@ export function PaymentConfirmationModal({
           })
           apiSuccess = true
         } catch {
-          // If API route is unreachable or fails, fall back to Supabase RPC
+          // fallback
         }
 
         if (!apiSuccess && studentId && month && year) {
@@ -269,7 +282,6 @@ export function PaymentConfirmationModal({
           if (rpcErr) throw rpcErr
         }
       } else if (studentId && month && year) {
-        // Direct payment attempt for a month without an existing row
         const { error: rpcErr } = await (supabase.rpc as any)('submit_student_payment', {
           p_student_id: studentId,
           p_month: month,
@@ -282,15 +294,15 @@ export function PaymentConfirmationModal({
         })
         if (rpcErr) throw rpcErr
       } else {
-        toast.error('Unable to match fee period. Please select a month to pay.')
+        toast.error('Unable to match fee period.')
         return
       }
 
-      toast.success('Payment submitted! Awaiting tutor/admin verification.')
+      toast.success('Payment submitted! Awaiting verification.')
       onClose()
       onSaved()
     } catch (e) {
-      toast.error(e instanceof ApiError ? e.message : e instanceof Error ? e.message : 'Failed to save payment details')
+      toast.error(e instanceof ApiError ? e.message : e instanceof Error ? e.message : 'Failed to save payment')
     } finally {
       setSaving(false)
     }
@@ -298,115 +310,126 @@ export function PaymentConfirmationModal({
 
   return (
     <Sheet visible={visible} onClose={saving || uploadingProof ? () => {} : onClose} title="Pay Tuition Fee">
-      {/* Hero Card */}
-      <View style={[styles.heroCard, { backgroundColor: isDark ? 'rgba(30, 41, 59, 0.7)' : '#f8fafc', borderColor: colors.border }]}>
-        <View style={styles.rowBetween}>
+      {/* Sleek Modern Header Card */}
+      <View style={[styles.heroCard, { backgroundColor: isDark ? 'rgba(30, 41, 59, 0.7)' : '#ffffff', borderColor: isDark ? 'rgba(51, 65, 85, 0.7)' : '#e2e8f0' }]}>
+        <View style={styles.heroRow}>
           <View style={{ flex: 1 }}>
-            <Text variant="label" numberOfLines={1}>{paymentLabel}</Text>
-            {studentLabel ? <Text variant="small" tone="muted">Student: {studentLabel}</Text> : null}
+            <Text variant="label" style={{ fontSize: 13, fontWeight: '700' }} numberOfLines={1}>
+              {paymentLabel}
+            </Text>
+            {studentLabel ? (
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 2 }}>
+                <User size={12} color={colors.mutedForeground} />
+                <Text variant="caption" tone="muted">{studentLabel}</Text>
+              </View>
+            ) : null}
           </View>
-          <Badge label="0% Fee · Direct UPI" tone="success" icon={<Sparkles size={11} color={palette.emerald[600]} />} />
+          <View style={styles.amountWrap}>
+            <Text style={[styles.amountText, { color: isDark ? palette.emerald[400] : palette.emerald[600] }]}>
+              ₹{rupees.toLocaleString('en-IN')}
+            </Text>
+          </View>
         </View>
-        <Text variant="display" style={{ color: palette.emerald[600], marginTop: 4 }}>
-          ₹{rupees.toLocaleString('en-IN')}
-        </Text>
+
+        {/* Minimalist Account Row */}
+        <View style={[styles.accountBar, { borderTopColor: isDark ? 'rgba(51, 65, 85, 0.5)' : '#f1f5f9' }]}>
+          <Text variant="caption" tone="muted" style={{ fontSize: 11 }}>
+            To: <Text variant="caption" style={{ fontWeight: '700', fontFamily: 'monospace' }}>{activeAccount.upiId}</Text>
+          </Text>
+          {accounts.length > 1 ? (
+            <Tap onPress={toggleAccount} style={styles.accountSwitchPill}>
+              <RefreshCw size={11} color={palette.blue[600]} />
+              <Text variant="caption" style={{ color: palette.blue[600], fontWeight: '700', fontSize: 11 }}>
+                Switch Account
+              </Text>
+            </Tap>
+          ) : null}
+        </View>
       </View>
 
-      {/* Account Switcher (Primary / Backup UPI) */}
-      {accounts.length > 1 ? (
-        <View style={styles.accountSwitcherWrap}>
-          <Text variant="caption" tone="muted" style={{ fontWeight: '600' }}>
-            RECEIVING UPI ACCOUNT:
-          </Text>
-          <View style={styles.accountChipsRow}>
-            {accounts.map((acc, idx) => {
-              const isSelected = activeAccountIndex === idx
-              return (
-                <Tap
-                  key={acc.id || idx}
-                  onPress={() => {
-                    setActiveAccountIndex(idx)
-                    setTroubleReason(null)
-                  }}
-                  style={[
-                    styles.accountChip,
-                    {
-                      borderColor: isSelected ? palette.blue[600] : colors.border,
-                      backgroundColor: isSelected ? `${palette.blue[600]}15` : colors.surface,
-                    },
-                  ]}
-                >
-                  <Text
-                    variant="caption"
-                    style={{
-                      fontWeight: isSelected ? '700' : '500',
-                      color: isSelected ? palette.blue[600] : colors.foreground,
-                    }}
-                  >
-                    {isSelected ? '✓ ' : ''}{acc.label}
-                  </Text>
-                </Tap>
-              )
-            })}
-          </View>
-        </View>
-      ) : null}
+      {/* Clean Mode Switcher */}
+      <View style={[styles.tabBar, { backgroundColor: isDark ? 'rgba(30, 41, 59, 0.7)' : palette.slate[100] }]}>
+        {[
+          { key: 'apps', label: '1-Tap Pay' },
+          { key: 'qr', label: 'Scan QR' },
+          { key: 'details', label: 'UPI ID' },
+        ].map((tab) => {
+          const isActive = activeTab === tab.key
+          return (
+            <Tap
+              key={tab.key}
+              onPress={() => setActiveTab(tab.key as PayTab)}
+              style={[
+                styles.tabItem,
+                isActive && [styles.tabItemActive, { backgroundColor: colors.card }],
+              ]}
+            >
+              <Text
+                variant="label"
+                style={{
+                  fontSize: 12,
+                  fontWeight: isActive ? '700' : '500',
+                  color: isActive ? colors.foreground : colors.mutedForeground,
+                }}
+              >
+                {tab.label}
+              </Text>
+            </Tap>
+          )
+        })}
+      </View>
 
-      {/* Mode Selector */}
-      <Segmented<PayTab>
-        value={activeTab}
-        onChange={setActiveTab}
-        options={[
-          { value: 'apps', label: '1-Tap Apps' },
-          { value: 'qr', label: 'Scan QR' },
-          { value: 'details', label: 'UPI / Phone' },
-        ]}
-      />
-
-      {/* Tab 1: 1-Tap Apps */}
+      {/* Tab 1: 1-Tap UPI Apps with REAL Official Logos */}
       {activeTab === 'apps' ? (
         <View style={styles.appsGrid}>
-          <Text variant="caption" tone="muted">
-            Tap your preferred UPI app to open it with the exact fee amount prefilled:
-          </Text>
+          {/* Row 1: Google Pay & PhonePe */}
           <View style={styles.gridRow}>
-            <Tap onPress={() => handleLaunchApp('gpay')} style={[styles.appTile, { borderColor: colors.border, backgroundColor: colors.surface }]}>
-              <View style={[styles.appIcon, { backgroundColor: '#4285F418' }]}>
-                <Wallet size={20} color="#4285F4" />
-              </View>
-              <Text variant="label" style={{ fontSize: 13 }}>Google Pay</Text>
+            {/* Google Pay */}
+            <Tap
+              onPress={() => handleLaunchApp('gpay')}
+              style={[styles.appTile, { backgroundColor: '#ffffff', borderColor: isDark ? 'rgba(255,255,255,0.1)' : '#e2e8f0' }]}
+            >
+              <Image source={GPAY_LOGO} style={styles.logoImage} resizeMode="contain" />
+              <ArrowUpRight size={15} color="#64748b" style={styles.tileArrow} />
             </Tap>
-            <Tap onPress={() => handleLaunchApp('phonepe')} style={[styles.appTile, { borderColor: colors.border, backgroundColor: colors.surface }]}>
-              <View style={[styles.appIcon, { backgroundColor: '#5f259f18' }]}>
-                <Smartphone size={20} color="#5f259f" />
-              </View>
-              <Text variant="label" style={{ fontSize: 13 }}>PhonePe</Text>
+
+            {/* PhonePe */}
+            <Tap
+              onPress={() => handleLaunchApp('phonepe')}
+              style={[styles.appTile, { backgroundColor: '#ffffff', borderColor: isDark ? 'rgba(255,255,255,0.1)' : '#e2e8f0' }]}
+            >
+              <Image source={PHONEPE_LOGO} style={styles.logoImage} resizeMode="contain" />
+              <ArrowUpRight size={15} color="#64748b" style={styles.tileArrow} />
             </Tap>
           </View>
+
+          {/* Row 2: Paytm & Official UPI */}
           <View style={styles.gridRow}>
-            <Tap onPress={() => handleLaunchApp('paytm')} style={[styles.appTile, { borderColor: colors.border, backgroundColor: colors.surface }]}>
-              <View style={[styles.appIcon, { backgroundColor: '#00b9f118' }]}>
-                <CreditCard size={20} color="#00b9f1" />
-              </View>
-              <Text variant="label" style={{ fontSize: 13 }}>Paytm</Text>
+            {/* Paytm */}
+            <Tap
+              onPress={() => handleLaunchApp('paytm')}
+              style={[styles.appTile, { backgroundColor: '#ffffff', borderColor: isDark ? 'rgba(255,255,255,0.1)' : '#e2e8f0' }]}
+            >
+              <Image source={PAYTM_LOGO} style={styles.logoImage} resizeMode="contain" />
+              <ArrowUpRight size={15} color="#64748b" style={styles.tileArrow} />
             </Tap>
-            <Tap onPress={() => handleLaunchApp('generic')} style={[styles.appTile, { borderColor: colors.border, backgroundColor: colors.surface }]}>
-              <View style={[styles.appIcon, { backgroundColor: `${palette.teal[500]}18` }]}>
-                <QrCode size={20} color={palette.teal[600]} />
-              </View>
-              <Text variant="label" style={{ fontSize: 13 }}>Other UPI App</Text>
+
+            {/* NPCI UPI */}
+            <Tap
+              onPress={() => handleLaunchApp('generic')}
+              style={[styles.appTile, { backgroundColor: '#ffffff', borderColor: isDark ? 'rgba(255,255,255,0.1)' : '#e2e8f0' }]}
+            >
+              <Image source={UPI_LOGO} style={styles.logoImage} resizeMode="contain" />
+              <ArrowUpRight size={15} color="#64748b" style={styles.tileArrow} />
             </Tap>
           </View>
         </View>
       ) : null}
 
-      {/* Tab 2: Dynamic QR Code */}
+      {/* Tab 2: Scan QR */}
       {activeTab === 'qr' ? (
         <View style={styles.qrContainer}>
-          <Text variant="caption" tone="muted" style={{ textAlign: 'center' }}>
-            Point any phone camera or GPay / PhonePe / Paytm / BHIM app at this QR code:
-          </Text>
-          <View style={[styles.qrWrapper, { borderColor: colors.border }]}>
+          <View style={[styles.qrCard, { backgroundColor: '#ffffff', borderColor: colors.border }]}>
             <QRCode
               value={upiUri}
               size={180}
@@ -414,136 +437,121 @@ export function PaymentConfirmationModal({
               backgroundColor="#ffffff"
             />
           </View>
-          <View style={styles.qrFooter}>
-            <Text variant="label" style={{ textAlign: 'center', color: palette.emerald[600] }}>
-              ₹{rupees.toLocaleString('en-IN')} prefilled
+          <View style={{ alignItems: 'center', gap: 2 }}>
+            <Text variant="heading" style={{ fontWeight: '800', color: isDark ? palette.emerald[400] : palette.emerald[600] }}>
+              ₹{rupees.toLocaleString('en-IN')}
             </Text>
-            <Text variant="small" tone="muted" style={{ textAlign: 'center' }}>
-              Payee: {activeAccount.merchantName} ({activeAccount.upiId})
-            </Text>
-            <Text variant="caption" tone="muted" style={{ textAlign: 'center', fontStyle: 'italic' }}>
-              QR Code: {activeAccount.label}
+            <Text variant="caption" tone="muted" style={{ fontFamily: 'monospace', fontSize: 11 }}>
+              {activeAccount.upiId}
             </Text>
           </View>
+          <Button
+            title={copiedField === 'upi' ? 'Copied UPI ID! ✓' : 'Copy UPI ID'}
+            variant="outline"
+            size="sm"
+            onPress={copyUpi}
+            icon={copiedField === 'upi' ? <Check size={13} color={palette.emerald[600]} /> : <Copy size={13} color={colors.foreground} />}
+            style={{ width: 160 }}
+          />
         </View>
       ) : null}
 
-      {/* Tab 3: UPI & Phone Details */}
+      {/* Tab 3: UPI ID Details */}
       {activeTab === 'details' ? (
         <View style={{ gap: spacing.sm }}>
-          <Text variant="caption" tone="muted">
-            You can pay directly by searching either the mobile number or UPI ID in any UPI app:
-          </Text>
-          <View style={[styles.detailBox, { borderColor: colors.border, backgroundColor: colors.surface }]}>
+          <View style={[styles.detailRow, { borderColor: colors.border, backgroundColor: colors.surface }]}>
             <View style={{ flex: 1 }}>
-              <Text variant="small" tone="muted">GPay / PhonePe Mobile Number</Text>
-              <Text variant="subheading" style={{ fontWeight: '700', fontFamily: 'monospace' }}>
-                {activeAccount.phone}
-              </Text>
-            </View>
-            <Button title="Copy" size="sm" variant="outline" onPress={copyPhone} icon={<Copy size={14} color={colors.foreground} />} />
-          </View>
-          <View style={[styles.detailBox, { borderColor: colors.border, backgroundColor: colors.surface }]}>
-            <View style={{ flex: 1 }}>
-              <Text variant="small" tone="muted">Tuition UPI ID (VPA)</Text>
-              <Text variant="subheading" style={{ fontWeight: '700', fontFamily: 'monospace' }}>
+              <Text variant="caption" tone="muted" style={{ fontSize: 10, fontWeight: '600' }}>UPI ID (VPA)</Text>
+              <Text variant="body" style={{ fontWeight: '700', fontFamily: 'monospace' }}>
                 {activeAccount.upiId}
               </Text>
             </View>
-            <Button title="Copy" size="sm" variant="outline" onPress={copyUpi} icon={<Copy size={14} color={colors.foreground} />} />
+            <Button
+              title={copiedField === 'upi' ? 'Copied!' : 'Copy'}
+              size="sm"
+              variant={copiedField === 'upi' ? 'primary' : 'outline'}
+              onPress={copyUpi}
+              icon={copiedField === 'upi' ? <Check size={12} color={palette.white} /> : <Copy size={12} color={colors.foreground} />}
+            />
+          </View>
+
+          <View style={[styles.detailRow, { borderColor: colors.border, backgroundColor: colors.surface }]}>
+            <View style={{ flex: 1 }}>
+              <Text variant="caption" tone="muted" style={{ fontSize: 10, fontWeight: '600' }}>Mobile Number</Text>
+              <Text variant="body" style={{ fontWeight: '700', fontFamily: 'monospace' }}>
+                {activeAccount.phone}
+              </Text>
+            </View>
+            <Button
+              title={copiedField === 'phone' ? 'Copied!' : 'Copy'}
+              size="sm"
+              variant={copiedField === 'phone' ? 'primary' : 'outline'}
+              onPress={copyPhone}
+              icon={copiedField === 'phone' ? <Check size={12} color={palette.white} /> : <Copy size={12} color={colors.foreground} />}
+            />
           </View>
         </View>
       ) : null}
 
-      {/* Troubleshooting Fallback Assistant */}
-      <View style={[styles.troubleCard, { backgroundColor: isDark ? 'rgba(245,158,11,0.08)' : palette.amber[50], borderColor: palette.amber[200] }]}>
-        <View style={styles.rowBetween}>
-          <View style={{ flex: 1 }}>
-            <Text variant="label" style={{ color: palette.amber[800], fontWeight: '700' }}>
-              Facing payment issues or scanner busy?
-            </Text>
-            <Text variant="caption" style={{ color: palette.amber[700] }}>
-              Tap a reason below to instantly switch to our Backup UPI ID & QR:
-            </Text>
-          </View>
-          {troubleReason ? (
-            <Badge label={troubleReason} tone="warning" />
-          ) : null}
-        </View>
-
-        <View style={styles.reasonChipsRow}>
-          {TROUBLE_REASONS.map((r) => (
-            <Tap
-              key={r.key}
-              onPress={() => handleSelectTroubleReason(r.key)}
-              style={[
-                styles.reasonChip,
-                {
-                  borderColor: troubleReason === r.key ? palette.amber[600] : palette.amber[300],
-                  backgroundColor: troubleReason === r.key ? palette.amber[600] : '#ffffffcc',
-                },
-              ]}
-            >
-              <Text
-                variant="caption"
-                style={{
-                  color: troubleReason === r.key ? palette.white : palette.amber[900],
-                  fontWeight: '600',
-                }}
-              >
-                {r.label}
+      {/* Discreet Backup Switcher */}
+      {accounts.length > 1 ? (
+        <View style={styles.troubleWrap}>
+          {activeAccountIndex === 0 ? (
+            <Tap onPress={toggleAccount} style={styles.troubleLink}>
+              <Text variant="caption" tone="muted" style={{ fontSize: 11 }}>
+                Having trouble? <Text variant="caption" style={{ color: palette.blue[600], fontWeight: '700' }}>Switch to {accounts[1].label}</Text>
               </Text>
             </Tap>
-          ))}
+          ) : (
+            <View style={[styles.backupActiveRow, { backgroundColor: isDark ? 'rgba(16,185,129,0.1)' : '#ecfdf5' }]}>
+              <CheckCircle2 size={13} color={palette.emerald[600]} />
+              <Text variant="caption" style={{ color: palette.emerald[700], fontWeight: '600', flex: 1, fontSize: 11 }}>
+                Using {activeAccount.label}
+              </Text>
+              <Tap onPress={() => setActiveAccountIndex(0)}>
+                <Text variant="caption" style={{ color: palette.blue[600], fontWeight: '700', fontSize: 11 }}>
+                  Revert
+                </Text>
+              </Tap>
+            </View>
+          )}
         </View>
+      ) : null}
 
-        {activeAccountIndex > 0 ? (
-          <View style={styles.backupActiveBanner}>
-            <CheckCircle2 size={14} color={palette.emerald[600]} />
-            <Text variant="caption" style={{ color: palette.emerald[700], fontWeight: '600', flex: 1 }}>
-              Switched to {activeAccount.label} ({activeAccount.upiId}). Scan or launch apps above.
-            </Text>
-          </View>
-        ) : null}
-      </View>
-
-      {/* Proof & Verification Section */}
-      <View style={[styles.proofSection, { borderTopColor: colors.border }]}>
-        <Text variant="subheading" style={{ fontWeight: '700' }}>
+      {/* Confirmation & Verification */}
+      <View style={[styles.confirmSection, { borderTopColor: colors.border }]}>
+        <Text variant="label" style={{ fontWeight: '700', fontSize: 13 }}>
           Confirm Payment
         </Text>
-        <Text variant="caption" tone="muted">
-          Attach a payment screenshot or enter the 12-digit UTR from your bank app.
-        </Text>
 
-        {/* Screenshot Uploader */}
+        {/* Screenshot Uploader or Preview */}
         {proofFile && proofUrl ? (
-          <View style={[styles.proofPreview, { borderColor: palette.emerald[500], backgroundColor: isDark ? 'rgba(16,185,129,0.1)' : palette.emerald[50] }]}>
-            <Image source={{ uri: proofFile.uri }} style={styles.proofThumb} />
+          <View style={[styles.receiptPreview, { borderColor: palette.emerald[500], backgroundColor: isDark ? 'rgba(16,185,129,0.1)' : '#ecfdf5' }]}>
+            <Image source={{ uri: proofFile.uri }} style={styles.receiptThumb} />
             <View style={{ flex: 1 }}>
-              <Text variant="label" numberOfLines={1} style={{ color: palette.emerald[700] }}>
+              <Text variant="label" numberOfLines={1} style={{ color: palette.emerald[700], fontWeight: '700', fontSize: 12 }}>
                 Receipt Attached
               </Text>
-              <Text variant="small" tone="muted" numberOfLines={1}>{proofFile.name}</Text>
+              <Text variant="caption" tone="muted" numberOfLines={1} style={{ fontSize: 11 }}>{proofFile.name}</Text>
             </View>
-            <IconButton label="Remove screenshot" onPress={() => { setProofFile(null); setProofUrl(null) }} size={36}>
-              <Trash2 size={16} color={colors.destructive} />
+            <IconButton label="Remove" onPress={() => { setProofFile(null); setProofUrl(null) }} size={32}>
+              <Trash2 size={15} color={colors.destructive} />
             </IconButton>
           </View>
         ) : (
           <Button
-            title={uploadingProof ? 'Uploading Receipt...' : 'Attach Payment Screenshot'}
+            title={uploadingProof ? 'Uploading Receipt...' : 'Attach Receipt Screenshot (Optional)'}
             variant="outline"
+            size="sm"
             onPress={handlePickProof}
-            loading={uploadingProof}
             disabled={uploadingProof || saving}
-            icon={<Camera size={16} color={colors.foreground} />}
+            loading={uploadingProof}
+            icon={<Camera size={14} color={colors.foreground} />}
           />
         )}
 
         <Input
-          label="Transaction ID / UTR"
-          placeholder="Enter 12-digit UTR (Optional if screenshot attached)"
+          placeholder="12-digit UTR Number"
           value={transactionId}
           onChangeText={setTransactionId}
           editable={!saving && !uploadingProof}
@@ -559,26 +567,24 @@ export function PaymentConfirmationModal({
           </View>
         </View>
 
-        <View style={{ gap: spacing.sm, marginTop: spacing.sm }}>
-          <View style={{ flexDirection: 'row', gap: spacing.sm }}>
-            <Button title="Cancel" variant="outline" onPress={onClose} disabled={saving || uploadingProof} style={{ flex: 1 }} />
-            <Button
-              title={saving ? 'Verifying...' : 'I Have Paid'}
-              onPress={submit}
-              loading={saving}
-              disabled={saving || uploadingProof}
-              icon={<CheckCircle2 size={16} color={palette.white} />}
-              style={{ flex: 2, backgroundColor: palette.emerald[600] }}
-            />
-          </View>
+        <View style={{ gap: spacing.xs, marginTop: spacing.xs }}>
           <Button
-            title="Send Receipt via WhatsApp to Tuition"
-            variant="ghost"
-            size="sm"
-            onPress={handleShareWhatsApp}
-            disabled={saving}
-            icon={<MessageCircle size={15} color={palette.green[600]} />}
+            title={saving ? 'Submitting...' : `I've Paid ₹${rupees.toLocaleString('en-IN')}`}
+            onPress={onConfirmPayment}
+            loading={saving}
+            disabled={saving || uploadingProof}
+            icon={<CheckCircle2 size={16} color={palette.white} />}
+            style={{ minHeight: 46, backgroundColor: palette.emerald[600] }}
           />
+
+          <View style={{ flexDirection: 'row', justifyContent: 'center', marginTop: 2 }}>
+            <Tap onPress={handleShareWhatsApp} style={styles.waRow}>
+              <Image source={WHATSAPP_LOGO} style={{ width: 16, height: 16 }} resizeMode="contain" />
+              <Text variant="caption" style={{ color: palette.emerald[700], fontWeight: '600', fontSize: 11 }}>
+                Share receipt on WhatsApp
+              </Text>
+            </Tap>
+          </View>
         </View>
       </View>
     </Sheet>
@@ -586,25 +592,147 @@ export function PaymentConfirmationModal({
 }
 
 const styles = StyleSheet.create({
-  heroCard: { padding: spacing.md, borderRadius: radius.xl, borderWidth: 1, gap: 2 },
-  rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm },
-  appsGrid: { gap: spacing.sm },
-  gridRow: { flexDirection: 'row', gap: spacing.sm },
-  appTile: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: spacing.sm, padding: spacing.md, borderRadius: radius.lg, borderWidth: 1 },
-  appIcon: { width: 36, height: 36, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center' },
-  qrContainer: { alignItems: 'center', gap: spacing.sm },
-  qrWrapper: { padding: spacing.md, backgroundColor: '#ffffff', borderRadius: radius.xl, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
-  qrFooter: { alignItems: 'center', gap: 2 },
-  detailBox: { flexDirection: 'row', alignItems: 'center', padding: spacing.md, borderRadius: radius.lg, borderWidth: 1, gap: spacing.md },
-  proofSection: { marginTop: spacing.md, paddingTop: spacing.md, borderTopWidth: StyleSheet.hairlineWidth, gap: spacing.sm },
-  proofPreview: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, padding: spacing.sm, borderRadius: radius.lg, borderWidth: 1 },
-  proofThumb: { width: 44, height: 44, borderRadius: radius.md },
-  accountSwitcherWrap: { gap: 4 },
-  accountChipsRow: { flexDirection: 'row', gap: spacing.xs, flexWrap: 'wrap' },
-  accountChip: { paddingHorizontal: spacing.sm, paddingVertical: 6, borderRadius: radius.full, borderWidth: 1 },
-  troubleCard: { padding: spacing.md, borderRadius: radius.lg, borderWidth: 1, gap: spacing.sm },
-  troubleHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm },
-  reasonChipsRow: { flexDirection: 'row', gap: spacing.xs, flexWrap: 'wrap' },
-  reasonChip: { paddingHorizontal: spacing.sm, paddingVertical: 5, borderRadius: radius.full, borderWidth: 1 },
-  backupActiveBanner: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: '#10b98115', padding: spacing.xs, borderRadius: radius.sm },
+  heroCard: {
+    padding: spacing.md,
+    borderRadius: radius.xl,
+    borderWidth: 1,
+    gap: spacing.sm,
+  },
+  heroRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.sm,
+  },
+  amountWrap: {
+    alignItems: 'flex-end',
+  },
+  amountText: {
+    fontSize: 26,
+    fontWeight: '900',
+    letterSpacing: -0.5,
+  },
+  accountBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingTop: spacing.xs + 2,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  accountSwitchPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: spacing.xs + 2,
+    paddingVertical: 2,
+  },
+  tabBar: {
+    flexDirection: 'row',
+    padding: 3,
+    borderRadius: radius.lg,
+    gap: 3,
+  },
+  tabItem: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    minHeight: 34,
+    borderRadius: radius.md,
+  },
+  tabItemActive: {
+    elevation: 1,
+    shadowColor: '#000',
+    shadowOpacity: 0.08,
+    shadowRadius: 3,
+  },
+  appsGrid: {
+    gap: spacing.sm,
+  },
+  gridRow: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+  },
+  appTile: {
+    flex: 1,
+    height: 60,
+    borderRadius: radius.xl,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: spacing.md,
+    position: 'relative',
+    elevation: 1,
+    shadowColor: '#0f172a',
+    shadowOpacity: 0.04,
+    shadowRadius: 4,
+    shadowOffset: { width: 0, height: 2 },
+  },
+  logoImage: {
+    width: '78%',
+    height: 32,
+  },
+  tileArrow: {
+    position: 'absolute',
+    top: 6,
+    right: 8,
+  },
+  qrContainer: {
+    alignItems: 'center',
+    gap: spacing.sm,
+    paddingVertical: spacing.xs,
+  },
+  qrCard: {
+    padding: spacing.md,
+    borderRadius: radius.xl,
+    borderWidth: 1,
+  },
+  detailRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: spacing.md,
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    gap: spacing.md,
+  },
+  troubleWrap: {
+    alignItems: 'center',
+    paddingVertical: 2,
+  },
+  troubleLink: {
+    paddingVertical: 4,
+  },
+  backupActiveRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 4,
+    borderRadius: radius.full,
+    width: '100%',
+  },
+  confirmSection: {
+    marginTop: spacing.sm,
+    paddingTop: spacing.md,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    gap: spacing.sm,
+  },
+  receiptPreview: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    padding: spacing.xs + 2,
+    borderRadius: radius.md,
+    borderWidth: 1,
+  },
+  receiptThumb: {
+    width: 36,
+    height: 36,
+    borderRadius: radius.sm,
+  },
+  waRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingVertical: 4,
+  },
 })

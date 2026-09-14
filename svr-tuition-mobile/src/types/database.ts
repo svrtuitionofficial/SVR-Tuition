@@ -1205,6 +1205,7 @@ export type Database = {
           is_published: boolean
           created_by: string
           created_at: string
+          student_ids: string[] | null
         }
         Insert: {
           id?: string
@@ -1218,6 +1219,7 @@ export type Database = {
           is_published?: boolean
           created_by?: string
           created_at?: string
+          student_ids?: string[] | null
         }
         Update: {
           title?: string
@@ -1236,6 +1238,7 @@ export type Database = {
           max_score: number | null
           started_at: string
           submitted_at: string | null
+          timed_out: boolean
         }
         Insert: never
         Update: never
@@ -1371,15 +1374,32 @@ export type Database = {
           started_at: string | null
           submitted_at: string | null
           score: number | null
+          timed_out: boolean
         }[]
       }
       student_quiz_open: {
         Args: { p_quiz_id: string }
         Returns: Json
       }
+      student_quiz_save: {
+        Args: { p_quiz_id: string; p_answers: Json }
+        Returns: void
+      }
       student_quiz_submit: {
         Args: { p_quiz_id: string; p_answers: Json }
         Returns: Json
+      }
+      tutor_quiz_overview: {
+        Args: { p_quiz_ids: string[] }
+        Returns: {
+          quiz_id: string
+          student_id: string
+          student_name: string
+          started_at: string | null
+          submitted_at: string | null
+          score: number | null
+          timed_out: boolean
+        }[]
       }
     }
     Enums: {
@@ -1478,6 +1498,7 @@ export type TuitionTimingUpdate = Database['public']['Tables']['tuition_timings'
 export type Quiz = Database['public']['Tables']['quizzes']['Row']
 export type QuizSubmission = Database['public']['Tables']['quiz_submissions']['Row']
 export type StudentQuiz = Database['public']['Functions']['student_quizzes']['Returns'][number]
+export type TutorQuizOverviewRow = Database['public']['Functions']['tutor_quiz_overview']['Returns'][number]
 export type Doubt = Database['public']['Tables']['doubts']['Row']
 export type DoubtReply = Database['public']['Tables']['doubt_replies']['Row']
 

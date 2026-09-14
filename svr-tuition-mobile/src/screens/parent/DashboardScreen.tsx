@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useMemo, useState } from 'react'
 import { StyleSheet, View } from 'react-native'
 import { AlertTriangle, BookOpen, Calendar, CheckCircle, Clock, CreditCard, Sparkles, TrendingDown, TrendingUp, Users, Wallet, XCircle } from 'lucide-react-native'
 import { Button, Card, CardHeader, EmptyState, ErrorState, LoadingState, Screen, StatGrid, StatTile, Text, useToast } from '../../components/ui'
@@ -8,6 +8,7 @@ import { useAsyncData } from '../../hooks/useAsyncData'
 import { supabase } from '../../lib/supabase'
 import { formatRupees, getDaysAgoIST, getTodayIST } from '../../lib/date-utils'
 import { buildGPayDeepLink, openUpiLink } from '../../lib/upi-payment'
+import { computeStudentDues } from '../../lib/tuition-dues'
 import { PaymentConfirmationModal } from '../../components/payments/PaymentConfirmationModal'
 import { TodayTuitionScheduleWidget } from '../../components/timings/TodayTuitionScheduleWidget'
 import { useLinkedStudents } from './hooks/useLinkedStudents'
@@ -16,13 +17,13 @@ import type { ParentTabProps } from '../../navigation/types'
 import type { Attendance, Marks, Payment, Profile, TuitionTiming } from '../../types/database'
 
 type MarkWithExam = Marks & { exam?: { name: string; total_marks: number } | null }
-type StudentData = { studentId: string; recentAttendance: Attendance[]; recentMarks: MarkWithExam[]; pendingPayments: Payment[]; attendanceRate: number }
+type StudentData = { studentId: string; recentAttendance: Attendance[]; recentMarks: MarkWithExam[]; payments: Payment[]; attendanceRate: number }
 
 async function loadDashboard(studentIds: string[]): Promise<{ students: StudentData[]; timing: TuitionTiming | null }> {
   const [att, mk, pay, timing] = await Promise.all([
     supabase.from('attendance').select('*').in('student_id', studentIds).gte('date', getDaysAgoIST(30)).order('date', { ascending: false }),
     supabase.from('marks').select('*, exam:exams(name, total_marks)').in('student_id', studentIds).order('created_at', { ascending: false }),
-    supabase.from('payments').select('*').in('student_id', studentIds).eq('status', 'pending').order('due_date', { ascending: true }),
+    supabase.from('payments').select('*').in('student_id', studentIds).order('created_at', { ascending: false }),
     supabase.from('tuition_timings').select('*').eq('date', getTodayIST()).is('batch_id', null).maybeSingle(),
   ])
   if (att.error) throw att.error
@@ -38,7 +39,7 @@ async function loadDashboard(studentIds: string[]): Promise<{ students: StudentD
       studentId: id,
       recentAttendance: rows.slice(0, 10),
       recentMarks: marks.filter((m) => m.student_id === id).slice(0, 5),
-      pendingPayments: payments.filter((p) => p.student_id === id),
+      payments: payments.filter((p) => p.student_id === id),
       attendanceRate: rows.length ? (present / rows.length) * 100 : 0,
     }
   })
@@ -67,6 +68,12 @@ export default function DashboardScreen({ navigation }: ParentTabProps<'ParentDa
 
   const student = ls.selected
   const cur = dash.data?.students.find((d) => d.studentId === student?.id)
+  const currentYear = new Date().getFullYear()
+
+  const dues = useMemo(() => {
+    return computeStudentDues(student?.created_at, cur?.payments ?? [], currentYear)
+  }, [student?.created_at, cur?.payments, currentYear])
+
   const refreshing = ls.refreshing || dash.refreshing
   const refresh = async () => { await Promise.all([ls.refresh(), dash.refresh()]) }
 
@@ -87,8 +94,8 @@ export default function DashboardScreen({ navigation }: ParentTabProps<'ParentDa
     if (!cur) return null
     const avg = cur.recentMarks.length ? cur.recentMarks.reduce((a, m) => a + (m.score / (m.exam?.total_marks || 100)) * 100, 0) / cur.recentMarks.length : null
     const goodAtt = cur.attendanceRate >= 75
-    const pendingCount = cur.pendingPayments.length
-    const totalDue = cur.pendingPayments.reduce((a, p) => a + p.amount, 0)
+    const pendingCount = dues.unpaidMonths.length
+    const totalDue = dues.totalDuePaise
     const now = Date.now()
     return (
       <>
@@ -105,8 +112,8 @@ export default function DashboardScreen({ navigation }: ParentTabProps<'ParentDa
         <StatGrid>
           <StatTile label="Attendance (30 days)" value={`${cur.attendanceRate.toFixed(0)}%`} color={goodAtt ? palette.green[600] : palette.red[600]} icon={<Calendar size={20} color={goodAtt ? palette.green[600] : palette.red[600]} />} sub={goodAtt ? undefined : 'Needs attention'} />
           <StatTile label="Average Score" value={avg === null ? 'N/A' : `${avg.toFixed(0)}%`} color={palette.blue[600]} icon={<BookOpen size={20} color={palette.blue[600]} />} />
-          <StatTile label="Pending Payments" value={pendingCount} color={pendingCount > 0 ? palette.amber[600] : palette.emerald[600]} icon={<CreditCard size={20} color={pendingCount > 0 ? palette.amber[600] : palette.emerald[600]} />} sub={pendingCount > 0 ? 'Action needed' : undefined} />
-          <StatTile label="Total Due" value={formatRupees(totalDue)} color={palette.rose[600]} icon={<Wallet size={20} color={palette.rose[600]} />} />
+          <StatTile label="Pending Payments" value={pendingCount} color={pendingCount > 0 ? palette.amber[600] : palette.emerald[600]} icon={<CreditCard size={20} color={pendingCount > 0 ? palette.amber[600] : palette.emerald[600]} />} sub={pendingCount > 0 ? `${pendingCount} month(s) due` : undefined} />
+          <StatTile label="Total Due" value={formatRupees(totalDue)} color={totalDue > 0 ? palette.rose[600] : palette.emerald[600]} icon={<Wallet size={20} color={totalDue > 0 ? palette.rose[600] : palette.emerald[600]} />} sub={totalDue > 0 ? 'Clear arrears' : 'Zero dues'} />
         </StatGrid>
 
         <Card>
@@ -151,28 +158,51 @@ export default function DashboardScreen({ navigation }: ParentTabProps<'ParentDa
           ) : <EmptyState title="No recent results" icon={<BookOpen size={26} color={colors.mutedForeground} />} />}
         </Card>
 
-        {pendingCount > 0 ? (
-          <Card style={{ borderLeftWidth: 4, borderLeftColor: palette.amber[500] }}>
+        {dues.totalDuePaise > 0 ? (
+          <Card style={{ borderLeftWidth: 4, borderLeftColor: palette.rose[500] }}>
             <View style={[styles.between, { gap: spacing.sm, marginBottom: spacing.md }]}>
-              <AlertTriangle size={18} color={palette.amber[600]} />
-              <Text variant="heading" style={{ flex: 1, color: isDark ? palette.amber[200] : palette.amber[800] }}>Pending Payments</Text>
+              <AlertTriangle size={18} color={palette.rose[600]} />
+              <Text variant="heading" style={{ flex: 1, color: isDark ? palette.rose[200] : palette.rose[800] }}>
+                Pending Tuition Dues ({dues.unpaidMonths.length} Months)
+              </Text>
+              <Button
+                title="View & Pay"
+                size="sm"
+                onPress={() => navigation.navigate('ParentPayments')}
+                icon={<CreditCard size={14} color={palette.white} />}
+                style={{ backgroundColor: palette.rose[600], borderRadius: radius.full }}
+              />
             </View>
             <View style={{ gap: spacing.sm }}>
-              {cur.pendingPayments.map((p) => {
-                const overdue = !!p.due_date && new Date(p.due_date).getTime() < now
-                return (
-                  <View key={p.id} style={[styles.payRow, { borderColor: overdue ? `${palette.red[500]}4d` : colors.border, backgroundColor: overdue ? (isDark ? 'rgba(239,68,68,0.12)' : palette.red[50]) : colors.muted }]}>
-                    <View style={{ flex: 1 }}>
-                      <Text variant="label">{paymentLabelOf(p)}</Text>
-                      {p.due_date ? <Text variant="small" style={{ color: overdue ? palette.red[600] : colors.mutedForeground }}>Due: {new Date(p.due_date).toLocaleDateString('en-IN')}{overdue ? ' (Overdue!)' : ''}</Text> : null}
-                    </View>
-                    <View style={{ alignItems: 'flex-end', gap: 6 }}>
-                      <Text variant="heading" style={{ color: palette.amber[600] }}>{formatRupees(p.amount)}</Text>
-                      <Button title="Pay Now" size="sm" onPress={() => payNow(p, student)} icon={<Wallet size={14} color={palette.white} />} style={{ backgroundColor: accent.primary }} />
-                    </View>
+              {dues.unpaidMonths.slice(0, 3).map((m) => (
+                <View
+                  key={`${m.year}-${m.month}`}
+                  style={[
+                    styles.payRow,
+                    {
+                      borderColor: isDark ? 'rgba(244,63,94,0.3)' : '#fecdd3',
+                      backgroundColor: isDark ? 'rgba(244,63,94,0.08)' : '#fff1f2',
+                    },
+                  ]}
+                >
+                  <View style={{ flex: 1 }}>
+                    <Text variant="label" style={{ fontWeight: '700' }}>{m.monthName} {m.year}</Text>
+                    <Text variant="caption" tone="muted">
+                      {m.status === 'overdue' ? 'Past Due' : 'Current Month Fee'}
+                    </Text>
                   </View>
-                )
-              })}
+                  <View style={{ alignItems: 'flex-end', gap: 4 }}>
+                    <Text variant="heading" style={{ color: palette.rose[600], fontWeight: '800' }}>
+                      {formatRupees(m.amountPaise)}
+                    </Text>
+                  </View>
+                </View>
+              ))}
+              {dues.unpaidMonths.length > 3 ? (
+                <Text variant="caption" tone="muted" style={{ textAlign: 'center', marginTop: 2 }}>
+                  + {dues.unpaidMonths.length - 3} more unpaid months • Total {formatRupees(dues.totalDuePaise)}
+                </Text>
+              ) : null}
             </View>
           </Card>
         ) : null}

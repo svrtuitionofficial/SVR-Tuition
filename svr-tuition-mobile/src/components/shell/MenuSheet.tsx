@@ -296,17 +296,10 @@ export function MenuSheet({
                         <View style={[styles.navIconChip, { backgroundColor: meta.bg }]}>
                           <Icon name={item.icon} size={18} color={meta.color} />
                         </View>
-                        <View style={{ flex: 1, gap: 1 }}>
-                          <Text variant="subheading" style={{ fontWeight: '600', fontSize: 14 }}>
-                            {item.label}
-                          </Text>
-                          {meta.desc ? (
-                            <Text variant="caption" tone="muted" numberOfLines={1}>
-                              {meta.desc}
-                            </Text>
-                          ) : null}
-                        </View>
-                        <ChevronRight size={16} color={colors.mutedForeground} opacity={0.6} />
+                        <Text variant="subheading" style={{ flex: 1, fontWeight: '600', fontSize: 15 }}>
+                          {item.label}
+                        </Text>
+                        <ChevronRight size={16} color={colors.mutedForeground} opacity={0.45} />
                       </Tap>
                     )
                   })}
@@ -336,10 +329,7 @@ export function MenuSheet({
               <View style={[styles.navIconChip, { backgroundColor: 'rgba(99, 102, 241, 0.12)' }]}>
                 {isDark ? <Moon size={18} color="#818cf8" /> : <Sun size={18} color="#6366f1" />}
               </View>
-              <View style={{ flex: 1 }}>
-                <Text variant="subheading" style={{ fontWeight: '600', fontSize: 14 }}>Appearance</Text>
-                <Text variant="caption" tone="muted">Light, dark, or follow device</Text>
-              </View>
+              <Text variant="subheading" style={{ flex: 1, fontWeight: '600', fontSize: 15 }}>Appearance</Text>
             </View>
             <Segmented
               value={themePreference}

@@ -1,504 +1,324 @@
--- Migration: 20260912_quizzes_doubts.sql
--- Description: Interactive Quizzes and Doubt Resolution Desk (tables, triggers, indexes, RLS, RPCs)
+-- Online quizzes (server-graded, feeds marks) + Doubt Desk. Idempotent. Apply via Supabase SQL Editor.
 
--- ============================================================================
--- 1. QUIZZES TABLE
--- ============================================================================
+-- ============================================
+-- 1. QUIZZES
+-- ============================================
+-- questions: [{ prompt, options: text[], correctIndex int, points int, explanation? }]
 CREATE TABLE IF NOT EXISTS public.quizzes (
-  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  batch_id uuid NOT NULL REFERENCES public.batches(id) ON DELETE CASCADE,
-  exam_id uuid REFERENCES public.exams(id) ON DELETE SET NULL,
-  title text NOT NULL,
-  description text,
-  questions jsonb NOT NULL DEFAULT '[]'::jsonb,
-  duration_minutes integer NOT NULL DEFAULT 15 CHECK (duration_minutes > 0),
-  max_score numeric(6,2) NOT NULL DEFAULT 0,
-  is_published boolean NOT NULL DEFAULT true,
-  created_by uuid NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
-  created_at timestamptz NOT NULL DEFAULT now()
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    batch_id UUID NOT NULL REFERENCES public.batches(id) ON DELETE CASCADE,
+    exam_id UUID REFERENCES public.exams(id) ON DELETE SET NULL,
+    title TEXT NOT NULL CHECK (length(trim(title)) > 0),
+    description TEXT,
+    questions JSONB NOT NULL CHECK (jsonb_typeof(questions) = 'array' AND jsonb_array_length(questions) > 0),
+    duration_minutes INTEGER NOT NULL DEFAULT 15 CHECK (duration_minutes BETWEEN 1 AND 180),
+    max_score INTEGER NOT NULL DEFAULT 0,
+    is_published BOOLEAN NOT NULL DEFAULT true,
+    created_by UUID NOT NULL DEFAULT auth.uid() REFERENCES public.profiles(id) ON DELETE CASCADE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-
--- Trigger to auto-calculate max_score from questions JSON if not explicitly provided or if updated
-CREATE OR REPLACE FUNCTION public.calculate_quiz_max_score()
-RETURNS trigger
-LANGUAGE plpgsql
-SET search_path = 'public'
-AS $$
-BEGIN
-  IF new.questions IS NOT NULL AND jsonb_typeof(new.questions) = 'array' THEN
-    SELECT coalesce(sum(coalesce((q->>'points')::numeric, 1)), 0)
-    INTO new.max_score
-    FROM jsonb_array_elements(new.questions) AS q;
-  END IF;
-  RETURN new;
-END;
-$$;
-
-DROP TRIGGER IF EXISTS trg_calculate_quiz_max_score ON public.quizzes;
-CREATE TRIGGER trg_calculate_quiz_max_score
-  BEFORE INSERT OR UPDATE OF questions ON public.quizzes
-  FOR EACH ROW EXECUTE FUNCTION public.calculate_quiz_max_score();
-
--- Foreign key & sorting indexes
-CREATE INDEX IF NOT EXISTS idx_quizzes_batch_id ON public.quizzes(batch_id);
+CREATE INDEX IF NOT EXISTS idx_quizzes_batch ON public.quizzes(batch_id);
 CREATE INDEX IF NOT EXISTS idx_quizzes_created_by ON public.quizzes(created_by);
-CREATE INDEX IF NOT EXISTS idx_quizzes_created_at ON public.quizzes(created_at DESC);
 
--- ============================================================================
--- 2. QUIZ SUBMISSIONS TABLE
--- ============================================================================
 CREATE TABLE IF NOT EXISTS public.quiz_submissions (
-  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  quiz_id uuid NOT NULL REFERENCES public.quizzes(id) ON DELETE CASCADE,
-  student_id uuid NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
-  answers jsonb NOT NULL DEFAULT '[]'::jsonb,
-  score numeric(6,2),
-  max_score numeric(6,2),
-  started_at timestamptz NOT NULL DEFAULT now(),
-  submitted_at timestamptz,
-  CONSTRAINT uq_quiz_submissions_quiz_student UNIQUE (quiz_id, student_id)
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    quiz_id UUID NOT NULL REFERENCES public.quizzes(id) ON DELETE CASCADE,
+    student_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
+    answers JSONB NOT NULL DEFAULT '[]'::jsonb,
+    score INTEGER,
+    max_score INTEGER,
+    started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    submitted_at TIMESTAMPTZ,
+    UNIQUE (quiz_id, student_id)
 );
+CREATE INDEX IF NOT EXISTS idx_quiz_submissions_student ON public.quiz_submissions(student_id);
 
--- Foreign key indexes
-CREATE INDEX IF NOT EXISTS idx_quiz_submissions_quiz_id ON public.quiz_submissions(quiz_id);
-CREATE INDEX IF NOT EXISTS idx_quiz_submissions_student_id ON public.quiz_submissions(student_id);
-
--- ============================================================================
--- 3. DOUBTS TABLE
--- ============================================================================
-CREATE TABLE IF NOT EXISTS public.doubts (
-  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  student_id uuid NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
-  batch_id uuid NOT NULL REFERENCES public.batches(id) ON DELETE CASCADE,
-  subject text,
-  chapter text,
-  question text NOT NULL,
-  attachment_url text,
-  attachment_name text,
-  status text NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'resolved')),
-  first_response_at timestamptz,
-  resolved_at timestamptz,
-  resolved_by uuid REFERENCES public.profiles(id) ON DELETE SET NULL,
-  created_at timestamptz NOT NULL DEFAULT now()
-);
-
--- Foreign key & status indexes
-CREATE INDEX IF NOT EXISTS idx_doubts_student_id ON public.doubts(student_id);
-CREATE INDEX IF NOT EXISTS idx_doubts_batch_id ON public.doubts(batch_id);
-CREATE INDEX IF NOT EXISTS idx_doubts_status ON public.doubts(status);
-CREATE INDEX IF NOT EXISTS idx_doubts_created_at ON public.doubts(created_at DESC);
-
--- ============================================================================
--- 4. DOUBT REPLIES TABLE
--- ============================================================================
-CREATE TABLE IF NOT EXISTS public.doubt_replies (
-  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  doubt_id uuid NOT NULL REFERENCES public.doubts(id) ON DELETE CASCADE,
-  sender_id uuid NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
-  text text,
-  attachment_url text,
-  attachment_name text,
-  created_at timestamptz NOT NULL DEFAULT now()
-);
-
--- Trigger to record first_response_at on doubts when staff replies
-CREATE OR REPLACE FUNCTION public.on_doubt_reply_inserted()
-RETURNS trigger
-LANGUAGE plpgsql
-SET search_path = 'public'
-AS $$
-DECLARE
-  doubt_student uuid;
-BEGIN
-  SELECT student_id INTO doubt_student FROM public.doubts WHERE id = new.doubt_id;
-  IF doubt_student IS NOT NULL AND new.sender_id <> doubt_student THEN
-    UPDATE public.doubts
-    SET first_response_at = coalesce(first_response_at, new.created_at)
-    WHERE id = new.doubt_id AND first_response_at IS NULL;
-  END IF;
-  RETURN new;
-END;
-$$;
-
-DROP TRIGGER IF EXISTS trg_on_doubt_reply_inserted ON public.doubt_replies;
-CREATE TRIGGER trg_on_doubt_reply_inserted
-  AFTER INSERT ON public.doubt_replies
-  FOR EACH ROW EXECUTE FUNCTION public.on_doubt_reply_inserted();
-
--- Foreign key & order indexes
-CREATE INDEX IF NOT EXISTS idx_doubt_replies_doubt_id ON public.doubt_replies(doubt_id);
-CREATE INDEX IF NOT EXISTS idx_doubt_replies_sender_id ON public.doubt_replies(sender_id);
-CREATE INDEX IF NOT EXISTS idx_doubt_replies_created_at ON public.doubt_replies(created_at ASC);
-
--- ============================================================================
--- 5. ROW LEVEL SECURITY (RLS) & GRANTS
--- ============================================================================
 ALTER TABLE public.quizzes ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.quiz_submissions ENABLE ROW LEVEL SECURITY;
+
+-- Students never read quizzes directly (answer key lives there); they go through the RPCs below.
+DROP POLICY IF EXISTS "Staff view batch quizzes" ON public.quizzes;
+CREATE POLICY "Staff view batch quizzes" ON public.quizzes
+    FOR SELECT USING (
+        public.get_auth_role() = 'admin'
+        OR EXISTS (SELECT 1 FROM public.batch_tutors bt WHERE bt.batch_id = quizzes.batch_id AND bt.tutor_id = (select auth.uid()))
+    );
+
+DROP POLICY IF EXISTS "Tutors create batch quizzes" ON public.quizzes;
+CREATE POLICY "Tutors create batch quizzes" ON public.quizzes
+    FOR INSERT WITH CHECK (
+        created_by = (select auth.uid()) AND (
+            public.get_auth_role() = 'admin'
+            OR EXISTS (SELECT 1 FROM public.batch_tutors bt WHERE bt.batch_id = quizzes.batch_id AND bt.tutor_id = (select auth.uid()))
+        )
+    );
+
+DROP POLICY IF EXISTS "Owners manage quizzes" ON public.quizzes;
+CREATE POLICY "Owners manage quizzes" ON public.quizzes
+    FOR UPDATE USING (created_by = (select auth.uid()) OR public.get_auth_role() = 'admin')
+    WITH CHECK (created_by = (select auth.uid()) OR public.get_auth_role() = 'admin');
+
+DROP POLICY IF EXISTS "Owners delete quizzes" ON public.quizzes;
+CREATE POLICY "Owners delete quizzes" ON public.quizzes
+    FOR DELETE USING (created_by = (select auth.uid()) OR public.get_auth_role() = 'admin');
+
+DROP POLICY IF EXISTS "View quiz submissions" ON public.quiz_submissions;
+CREATE POLICY "View quiz submissions" ON public.quiz_submissions
+    FOR SELECT USING (
+        student_id = (select auth.uid())
+        OR public.get_auth_role() = 'admin'
+        OR EXISTS (
+            SELECT 1 FROM public.quizzes q JOIN public.batch_tutors bt ON bt.batch_id = q.batch_id
+            WHERE q.id = quiz_submissions.quiz_id AND bt.tutor_id = (select auth.uid())
+        )
+    );
+
+-- Score total + linked exam row so auto-graded scores land in marks / results / analytics.
+CREATE OR REPLACE FUNCTION public.quizzes_before_insert()
+RETURNS TRIGGER AS $$
+BEGIN
+    NEW.max_score := (
+        SELECT COALESCE(SUM(GREATEST(COALESCE((q->>'points')::int, 1), 1)), 0)
+        FROM jsonb_array_elements(NEW.questions) q
+    );
+    IF NEW.exam_id IS NULL THEN
+        INSERT INTO public.exams (name, description, batch_id, category, exam_date, total_marks, created_by)
+        VALUES (NEW.title, 'Online quiz (auto-graded)', NEW.batch_id, 'tuition', (now() AT TIME ZONE 'Asia/Kolkata')::date, NEW.max_score, NEW.created_by)
+        RETURNING id INTO NEW.exam_id;
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+DROP TRIGGER IF EXISTS trg_quizzes_before_insert ON public.quizzes;
+CREATE TRIGGER trg_quizzes_before_insert BEFORE INSERT ON public.quizzes
+    FOR EACH ROW EXECUTE FUNCTION public.quizzes_before_insert();
+
+-- Deleting an unattempted quiz also removes its empty exam row.
+CREATE OR REPLACE FUNCTION public.quizzes_after_delete()
+RETURNS TRIGGER AS $$
+BEGIN
+    IF OLD.exam_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.marks WHERE exam_id = OLD.exam_id) THEN
+        DELETE FROM public.exams WHERE id = OLD.exam_id;
+    END IF;
+    RETURN OLD;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+DROP TRIGGER IF EXISTS trg_quizzes_after_delete ON public.quizzes;
+CREATE TRIGGER trg_quizzes_after_delete AFTER DELETE ON public.quizzes
+    FOR EACH ROW EXECUTE FUNCTION public.quizzes_after_delete();
+
+-- Quizzes visible to the calling student (published, active enrollment) with their attempt state.
+CREATE OR REPLACE FUNCTION public.student_quizzes()
+RETURNS TABLE (
+    id UUID, batch_id UUID, batch_name TEXT, title TEXT, description TEXT, duration_minutes INTEGER,
+    max_score INTEGER, question_count INTEGER, created_at TIMESTAMPTZ, started_at TIMESTAMPTZ, submitted_at TIMESTAMPTZ, score INTEGER
+) AS $$
+    SELECT q.id, q.batch_id, b.name, q.title, q.description, q.duration_minutes, q.max_score,
+           jsonb_array_length(q.questions), q.created_at, s.started_at, s.submitted_at, s.score
+    FROM public.quizzes q
+    JOIN public.enrollments e ON e.batch_id = q.batch_id AND e.student_id = (select auth.uid()) AND e.is_active
+    JOIN public.batches b ON b.id = q.batch_id
+    LEFT JOIN public.quiz_submissions s ON s.quiz_id = q.id AND s.student_id = (select auth.uid())
+    WHERE q.is_published
+    ORDER BY q.created_at DESC
+$$ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public;
+
+-- Start (or resume) an attempt. Answer key/explanations are stripped until the attempt is submitted.
+CREATE OR REPLACE FUNCTION public.student_quiz_open(p_quiz_id UUID)
+RETURNS JSONB AS $$
+DECLARE
+    v_uid UUID := auth.uid();
+    q public.quizzes;
+    s public.quiz_submissions;
+BEGIN
+    SELECT * INTO q FROM public.quizzes WHERE id = p_quiz_id AND is_published;
+    IF NOT FOUND OR NOT EXISTS (
+        SELECT 1 FROM public.enrollments WHERE batch_id = q.batch_id AND student_id = v_uid AND is_active
+    ) THEN
+        RAISE EXCEPTION 'Quiz not found';
+    END IF;
+
+    INSERT INTO public.quiz_submissions (quiz_id, student_id) VALUES (q.id, v_uid)
+    ON CONFLICT (quiz_id, student_id) DO NOTHING;
+    SELECT * INTO s FROM public.quiz_submissions WHERE quiz_id = q.id AND student_id = v_uid;
+
+    RETURN jsonb_build_object(
+        'id', q.id, 'title', q.title, 'description', q.description,
+        'duration_minutes', q.duration_minutes, 'max_score', q.max_score,
+        'started_at', s.started_at, 'submitted_at', s.submitted_at, 'score', s.score, 'answers', s.answers,
+        'server_now', now(),
+        'questions', CASE WHEN s.submitted_at IS NULL
+            THEN (SELECT jsonb_agg(x - 'correctIndex' - 'explanation' ORDER BY i) FROM jsonb_array_elements(q.questions) WITH ORDINALITY t(x, i))
+            ELSE q.questions END
+    );
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+-- Grade server-side, lock the attempt, and upsert the score into marks. Retrying after submit is a no-op.
+CREATE OR REPLACE FUNCTION public.student_quiz_submit(p_quiz_id UUID, p_answers JSONB)
+RETURNS JSONB AS $$
+DECLARE
+    v_uid UUID := auth.uid();
+    q public.quizzes;
+    s public.quiz_submissions;
+    v_score INTEGER;
+BEGIN
+    IF p_answers IS NULL OR jsonb_typeof(p_answers) <> 'array' THEN
+        RAISE EXCEPTION 'Invalid answers';
+    END IF;
+    SELECT * INTO s FROM public.quiz_submissions WHERE quiz_id = p_quiz_id AND student_id = v_uid FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Start the quiz first';
+    END IF;
+    IF s.submitted_at IS NULL THEN
+        SELECT * INTO q FROM public.quizzes WHERE id = p_quiz_id;
+        SELECT COALESCE(SUM(CASE WHEN (p_answers ->> (t.i - 1)::int) = (t.x ->> 'correctIndex')
+                                 THEN GREATEST(COALESCE((t.x ->> 'points')::int, 1), 1) ELSE 0 END), 0)
+          INTO v_score
+          FROM jsonb_array_elements(q.questions) WITH ORDINALITY t(x, i);
+
+        UPDATE public.quiz_submissions
+           SET answers = p_answers, score = v_score, max_score = q.max_score, submitted_at = now()
+         WHERE id = s.id;
+
+        IF q.exam_id IS NOT NULL THEN
+            INSERT INTO public.marks (exam_id, student_id, score, remarks, graded_by)
+            VALUES (q.exam_id, v_uid, v_score, 'Auto-graded online quiz', q.created_by)
+            ON CONFLICT (exam_id, student_id) DO UPDATE SET score = EXCLUDED.score;
+        END IF;
+    END IF;
+    RETURN public.student_quiz_open(p_quiz_id);
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+REVOKE ALL ON FUNCTION public.student_quizzes() FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.student_quiz_open(UUID) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.student_quiz_submit(UUID, JSONB) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.student_quizzes() TO authenticated;
+GRANT EXECUTE ON FUNCTION public.student_quiz_open(UUID) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.student_quiz_submit(UUID, JSONB) TO authenticated;
+
+-- ============================================
+-- 2. DOUBT DESK
+-- ============================================
+CREATE TABLE IF NOT EXISTS public.doubts (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    student_id UUID NOT NULL DEFAULT auth.uid() REFERENCES public.profiles(id) ON DELETE CASCADE,
+    batch_id UUID NOT NULL REFERENCES public.batches(id) ON DELETE CASCADE,
+    subject TEXT,
+    chapter TEXT,
+    question TEXT NOT NULL CHECK (length(trim(question)) > 0),
+    attachment_url TEXT,
+    attachment_name TEXT,
+    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'resolved')),
+    first_response_at TIMESTAMPTZ,
+    resolved_at TIMESTAMPTZ,
+    resolved_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_doubts_batch_status ON public.doubts(batch_id, status);
+CREATE INDEX IF NOT EXISTS idx_doubts_student ON public.doubts(student_id);
+
+CREATE TABLE IF NOT EXISTS public.doubt_replies (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    doubt_id UUID NOT NULL REFERENCES public.doubts(id) ON DELETE CASCADE,
+    sender_id UUID NOT NULL DEFAULT auth.uid() REFERENCES public.profiles(id) ON DELETE CASCADE,
+    text TEXT,
+    attachment_url TEXT,
+    attachment_name TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CHECK (length(trim(COALESCE(text, ''))) > 0 OR attachment_url IS NOT NULL)
+);
+CREATE INDEX IF NOT EXISTS idx_doubt_replies_doubt ON public.doubt_replies(doubt_id, created_at);
+
 ALTER TABLE public.doubts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.doubt_replies ENABLE ROW LEVEL SECURITY;
 
-GRANT SELECT, INSERT, UPDATE, DELETE ON public.quizzes TO authenticated;
-GRANT SELECT, INSERT, UPDATE, DELETE ON public.quiz_submissions TO authenticated;
-GRANT SELECT, INSERT, UPDATE, DELETE ON public.doubts TO authenticated;
-GRANT SELECT, INSERT, UPDATE, DELETE ON public.doubt_replies TO authenticated;
+DROP POLICY IF EXISTS "View doubts" ON public.doubts;
+CREATE POLICY "View doubts" ON public.doubts
+    FOR SELECT USING (
+        student_id = (select auth.uid())
+        OR public.get_auth_role() = 'admin'
+        OR EXISTS (SELECT 1 FROM public.batch_tutors bt WHERE bt.batch_id = doubts.batch_id AND bt.tutor_id = (select auth.uid()))
+    );
 
-REVOKE ALL ON public.quizzes FROM anon;
-REVOKE ALL ON public.quiz_submissions FROM anon;
-REVOKE ALL ON public.doubts FROM anon;
-REVOKE ALL ON public.doubt_replies FROM anon;
+DROP POLICY IF EXISTS "Students ask doubts" ON public.doubts;
+CREATE POLICY "Students ask doubts" ON public.doubts
+    FOR INSERT WITH CHECK (
+        student_id = (select auth.uid())
+        AND status = 'open'
+        AND EXISTS (SELECT 1 FROM public.enrollments e WHERE e.batch_id = doubts.batch_id AND e.student_id = (select auth.uid()) AND e.is_active)
+    );
 
--- Policies for QUIZZES
-DROP POLICY IF EXISTS "Authenticated users view quizzes" ON public.quizzes;
-CREATE POLICY "Authenticated users view quizzes"
-ON public.quizzes FOR SELECT
-TO authenticated
-USING (
-  public.get_auth_role() = 'admin'::user_role
-  OR EXISTS (
-    SELECT 1 FROM public.batch_tutors bt
-    WHERE bt.batch_id = quizzes.batch_id AND bt.tutor_id = (SELECT auth.uid())
-  )
-  OR (
-    is_published = true AND EXISTS (
-      SELECT 1 FROM public.enrollments e
-      WHERE e.batch_id = quizzes.batch_id AND e.student_id = (SELECT auth.uid()) AND e.is_active = true
-    )
-  )
-);
+DROP POLICY IF EXISTS "Resolve doubts" ON public.doubts;
+CREATE POLICY "Resolve doubts" ON public.doubts
+    FOR UPDATE USING (
+        student_id = (select auth.uid())
+        OR public.get_auth_role() = 'admin'
+        OR EXISTS (SELECT 1 FROM public.batch_tutors bt WHERE bt.batch_id = doubts.batch_id AND bt.tutor_id = (select auth.uid()))
+    );
 
-DROP POLICY IF EXISTS "Tutors and admins manage quizzes" ON public.quizzes;
-CREATE POLICY "Tutors and admins manage quizzes"
-ON public.quizzes FOR ALL
-TO authenticated
-USING (
-  public.get_auth_role() = 'admin'::user_role
-  OR (
-    public.get_auth_role() = 'tutor'::user_role
-    AND EXISTS (
-      SELECT 1 FROM public.batch_tutors bt
-      WHERE bt.batch_id = quizzes.batch_id AND bt.tutor_id = (SELECT auth.uid())
-    )
-  )
-)
-WITH CHECK (
-  public.get_auth_role() = 'admin'::user_role
-  OR (
-    public.get_auth_role() = 'tutor'::user_role
-    AND EXISTS (
-      SELECT 1 FROM public.batch_tutors bt
-      WHERE bt.batch_id = quizzes.batch_id AND bt.tutor_id = (SELECT auth.uid())
-    )
-  )
-);
+DROP POLICY IF EXISTS "Admins delete doubts" ON public.doubts;
+CREATE POLICY "Admins delete doubts" ON public.doubts
+    FOR DELETE USING (public.get_auth_role() = 'admin' OR (student_id = (select auth.uid()) AND first_response_at IS NULL));
 
--- Policies for QUIZ SUBMISSIONS
-DROP POLICY IF EXISTS "Students and staff view submissions" ON public.quiz_submissions;
-CREATE POLICY "Students and staff view submissions"
-ON public.quiz_submissions FOR SELECT
-TO authenticated
-USING (
-  student_id = (SELECT auth.uid())
-  OR public.get_auth_role() = 'admin'::user_role
-  OR EXISTS (
-    SELECT 1 FROM public.quizzes q
-    JOIN public.batch_tutors bt ON bt.batch_id = q.batch_id
-    WHERE q.id = quiz_submissions.quiz_id AND bt.tutor_id = (SELECT auth.uid())
-  )
-);
+-- Reply visibility piggybacks on doubts RLS (the subquery runs as the caller).
+DROP POLICY IF EXISTS "View doubt replies" ON public.doubt_replies;
+CREATE POLICY "View doubt replies" ON public.doubt_replies
+    FOR SELECT USING (EXISTS (SELECT 1 FROM public.doubts d WHERE d.id = doubt_replies.doubt_id));
 
-DROP POLICY IF EXISTS "Students can insert own submission" ON public.quiz_submissions;
-CREATE POLICY "Students can insert own submission"
-ON public.quiz_submissions FOR INSERT
-TO authenticated
-WITH CHECK (
-  student_id = (SELECT auth.uid())
-);
+DROP POLICY IF EXISTS "Post doubt replies" ON public.doubt_replies;
+CREATE POLICY "Post doubt replies" ON public.doubt_replies
+    FOR INSERT WITH CHECK (
+        sender_id = (select auth.uid())
+        AND EXISTS (SELECT 1 FROM public.doubts d WHERE d.id = doubt_replies.doubt_id)
+    );
 
-DROP POLICY IF EXISTS "Students can update own submission" ON public.quiz_submissions;
-CREATE POLICY "Students can update own submission"
-ON public.quiz_submissions FOR UPDATE
-TO authenticated
-USING (
-  student_id = (SELECT auth.uid())
-)
-WITH CHECK (
-  student_id = (SELECT auth.uid())
-);
-
--- Policies for DOUBTS
-DROP POLICY IF EXISTS "Users view relevant doubts" ON public.doubts;
-CREATE POLICY "Users view relevant doubts"
-ON public.doubts FOR SELECT
-TO authenticated
-USING (
-  student_id = (SELECT auth.uid())
-  OR public.get_auth_role() = 'admin'::user_role
-  OR EXISTS (
-    SELECT 1 FROM public.batch_tutors bt
-    WHERE bt.batch_id = doubts.batch_id AND bt.tutor_id = (SELECT auth.uid())
-  )
-);
-
-DROP POLICY IF EXISTS "Students insert doubts" ON public.doubts;
-CREATE POLICY "Students insert doubts"
-ON public.doubts FOR INSERT
-TO authenticated
-WITH CHECK (
-  student_id = (SELECT auth.uid())
-  AND EXISTS (
-    SELECT 1 FROM public.enrollments e
-    WHERE e.batch_id = doubts.batch_id AND e.student_id = (SELECT auth.uid()) AND e.is_active = true
-  )
-);
-
-DROP POLICY IF EXISTS "Students and staff update doubts" ON public.doubts;
-CREATE POLICY "Students and staff update doubts"
-ON public.doubts FOR UPDATE
-TO authenticated
-USING (
-  student_id = (SELECT auth.uid())
-  OR public.get_auth_role() = 'admin'::user_role
-  OR EXISTS (
-    SELECT 1 FROM public.batch_tutors bt
-    WHERE bt.batch_id = doubts.batch_id AND bt.tutor_id = (SELECT auth.uid())
-  )
-)
-WITH CHECK (
-  student_id = (SELECT auth.uid())
-  OR public.get_auth_role() = 'admin'::user_role
-  OR EXISTS (
-    SELECT 1 FROM public.batch_tutors bt
-    WHERE bt.batch_id = doubts.batch_id AND bt.tutor_id = (SELECT auth.uid())
-  )
-);
-
--- Policies for DOUBT REPLIES
-DROP POLICY IF EXISTS "Users view replies on accessible doubts" ON public.doubt_replies;
-CREATE POLICY "Users view replies on accessible doubts"
-ON public.doubt_replies FOR SELECT
-TO authenticated
-USING (
-  EXISTS (
-    SELECT 1 FROM public.doubts d
-    WHERE d.id = doubt_replies.doubt_id
-    AND (
-      d.student_id = (SELECT auth.uid())
-      OR public.get_auth_role() = 'admin'::user_role
-      OR EXISTS (
-        SELECT 1 FROM public.batch_tutors bt
-        WHERE bt.batch_id = d.batch_id AND bt.tutor_id = (SELECT auth.uid())
-      )
-    )
-  )
-);
-
-DROP POLICY IF EXISTS "Users insert replies on accessible doubts" ON public.doubt_replies;
-CREATE POLICY "Users insert replies on accessible doubts"
-ON public.doubt_replies FOR INSERT
-TO authenticated
-WITH CHECK (
-  sender_id = (SELECT auth.uid())
-  AND EXISTS (
-    SELECT 1 FROM public.doubts d
-    WHERE d.id = doubt_replies.doubt_id
-    AND (
-      d.student_id = (SELECT auth.uid())
-      OR public.get_auth_role() = 'admin'::user_role
-      OR EXISTS (
-        SELECT 1 FROM public.batch_tutors bt
-        WHERE bt.batch_id = d.batch_id AND bt.tutor_id = (SELECT auth.uid())
-      )
-    )
-  )
-);
-
--- ============================================================================
--- 6. RPC FUNCTIONS
--- ============================================================================
-
--- Function 1: student_quizzes()
-CREATE OR REPLACE FUNCTION public.student_quizzes()
-RETURNS TABLE (
-  id uuid,
-  batch_id uuid,
-  batch_name text,
-  title text,
-  description text,
-  duration_minutes integer,
-  max_score numeric,
-  question_count integer,
-  created_at timestamptz,
-  started_at timestamptz,
-  submitted_at timestamptz,
-  score numeric
-)
-LANGUAGE sql
-SECURITY DEFINER
-SET search_path = 'public'
-STABLE
-AS $$
-  SELECT
-    q.id,
-    q.batch_id,
-    b.name AS batch_name,
-    q.title,
-    q.description,
-    q.duration_minutes,
-    q.max_score,
-    CASE WHEN jsonb_typeof(q.questions) = 'array' THEN jsonb_array_length(q.questions) ELSE 0 END AS question_count,
-    q.created_at,
-    qs.started_at,
-    qs.submitted_at,
-    qs.score
-  FROM public.quizzes q
-  JOIN public.batches b ON b.id = q.batch_id
-  JOIN public.enrollments e ON e.batch_id = q.batch_id AND e.student_id = (SELECT auth.uid()) AND e.is_active = true
-  LEFT JOIN public.quiz_submissions qs ON qs.quiz_id = q.id AND qs.student_id = (SELECT auth.uid())
-  WHERE q.is_published = true
-  ORDER BY q.created_at DESC;
-$$;
-
--- Function 2: student_quiz_open(p_quiz_id uuid)
-CREATE OR REPLACE FUNCTION public.student_quiz_open(p_quiz_id uuid)
-RETURNS jsonb
-LANGUAGE plpgsql
-SECURITY DEFINER
-SET search_path = 'public'
-AS $$
+-- SLA clock: first staff reply stamps first_response_at. A student follow-up notifies the batch tutors (in-app).
+CREATE OR REPLACE FUNCTION public.doubt_replies_after_insert()
+RETURNS TRIGGER AS $$
 DECLARE
-  v_user_id uuid;
-  v_quiz public.quizzes%ROWTYPE;
-  v_sub public.quiz_submissions%ROWTYPE;
-  v_questions jsonb;
+    d public.doubts;
 BEGIN
-  v_user_id := auth.uid();
-  IF v_user_id IS NULL THEN
-    RAISE EXCEPTION 'Not authenticated' USING errcode = '42501';
-  END IF;
-
-  SELECT * INTO v_quiz FROM public.quizzes WHERE id = p_quiz_id;
-  IF v_quiz.id IS NULL THEN
-    RAISE EXCEPTION 'Quiz not found' USING errcode = 'P0002';
-  END IF;
-
-  IF NOT (
-    public.get_auth_role() IN ('admin'::user_role, 'tutor'::user_role)
-    OR EXISTS (
-      SELECT 1 FROM public.enrollments e
-      WHERE e.batch_id = v_quiz.batch_id AND e.student_id = v_user_id AND e.is_active = true
-    )
-  ) THEN
-    RAISE EXCEPTION 'Not enrolled in this batch' USING errcode = '42501';
-  END IF;
-
-  SELECT * INTO v_sub FROM public.quiz_submissions WHERE quiz_id = p_quiz_id AND student_id = v_user_id;
-  IF v_sub.id IS NULL THEN
-    INSERT INTO public.quiz_submissions (quiz_id, student_id, started_at, answers)
-    VALUES (p_quiz_id, v_user_id, now(), '[]'::jsonb)
-    RETURNING * INTO v_sub;
-  END IF;
-
-  IF v_sub.submitted_at IS NOT NULL THEN
-    v_questions := v_quiz.questions;
-  ELSE
-    SELECT jsonb_agg(
-      jsonb_build_object(
-        'prompt', elem->>'prompt',
-        'options', elem->'options',
-        'points', coalesce((elem->>'points')::numeric, 1)
-      )
-    )
-    INTO v_questions
-    FROM jsonb_array_elements(v_quiz.questions) AS elem;
-    IF v_questions IS NULL THEN
-      v_questions := '[]'::jsonb;
+    SELECT * INTO d FROM public.doubts WHERE id = NEW.doubt_id;
+    IF d.student_id = NEW.sender_id THEN
+        INSERT INTO public.notifications (user_id, sender_id, sender_name, title, message, type, priority, related_id, link)
+        SELECT bt.tutor_id, NEW.sender_id, p.full_name, 'Doubt follow-up',
+               left(COALESCE(NULLIF(trim(NEW.text), ''), 'Sent an attachment'), 300), 'class', 'normal', d.id, '/tutor/doubts/' || d.id
+          FROM public.batch_tutors bt
+          LEFT JOIN public.profiles p ON p.id = NEW.sender_id
+         WHERE bt.batch_id = d.batch_id;
+    ELSIF d.first_response_at IS NULL THEN
+        UPDATE public.doubts SET first_response_at = NEW.created_at WHERE id = d.id;
     END IF;
-  END IF;
-
-  RETURN jsonb_build_object(
-    'id', v_quiz.id,
-    'title', v_quiz.title,
-    'description', v_quiz.description,
-    'duration_minutes', v_quiz.duration_minutes,
-    'max_score', v_quiz.max_score,
-    'started_at', v_sub.started_at,
-    'submitted_at', v_sub.submitted_at,
-    'score', v_sub.score,
-    'answers', v_sub.answers,
-    'server_now', clock_timestamp(),
-    'questions', v_questions
-  );
+    RETURN NEW;
 END;
-$$;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
--- Function 3: student_quiz_submit(p_quiz_id uuid, p_answers jsonb)
-CREATE OR REPLACE FUNCTION public.student_quiz_submit(p_quiz_id uuid, p_answers jsonb)
-RETURNS jsonb
-LANGUAGE plpgsql
-SECURITY DEFINER
-SET search_path = 'public'
-AS $$
-DECLARE
-  v_user_id uuid;
-  v_quiz public.quizzes%ROWTYPE;
-  v_sub public.quiz_submissions%ROWTYPE;
-  v_score numeric := 0;
-  v_idx int;
-  v_len int;
-  v_elem jsonb;
-  v_correct int;
-  v_chosen int;
-  v_points numeric;
+DROP TRIGGER IF EXISTS trg_doubt_replies_after_insert ON public.doubt_replies;
+CREATE TRIGGER trg_doubt_replies_after_insert AFTER INSERT ON public.doubt_replies
+    FOR EACH ROW EXECUTE FUNCTION public.doubt_replies_after_insert();
+
+-- New doubt: in-app notification to every tutor of the batch (students cannot insert notifications).
+CREATE OR REPLACE FUNCTION public.doubts_after_insert()
+RETURNS TRIGGER AS $$
 BEGIN
-  v_user_id := auth.uid();
-  IF v_user_id IS NULL THEN
-    RAISE EXCEPTION 'Not authenticated' USING errcode = '42501';
-  END IF;
-
-  SELECT * INTO v_quiz FROM public.quizzes WHERE id = p_quiz_id;
-  IF v_quiz.id IS NULL THEN
-    RAISE EXCEPTION 'Quiz not found' USING errcode = 'P0002';
-  END IF;
-
-  SELECT * INTO v_sub FROM public.quiz_submissions WHERE quiz_id = p_quiz_id AND student_id = v_user_id;
-  IF v_sub.id IS NULL THEN
-    RAISE EXCEPTION 'Quiz attempt has not been started' USING errcode = 'P0002';
-  END IF;
-
-  IF v_sub.submitted_at IS NOT NULL THEN
-    RETURN public.student_quiz_open(p_quiz_id);
-  END IF;
-
-  v_len := jsonb_array_length(v_quiz.questions);
-  FOR v_idx IN 0..(v_len - 1) LOOP
-    v_elem := v_quiz.questions->v_idx;
-    v_correct := (v_elem->>'correctIndex')::int;
-    v_points := coalesce((v_elem->>'points')::numeric, 1);
-    IF p_answers IS NOT NULL AND jsonb_typeof(p_answers) = 'array' AND jsonb_array_length(p_answers) > v_idx THEN
-      v_chosen := (p_answers->>v_idx)::int;
-      IF v_chosen IS NOT NULL AND v_chosen = v_correct THEN
-        v_score := v_score + v_points;
-      END IF;
-    END IF;
-  END LOOP;
-
-  UPDATE public.quiz_submissions
-  SET
-    answers = coalesce(p_answers, '[]'::jsonb),
-    score = v_score,
-    max_score = v_quiz.max_score,
-    submitted_at = now()
-  WHERE quiz_id = p_quiz_id AND student_id = v_user_id;
-
-  RETURN public.student_quiz_open(p_quiz_id);
+    INSERT INTO public.notifications (user_id, sender_id, sender_name, title, message, type, priority, related_id, link)
+    SELECT bt.tutor_id, NEW.student_id, p.full_name,
+           'New doubt' || COALESCE(': ' || NULLIF(trim(NEW.subject), ''), ''),
+           left(NEW.question, 300), 'class', 'normal', NEW.id, '/tutor/doubts'
+      FROM public.batch_tutors bt
+      LEFT JOIN public.profiles p ON p.id = NEW.student_id
+     WHERE bt.batch_id = NEW.batch_id;
+    RETURN NEW;
 END;
-$$;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
-GRANT EXECUTE ON FUNCTION public.student_quizzes() TO authenticated;
-GRANT EXECUTE ON FUNCTION public.student_quiz_open(uuid) TO authenticated;
-GRANT EXECUTE ON FUNCTION public.student_quiz_submit(uuid, jsonb) TO authenticated;
+DROP TRIGGER IF EXISTS trg_doubts_after_insert ON public.doubts;
+CREATE TRIGGER trg_doubts_after_insert AFTER INSERT ON public.doubts
+    FOR EACH ROW EXECUTE FUNCTION public.doubts_after_insert();
 
-REVOKE EXECUTE ON FUNCTION public.student_quizzes() FROM public, anon;
-REVOKE EXECUTE ON FUNCTION public.student_quiz_open(uuid) FROM public, anon;
-REVOKE EXECUTE ON FUNCTION public.student_quiz_submit(uuid, jsonb) FROM public, anon;
+-- notifications.link is used for deep links; make sure the column exists on older databases.
+ALTER TABLE public.notifications ADD COLUMN IF NOT EXISTS link TEXT;

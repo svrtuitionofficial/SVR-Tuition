@@ -57,8 +57,9 @@ const dmy = (d: string) =>
 
 type PayTarget = {
   paymentId?: string | null
-  month: number
-  year: number
+  month?: number | null
+  year?: number | null
+  monthsList?: { month: number; year: number; amountPaise: number }[]
   amountPaise: number
   label: string
 }
@@ -105,6 +106,38 @@ export default function PaymentsScreen(_: ParentTabProps<'ParentPayments'>) {
       year: m.year,
       amountPaise: m.amountPaise,
       label: `Tuition Fee - ${m.monthName} ${m.year}`,
+      monthsList: [{ month: m.month, year: m.year, amountPaise: m.amountPaise }],
+    })
+  }
+
+  const payTotalOutstanding = () => {
+    if (dues.unpaidMonths.length === 0) return
+    initiatePayment({
+      amountPaise: dues.totalDuePaise,
+      label: `Total Outstanding (${dues.unpaidMonths.length} Months)`,
+      monthsList: dues.unpaidMonths.map((m) => ({
+        month: m.month,
+        year: m.year,
+        amountPaise: m.amountPaise,
+      })),
+      month: dues.oldestUnpaidMonth?.month ?? null,
+      year: dues.oldestUnpaidMonth?.year ?? null,
+    })
+  }
+
+  const payBackDues = () => {
+    const pastMonths = dues.unpaidMonths.filter((m) => m.status === 'overdue')
+    if (pastMonths.length === 0) return
+    initiatePayment({
+      amountPaise: dues.previousDuesPaise,
+      label: `Past Back Dues (${pastMonths.length} Months)`,
+      monthsList: pastMonths.map((m) => ({
+        month: m.month,
+        year: m.year,
+        amountPaise: m.amountPaise,
+      })),
+      month: pastMonths[0]?.month ?? null,
+      year: pastMonths[0]?.year ?? null,
     })
   }
 
@@ -141,11 +174,22 @@ export default function PaymentsScreen(_: ParentTabProps<'ParentPayments'>) {
         {/* Outstanding Dues Section */}
         {dues.totalDuePaise > 0 ? (
           <View style={{ gap: spacing.sm, marginTop: spacing.sm }}>
-            <View style={styles.sectionHead}>
-              <Clock size={18} color={palette.red[500]} />
-              <Text variant="heading" style={{ color: palette.red[600] }}>
-                Pending Tuition Dues ({formatRupees(dues.totalDuePaise)})
-              </Text>
+            <View style={[styles.sectionHead, { justifyContent: 'space-between', flexWrap: 'wrap', gap: spacing.xs }]}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm }}>
+                <Clock size={18} color={palette.red[500]} />
+                <Text variant="heading" style={{ color: palette.red[600] }}>
+                  Pending Tuition Dues ({formatRupees(dues.totalDuePaise)})
+                </Text>
+              </View>
+              {dues.unpaidMonths.length > 1 ? (
+                <Button
+                  title={`Pay All (${formatRupees(dues.totalDuePaise)})`}
+                  size="sm"
+                  onPress={payTotalOutstanding}
+                  icon={<Wallet size={13} color={palette.white} />}
+                  style={{ backgroundColor: palette.red[600], borderRadius: radius.full, paddingHorizontal: 12 }}
+                />
+              ) : null}
             </View>
 
             {dues.unpaidMonths.map((m) => {
@@ -243,7 +287,7 @@ export default function PaymentsScreen(_: ParentTabProps<'ParentPayments'>) {
             <EmptyState title="No past payment records" icon={<CreditCard size={26} color={colors.mutedForeground} />} />
           )}
         </View>
-        <ReadOnlyNotice text="You can pay tuition fees instantly with 0% extra fee via UPI (GPay, PhonePe, Paytm, or scanning QR) and submit verification." />
+        <ReadOnlyNotice text="Tuition fees can be paid securely via UPI (GPay, PhonePe, Paytm, or QR) with instant receipt generation." />
       </>
     )
   }
@@ -262,10 +306,11 @@ export default function PaymentsScreen(_: ParentTabProps<'ParentPayments'>) {
         </View>
         {sid ? (
           <Button
-            title={dues.totalDuePaise > 0 ? 'Pay Due' : 'Pay Advance'}
+            title={dues.totalDuePaise > 0 ? 'Pay Fees' : 'Pay Advance'}
             size="sm"
             onPress={() => setPayChooserVisible(true)}
             icon={<Wallet size={14} color={palette.white} />}
+            style={{ borderRadius: radius.full, paddingHorizontal: 16 }}
           />
         ) : null}
       </View>
@@ -317,42 +362,74 @@ export default function PaymentsScreen(_: ParentTabProps<'ParentPayments'>) {
       {/* Choose Month to Pay Sheet */}
       <Sheet visible={payChooserVisible} onClose={() => setPayChooserVisible(false)} title="Select Tuition Period">
         <View style={{ gap: spacing.md }}>
-          <Text variant="body" tone="muted">
-            Choose the month you want to pay for {selectedStudent?.full_name || 'student'}.
-          </Text>
-
-          {/* Oldest Unpaid Month */}
-          {dues.oldestUnpaidMonth ? (
+          {/* Option 1: Total Outstanding Dues (Bulk) */}
+          {dues.unpaidMonths.length > 1 ? (
             <Tap
-              onPress={() => dues.oldestUnpaidMonth && payForMonthState(dues.oldestUnpaidMonth)}
+              onPress={payTotalOutstanding}
               style={[
                 styles.payOptionCard,
-                { borderColor: palette.red[500], backgroundColor: isDark ? 'rgba(239,68,68,0.1)' : palette.red[50] },
+                {
+                  borderColor: isDark ? 'rgba(244,63,94,0.5)' : '#f43f5e',
+                  backgroundColor: isDark ? 'rgba(244,63,94,0.12)' : '#fff1f2',
+                },
               ]}
             >
-              <View style={{ flex: 1 }}>
-                <Badge label="Oldest Due" tone="destructive" />
-                <Text variant="heading" style={{ fontWeight: '800', marginTop: 4 }}>
-                  {dues.oldestUnpaidMonth.monthName} {dues.oldestUnpaidMonth.year}
+              <View style={{ flex: 1, gap: 4 }}>
+                <Badge label={`All Outstanding (${dues.unpaidMonths.length} Months)`} tone="destructive" />
+                <Text variant="heading" style={{ fontWeight: '800', marginTop: 2 }}>
+                  Clear Total Balance
                 </Text>
-                <Text variant="caption" tone="muted">Clear previous dues first</Text>
               </View>
-              <View style={{ alignItems: 'flex-end', gap: 4 }}>
+              <View style={{ alignItems: 'flex-end', gap: 6 }}>
                 <Text variant="heading" style={{ color: palette.red[600], fontWeight: '800' }}>
-                  {formatRupees(dues.oldestUnpaidMonth.amountPaise)}
+                  {formatRupees(dues.totalDuePaise)}
                 </Text>
                 <Button
-                  title="Pay Now"
+                  title="Pay All"
                   size="sm"
-                  onPress={() => dues.oldestUnpaidMonth && payForMonthState(dues.oldestUnpaidMonth)}
-                  style={{ backgroundColor: palette.red[600] }}
+                  onPress={payTotalOutstanding}
+                  icon={<Wallet size={13} color={palette.white} />}
+                  style={{ backgroundColor: palette.red[600], borderRadius: radius.full, paddingHorizontal: 14 }}
                 />
               </View>
             </Tap>
           ) : null}
 
-          {/* Current Month */}
-          {dues.currentMonthState && dues.currentMonthState !== dues.oldestUnpaidMonth && dues.currentMonthState.status !== 'paid' ? (
+          {/* Option 2: Past Back Dues Only */}
+          {dues.previousDuesPaise > 0 && dues.previousDuesPaise !== dues.totalDuePaise ? (
+            <Tap
+              onPress={payBackDues}
+              style={[
+                styles.payOptionCard,
+                {
+                  borderColor: isDark ? 'rgba(245,158,11,0.5)' : '#fde68a',
+                  backgroundColor: isDark ? 'rgba(245,158,11,0.08)' : '#fffbeb',
+                },
+              ]}
+            >
+              <View style={{ flex: 1, gap: 4 }}>
+                <Badge label={`Back Dues (${dues.unpaidMonths.filter((m) => m.status === 'overdue').length} Months)`} tone="warning" />
+                <Text variant="heading" style={{ fontWeight: '800', marginTop: 2 }}>
+                  Past Arrears Only
+                </Text>
+              </View>
+              <View style={{ alignItems: 'flex-end', gap: 6 }}>
+                <Text variant="heading" style={{ color: palette.amber[600], fontWeight: '800' }}>
+                  {formatRupees(dues.previousDuesPaise)}
+                </Text>
+                <Button
+                  title="Pay Back Dues"
+                  size="sm"
+                  onPress={payBackDues}
+                  icon={<Wallet size={13} color={palette.white} />}
+                  style={{ backgroundColor: palette.amber[600], borderRadius: radius.full, paddingHorizontal: 14 }}
+                />
+              </View>
+            </Tap>
+          ) : null}
+
+          {/* Option 3: Current Month */}
+          {dues.currentMonthState && dues.currentMonthState.status === 'due' ? (
             <Tap
               onPress={() => dues.currentMonthState && payForMonthState(dues.currentMonthState)}
               style={[
@@ -365,19 +442,48 @@ export default function PaymentsScreen(_: ParentTabProps<'ParentPayments'>) {
                 <Text variant="heading" style={{ fontWeight: '800', marginTop: 4 }}>
                   {dues.currentMonthState.monthName} {dues.currentMonthState.year}
                 </Text>
-                <Text variant="caption" tone="muted">Tuition fee for this month</Text>
               </View>
               <View style={{ alignItems: 'flex-end', gap: 4 }}>
                 <Text variant="heading" style={{ color: palette.indigo[600], fontWeight: '800' }}>
                   {formatRupees(dues.currentMonthState.amountPaise)}
                 </Text>
-                <Button title="Pay This Mo" size="sm" onPress={() => dues.currentMonthState && payForMonthState(dues.currentMonthState)} />
+                <Button
+                  title="Pay This Mo"
+                  size="sm"
+                  onPress={() => dues.currentMonthState && payForMonthState(dues.currentMonthState)}
+                />
               </View>
             </Tap>
           ) : null}
 
-          {/* Next Month Advance */}
-          {dues.nextMonthState && dues.nextMonthState.status !== 'paid' ? (
+          {/* Option 4: Oldest Unpaid Single Month */}
+          {dues.oldestUnpaidMonth && dues.oldestUnpaidMonth !== dues.currentMonthState && dues.unpaidMonths.length > 1 ? (
+            <Tap
+              onPress={() => dues.oldestUnpaidMonth && payForMonthState(dues.oldestUnpaidMonth)}
+              style={[styles.payOptionCard, { borderColor: colors.border, backgroundColor: colors.card }]}
+            >
+              <View style={{ flex: 1 }}>
+                <Badge label="Oldest Single Month" tone="destructive" />
+                <Text variant="heading" style={{ fontWeight: '800', marginTop: 4 }}>
+                  {dues.oldestUnpaidMonth.monthName} {dues.oldestUnpaidMonth.year}
+                </Text>
+              </View>
+              <View style={{ alignItems: 'flex-end', gap: 4 }}>
+                <Text variant="heading" style={{ fontWeight: '800' }}>
+                  {formatRupees(dues.oldestUnpaidMonth.amountPaise)}
+                </Text>
+                <Button
+                  title="Pay 1 Month"
+                  size="sm"
+                  variant="outline"
+                  onPress={() => dues.oldestUnpaidMonth && payForMonthState(dues.oldestUnpaidMonth)}
+                />
+              </View>
+            </Tap>
+          ) : null}
+
+          {/* Option 5: Next Month Advance */}
+          {dues.nextMonthState && dues.nextMonthState.status !== 'paid' && dues.nextMonthState.status !== 'verifying' ? (
             <Tap
               onPress={() => dues.nextMonthState && payForMonthState(dues.nextMonthState)}
               style={[styles.payOptionCard, { borderColor: colors.border, backgroundColor: colors.card }]}
@@ -387,7 +493,6 @@ export default function PaymentsScreen(_: ParentTabProps<'ParentPayments'>) {
                 <Text variant="heading" style={{ fontWeight: '800', marginTop: 4 }}>
                   {dues.nextMonthState.monthName} {dues.nextMonthState.year}
                 </Text>
-                <Text variant="caption" tone="muted">Advance payment for upcoming classes</Text>
               </View>
               <View style={{ alignItems: 'flex-end', gap: 4 }}>
                 <Text variant="heading" style={{ fontWeight: '800' }}>
@@ -411,6 +516,7 @@ export default function PaymentsScreen(_: ParentTabProps<'ParentPayments'>) {
         studentId={sid ?? undefined}
         month={payTarget?.month}
         year={payTarget?.year}
+        monthsList={payTarget?.monthsList}
         paymentLabel={payTarget?.label ?? 'Tuition Fee'}
         dueAmountPaise={payTarget?.amountPaise ?? 0}
         studentLabel={selectedStudent?.full_name || 'Student'}

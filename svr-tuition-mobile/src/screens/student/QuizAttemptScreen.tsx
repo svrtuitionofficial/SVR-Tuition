@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { Pressable, StyleSheet, View } from 'react-native'
-import { CheckCircle2, ChevronLeft, ChevronRight, Flag, Send, Timer, Trophy, XCircle } from 'lucide-react-native'
+import { CheckCircle2, ChevronLeft, ChevronRight, Flag, Send, Timer, TimerOff, Trophy, XCircle } from 'lucide-react-native'
 import { Button, Card, ErrorState, LoadingState, Screen, Text, useToast } from '../../components/ui'
 import { supabase } from '../../lib/supabase'
 import { storage } from '../../lib/storage'
@@ -13,7 +13,7 @@ type Question = { prompt: string; options: string[]; points?: number; correctInd
 type Answer = number | null
 type OpenQuiz = {
   id: string; title: string; description: string | null; duration_minutes: number; max_score: number
-  started_at: string; submitted_at: string | null; score: number | null; answers: Answer[] | null; server_now: string; questions: Question[]
+  started_at: string; submitted_at: string | null; score: number | null; answers: Answer[] | null; server_now: string; questions: Question[]; timed_out?: boolean
 }
 
 const LETTERS = 'ABCDEF'
@@ -55,6 +55,15 @@ export default function QuizAttemptScreen({ route, navigation }: StudentScreenPr
 
   // Answers survive app kills; the server-side started_at keeps the clock honest.
   useEffect(() => { if (attempting) storage.setJSON(draftKey(id), { answers, flagged }) }, [attempting, answers, flagged, id])
+
+  // Mirror answers to the server (debounced) so the tutor's "time ended" auto-submit grades what was picked so far.
+  const dirty = useRef(false)
+  useEffect(() => {
+    if (!attempting) return
+    if (!dirty.current) { dirty.current = true; return } // skip the initial hydrate
+    const t = setTimeout(() => { supabase.rpc('student_quiz_save', { p_quiz_id: id, p_answers: answers }).then(() => {}, () => {}) }, 1500)
+    return () => clearTimeout(t)
+  }, [attempting, answers, id])
 
   useEffect(() => {
     if (!attempting || !quiz) return
@@ -116,11 +125,17 @@ export default function QuizAttemptScreen({ route, navigation }: StudentScreenPr
     const correct = quiz.questions.filter((q, i) => answers[i] === q.correctIndex).length
     return (
       <Screen>
+        {quiz.timed_out ? (
+          <View style={[styles.timerBar, { backgroundColor: isDark ? 'rgba(244,63,94,0.18)' : palette.rose[50], borderColor: palette.rose[400] }]}>
+            <TimerOff size={18} color={palette.rose[600]} />
+            <Text variant="caption" style={{ flex: 1, color: palette.rose[600], fontWeight: '600' }}>Time ended — the answers you had picked were submitted automatically.</Text>
+          </View>
+        ) : null}
         <Card style={{ alignItems: 'center', gap: 6 }}>
           <Trophy size={36} color={tone} />
           <Text variant="heading" style={{ textAlign: 'center' }}>{quiz.title}</Text>
           <Text variant="display" style={{ color: tone }}>{quiz.score ?? 0}/{quiz.max_score}</Text>
-          <Text variant="caption" tone="muted">{pct}% · {correct} of {quiz.questions.length} correct · saved to your results</Text>
+          <Text variant="caption" tone="muted" style={{ fontWeight: '600' }}>{correct} of {quiz.questions.length} correct · {pct}% Score</Text>
         </Card>
         {quiz.questions.map((q, qi) => {
           const chosen = answers[qi] ?? null
