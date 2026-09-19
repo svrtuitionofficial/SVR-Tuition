@@ -3,6 +3,7 @@ import * as Crypto from 'expo-crypto'
 import { applyMessageUpdate, ConversationView, type ChatMessage } from '../../components/chat/ConversationView'
 import { useToast } from '../../components/ui'
 import { useAuth } from '../../auth/AuthProvider'
+import { chatRestriction } from '../../auth/roles'
 import { supabase } from '../../lib/supabase'
 import { onQueueEvent, sendOrQueue } from '../../lib/offline-queue'
 import { pickAttachment, uploadFile } from '../../lib/upload'
@@ -123,9 +124,16 @@ export default function ChatScreen({ route, navigation }: TutorScreenProps<'Tuto
     return true
   }
 
+  // Suspended / payment-locked accounts: the DB trigger rejects the insert anyway; fail fast instead of queueing.
+  const blocked = () => {
+    const reason = chatRestriction(profile)
+    if (reason) toast.error(reason)
+    return !!reason
+  }
+
   const sendMessage = async (raw: string) => {
     const text = raw.trim()
-    if (!text) return
+    if (!text || blocked()) return
     haptics.lightClick()
     const tempId = createTempMessageId()
     setMessages((prev) => [...prev, { id: tempId, sender_id: me, receiver_id: studentId, text, attachment_url: null, attachment_name: null, is_read: false, created_at: new Date().toISOString(), is_pending: true }])
@@ -139,7 +147,7 @@ export default function ChatScreen({ route, navigation }: TutorScreenProps<'Tuto
   }
 
   const retryMessage = async (message: ChatMessage) => {
-    if (message.sender_id !== me || (!message.text && !message.attachment_url)) return
+    if (message.sender_id !== me || (!message.text && !message.attachment_url) || blocked()) return
     haptics.lightClick()
     try {
       const payload = message.text ? { receiver_id: message.receiver_id, text: message.text } : { receiver_id: message.receiver_id, attachment_url: message.attachment_url, attachment_name: message.attachment_name }
@@ -174,6 +182,7 @@ export default function ChatScreen({ route, navigation }: TutorScreenProps<'Tuto
   }
 
   const handleAttachment = async () => {
+    if (blocked()) return
     const file = await pickAttachment({ documentExtensions: ['pdf', 'doc', 'docx', 'jpg', 'jpeg', 'png', 'webp'] })
     if (!file) return
     setUploading(true)

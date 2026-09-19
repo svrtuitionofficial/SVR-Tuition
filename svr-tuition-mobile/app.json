@@ -1,8 +1,8 @@
 {
   "expo": {
     "name": "SVR Tuition",
-    "slug": "svr-tuition",
-    "version": "2.0.0",
+    "slug": "svr",
+    "version": "3.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "scheme": "svrtuition",
@@ -17,10 +17,10 @@
     },
     "android": {
       "package": "com.svrtuition.app",
-      "versionCode": 10,
+      "versionCode": 11,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
-        "backgroundColor": "#ffffff"
+        "backgroundColor": "#040402"
       },
       "softwareKeyboardLayoutMode": "resize",
       "permissions": [
@@ -48,7 +48,10 @@
       ],
       "allowBackup": false,
       "blockedPermissions": [
-        "android.permission.SYSTEM_ALERT_WINDOW"
+        "android.permission.SYSTEM_ALERT_WINDOW",
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+        "android.permission.RECORD_AUDIO"
       ]
     },
     "plugins": [
@@ -60,9 +63,9 @@
           "image": "./assets/splash-icon.png",
           "imageWidth": 160,
           "resizeMode": "contain",
-          "backgroundColor": "#ffffff",
+          "backgroundColor": "#040402",
           "dark": {
-            "backgroundColor": "#0f172a"
+            "backgroundColor": "#040402"
           }
         }
       ],
@@ -107,15 +110,20 @@
         {
           "android": {
             "enableMinifyInReleaseBuilds": true,
-            "enableShrinkResourcesInReleaseBuilds": true
+            "enableShrinkResourcesInReleaseBuilds": true,
+            "networkInspector": false
+          },
+          "ios": {
+            "networkInspector": false
           }
         }
       ]
     ],
     "extra": {
       "eas": {
-        "projectId": ""
+        "projectId": "cea35bea-f41e-488f-8bb4-07434bb6c21f"
       }
-    }
+    },
+    "owner": "svrtuition"
   }
 }

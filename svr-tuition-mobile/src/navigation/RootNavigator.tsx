@@ -1,6 +1,6 @@
-import React, { useEffect, useMemo, useRef } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef } from 'react'
 import { AppState } from 'react-native'
-import { DarkTheme, DefaultTheme, NavigationContainer, type LinkingOptions, type NavigationContainerRef } from '@react-navigation/native'
+import { DarkTheme, DefaultTheme, getStateFromPath, NavigationContainer, type LinkingOptions, type NavigationContainerRef } from '@react-navigation/native'
 import { createNativeStackNavigator } from '@react-navigation/native-stack'
 import * as Linking from 'expo-linking'
 import * as Notifications from 'expo-notifications'
@@ -8,8 +8,10 @@ import { useAuth } from '../auth/AuthProvider'
 import { useTheme } from '../theme'
 import { supabase } from '../lib/supabase'
 import { flushOfflineQueue } from '../lib/offline-queue'
+import { hasPendingUpi } from '../lib/upi-payment'
 import { ROLE_ROOT, screenForWebPath } from './roleNav'
 import type { AuthStackParamList, RootStackParamList } from './types'
+import type { UserRole } from '../types/database'
 import { AdminNavigator, ParentNavigator, StudentNavigator, TutorNavigator } from './navigators'
 import SplashScreen from '../screens/shared/SplashScreen'
 import LandingScreen from '../screens/auth/LandingScreen'
@@ -43,8 +45,22 @@ function AuthNavigator() {
   )
 }
 
+const ROLE_PATH = /^\/(student|tutor|parent|admin)(?:[/?]|$)/
+
+/**
+ * Resolve a web-style role path (notification `url`, svrtuition://student/homework, ...) for the signed-in role.
+ * Only the caller's own role tree is reachable; parents get the /parent twin of /student links.
+ */
+function roleTarget(path: string, role: UserRole | null) {
+  const m = path.match(ROLE_PATH)
+  if (!m || !role) return null
+  if (m[1] === role) return screenForWebPath(path)
+  if (role === 'parent' && m[1] === 'student') return screenForWebPath(path.replace(/^\/student/, '/parent'))
+  return null
+}
+
 const prefix = Linking.createURL('/')
-const linking: LinkingOptions<RootStackParamList> = {
+const linkingBase: LinkingOptions<RootStackParamList> = {
   prefixes: [prefix, 'svrtuition://', 'https://svr-tuition.vercel.app'],
   config: {
     screens: {
@@ -69,7 +85,9 @@ const linking: LinkingOptions<RootStackParamList> = {
  * initializing → Splash; no session → Auth; incomplete student profile → CompleteProfile; else role stack.
  */
 export function RootNavigator() {
-  const { initializing, session, profile, role, needsProfileCompletion, passwordRecovery } = useAuth()
+  const { initializing, session, profile, role, needsProfileCompletion, passwordRecovery, refreshProfile } = useAuth()
+  const refreshProfileRef = useRef(refreshProfile)
+  refreshProfileRef.current = refreshProfile
   const { colors, isDark } = useTheme()
   const navRef = useRef<NavigationContainerRef<RootStackParamList>>(null)
 
@@ -87,20 +105,61 @@ export function RootNavigator() {
         const exp = data.session?.expires_at ? data.session.expires_at * 1000 : 0
         if (exp && exp - Date.now() <= 5 * 60 * 1000) await supabase.auth.refreshSession()
       } catch {}
+      // Pick up admin changes (deactivation, suspension, payment lock) made while the app was backgrounded.
+      refreshProfileRef.current().catch(() => {})
       flushOfflineQueue().catch(() => {})
     })
     flushOfflineQueue().catch(() => {})
     return () => sub.remove()
   }, [])
 
+  // Role deep links (push taps + svrtuition:// URLs) wait here until a session with a role stack exists,
+  // so a signed-out user lands on Login and continues to the target only after authenticating.
+  const pendingPath = useRef<string | null>(null)
+  const roleRef = useRef(role)
+  roleRef.current = session && profile && !needsProfileCompletion && !passwordRecovery ? role : null
+  const flushPending = useCallback(() => {
+    const path = pendingPath.current
+    const r = roleRef.current
+    if (!path || !r || !navRef.current?.isReady()) return
+    pendingPath.current = null
+    const target = roleTarget(path, r)
+    if (target) navRef.current.navigate(ROLE_ROOT[r] as any, { screen: target.screen, params: target.params } as any)
+  }, [])
+  const openWebPath = useCallback((path: string | undefined) => {
+    if (!path) return
+    pendingPath.current = path.startsWith('/') ? path : `/${path}`
+    setTimeout(flushPending, 0)
+  }, [flushPending])
+  useEffect(() => { flushPending() }, [role, session, profile, needsProfileCompletion, passwordRecovery, flushPending])
+
+  // Cold start after Android killed the app while a UPI app was in front: reopen Payments, where the
+  // screen restores the same bill from the persisted pending-UPI record. Once per launch, students/parents only.
+  const upiResumeChecked = useRef(false)
+  const readyRole = roleRef.current
+  useEffect(() => {
+    if (upiResumeChecked.current || (readyRole !== 'student' && readyRole !== 'parent')) return
+    upiResumeChecked.current = true
+    hasPendingUpi().then((yes) => { if (yes) openWebPath(`/${readyRole}/payments`) }).catch(() => {})
+  }, [readyRole, openWebPath])
+
+  const linking = useMemo<LinkingOptions<RootStackParamList>>(() => ({
+    ...linkingBase,
+    getStateFromPath: (path, options) => {
+      const p = path.startsWith('/') ? path : `/${path}`
+      if (ROLE_PATH.test(p)) { openWebPath(p); return undefined }
+      return getStateFromPath(path, options)
+    },
+  }), [openWebPath])
+
   // Push notification taps → navigate by the payload url (same deep links the web push used).
+  const handledResponse = useRef<string | null>(null)
   useEffect(() => {
     const handle = (response: Notifications.NotificationResponse) => {
-      const url = (response.notification.request.content.data as any)?.url as string | undefined
-      const target = screenForWebPath(url)
-      if (target && role && navRef.current) {
-        navRef.current.navigate(ROLE_ROOT[role] as any, { screen: target.screen, params: target.params } as any)
-      }
+      const id = response.notification.request.identifier
+      if (handledResponse.current === id) return
+      handledResponse.current = id
+      openWebPath((response.notification.request.content.data as any)?.url as string | undefined)
     }
     let sub: { remove: () => void } | undefined
     try {
@@ -108,7 +167,7 @@ export function RootNavigator() {
       Notifications.getLastNotificationResponseAsync().then((r) => { if (r) handle(r) }).catch(() => {})
     } catch {}
     return () => sub?.remove()
-  }, [role])
+  }, [openWebPath])
 
   // Password recovery link opened while app was already running → navigate immediately to ResetPassword
   useEffect(() => {
@@ -118,7 +177,7 @@ export function RootNavigator() {
   }, [session, passwordRecovery])
 
   return (
-    <NavigationContainer ref={navRef} theme={navTheme} linking={linking}>
+    <NavigationContainer ref={navRef} theme={navTheme} linking={linking} onReady={flushPending}>
       <Root.Navigator screenOptions={{ headerShown: false, animation: 'fade' }}>
         {initializing ? (
           <Root.Screen name="Splash" component={SplashScreen} />

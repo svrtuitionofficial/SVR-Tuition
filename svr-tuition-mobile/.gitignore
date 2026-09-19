@@ -16,6 +16,8 @@ expo-env.d.ts
 *.keystore
 key.properties
 svr-tuition-*.json
+*-firebase-adminsdk-*.json
+google-services*.json
 *.p8
 *.p12
 *.key
@@ -32,6 +34,8 @@ yarn-error.*
 # macOS
 .DS_Store
 *.pem
+*.der
+*.crt
 
 # local env files
 .env*.local

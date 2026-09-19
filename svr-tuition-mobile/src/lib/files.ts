@@ -7,8 +7,9 @@
 import * as WebBrowser from 'expo-web-browser'
 import * as Sharing from 'expo-sharing'
 import type { File } from 'expo-file-system'
-import { Linking } from 'react-native'
+import { Alert, Linking } from 'react-native'
 import { resolveFileUrl } from './api'
+import { safeWebUrl } from './safe-url'
 import { getFileExtension, getMimeType } from './file-validation'
 import { cachedFile, downloadToCache } from './downloads'
 import { isOnlineNow } from '../hooks/useOnline'
@@ -23,16 +24,17 @@ async function shareLocal(file: File, name = file.name): Promise<void> {
 export async function openFile(pathOrUrl: string): Promise<void> {
   const local = cachedFile(pathOrUrl)
   if (local && !(await isOnlineNow())) return shareLocal(local)
-  const url = await resolveFileUrl(pathOrUrl)
-  if (/^https?:\/\//i.test(url)) {
-    await WebBrowser.openBrowserAsync(url, { presentationStyle: WebBrowser.WebBrowserPresentationStyle.FULL_SCREEN, showTitle: true })
-  } else {
-    await Linking.openURL(url)
-  }
+  // Stored URLs come from chat/homework rows: never hand intent:/file:/javascript: links to the OS.
+  const url = safeWebUrl(await resolveFileUrl(pathOrUrl))
+  if (!url) throw new Error('This link is invalid or unsupported.')
+  await WebBrowser.openBrowserAsync(url, { presentationStyle: WebBrowser.WebBrowserPresentationStyle.FULL_SCREEN, showTitle: true })
 }
 
 /** Open an external website link (Google Calendar, Drive webViewLink, etc.). */
-export async function openExternal(url: string): Promise<void> {
+export async function openExternal(raw: string | null | undefined): Promise<void> {
+  const url = safeWebUrl(raw)
+  // Callers fire this from onPress without a catch: tell the user instead of rejecting.
+  if (!url) return Alert.alert('Cannot open link', 'This link is invalid or unsupported.')
   try {
     await WebBrowser.openBrowserAsync(url)
   } catch {

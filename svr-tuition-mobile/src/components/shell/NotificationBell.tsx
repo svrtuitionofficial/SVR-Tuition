@@ -1,5 +1,6 @@
 
-import React, { useCallback, useEffect, useId, useRef, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
+import type { RealtimeChannel } from '@supabase/supabase-js'
 import { Animated, Pressable, StyleSheet, View } from 'react-native'
 import { useNavigation } from '@react-navigation/native'
 import { Bell } from 'lucide-react-native'
@@ -10,37 +11,59 @@ import { Text } from '../ui'
 import { haptics } from '../../lib/haptics'
 import { prefersReducedMotion } from '../ui/Motion'
 
+/**
+ * One realtime channel + one pair of count queries per signed-in user, shared by every mounted bell
+ * (each tab screen's header mounts one). Ref-counted: the channel closes when the last bell unmounts.
+ */
+type BadgeStore = { uid: string; count: number; listeners: Set<(n: number) => void>; channel: RealtimeChannel; timer?: ReturnType<typeof setTimeout> }
+let badge: BadgeStore | null = null
+
+function subscribeBadge(uid: string, listener: (n: number) => void): () => void {
+  if (badge && badge.uid !== uid) { clearTimeout(badge.timer); supabase.removeChannel(badge.channel); badge = null }
+  if (!badge) {
+    const s = { uid, count: 0, listeners: new Set() } as unknown as BadgeStore
+    const fetchCount = async () => {
+      try {
+        const [n, m] = await Promise.all([
+          supabase.from('notifications').select('*', { count: 'exact', head: true }).eq('user_id', uid).eq('read' as any, false),
+          supabase.from('messages').select('*', { count: 'exact', head: true }).eq('receiver_id', uid).eq('is_read', false),
+        ])
+        s.count = (n.count ?? 0) + (m.count ?? 0)
+        s.listeners.forEach((l) => l(s.count))
+      } catch {
+        // keep last value
+      }
+    }
+    // Bulk "mark all read" fires one change event per row: coalesce into a single recount.
+    const refresh = () => { clearTimeout(s.timer); s.timer = setTimeout(fetchCount, 300) }
+    s.channel = supabase
+      // Unique topic: a same-name channel still being removed would be reused and reject `.on()` after subscribe.
+      .channel(`header-notification-badge-${uid}-${Date.now()}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'notifications', filter: `user_id=eq.${uid}` }, refresh)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'messages', filter: `receiver_id=eq.${uid}` }, refresh)
+      .subscribe()
+    badge = s
+    fetchCount()
+  }
+  const s = badge
+  s.listeners.add(listener)
+  listener(s.count)
+  return () => {
+    s.listeners.delete(listener)
+    if (s.listeners.size === 0) {
+      clearTimeout(s.timer)
+      supabase.removeChannel(s.channel)
+      if (badge === s) badge = null
+    }
+  }
+}
+
 /** Ported from HeaderNotificationBell: unread notifications + unread messages, realtime refresh. */
 export function useUnreadCount(): number {
   const { profile } = useAuth()
   const uid = profile?.id
-  const instanceId = useId()
   const [count, setCount] = useState(0)
-
-  const fetchCount = useCallback(async () => {
-    if (!uid) return
-    try {
-      const [n, m] = await Promise.all([
-        supabase.from('notifications').select('*', { count: 'exact', head: true }).eq('user_id', uid).eq('read' as any, false),
-        supabase.from('messages').select('*', { count: 'exact', head: true }).eq('receiver_id', uid).eq('is_read', false),
-      ])
-      setCount((n.count ?? 0) + (m.count ?? 0))
-    } catch {
-      // keep last value
-    }
-  }, [uid])
-
-  useEffect(() => {
-    if (!uid) return
-    fetchCount()
-    const channel = supabase
-      .channel(`header-notification-badge-${uid}-${instanceId}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'notifications', filter: `user_id=eq.${uid}` }, fetchCount)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'messages', filter: `receiver_id=eq.${uid}` }, fetchCount)
-      .subscribe()
-    return () => { supabase.removeChannel(channel) }
-  }, [uid, fetchCount, instanceId])
-
+  useEffect(() => (uid ? subscribeBadge(uid, setCount) : undefined), [uid])
   return count
 }
 

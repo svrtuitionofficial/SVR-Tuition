@@ -10,7 +10,7 @@ import { toByteArray } from 'base64-js'
 import { Alert } from 'react-native'
 import { ENV } from './env'
 import { getAccessToken, supabase } from './supabase'
-import { ApiError } from './api'
+import { ApiError, resolveFileUrl } from './api'
 import { getFileExtension, getMimeType, type PickedFile } from './file-validation'
 import { finishUploadJob, startUploadJob, updateUploadJob } from './upload-progress'
 import { ensurePermission } from './permissions'
@@ -48,6 +48,23 @@ const BUCKET_MAP: Record<UploadEntityType, string> = {
   test_submission: 'test-submissions',
 }
 
+const STORAGE_OBJECT_RE = /\/storage\/v1\/object\/(?:public|sign|authenticated)\/([^/?]+)\/([^?]+)/
+
+/**
+ * Turn a stored file URL into something viewable now. Supabase Storage objects (other than public avatars)
+ * get a fresh short-lived signed URL minted with the viewer's session, so Storage RLS decides access and
+ * old signed links in the DB never need to stay valid. Backend `/api/files/*` tokens go through resolveFileUrl.
+ */
+export async function resolveStoredFileUrl(url: string, ttlSeconds = 600): Promise<string> {
+  const m = url.match(STORAGE_OBJECT_RE)
+  if (m && m[1] !== 'avatars') {
+    const { data, error } = await supabase.storage.from(m[1]).createSignedUrl(decodeURIComponent(m[2]), ttlSeconds)
+    if (error || !data?.signedUrl) throw new ApiError(403, 'You do not have access to this file')
+    return data.signedUrl
+  }
+  return resolveFileUrl(url)
+}
+
 /** Pick a document from the system picker. `accept` = extensions like ['pdf','doc']. */
 export async function pickDocument(accept?: string[]): Promise<PickedFile | null> {
   const type = accept?.flatMap((ext) => EXT_TO_MIME[ext.toLowerCase()] ?? []) ?? ['*/*']
@@ -61,8 +78,8 @@ export async function pickDocument(accept?: string[]): Promise<PickedFile | null
 export async function pickImage(source: 'library' | 'camera' = 'library'): Promise<PickedFile | null> {
   if (!(await ensurePermission(source === 'camera' ? 'camera' : 'photos'))) return null
   const result = source === 'camera'
-    ? await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.85 })
-    : await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.85 })
+    ? await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.7 })
+    : await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.7 })
   if (result.canceled || !result.assets?.length) return null
   const a = result.assets[0]
   let name = a.fileName || `photo-${Date.now()}.jpg`
@@ -187,11 +204,16 @@ export async function uploadToSupabaseStorage(
     let accessUrl: string
     let isSecure = false
 
-    if (bucket === 'avatars' || bucket === 'payment-proofs') {
+    if (bucket === 'avatars') {
       const { data: urlData } = supabase.storage.from(bucket).getPublicUrl(storagePath)
       accessUrl = urlData.publicUrl
+    } else if (bucket === 'payment-proofs') {
+      // Store a token-free object reference, never a bearer link: every viewer re-signs it with their own
+      // session through resolveStoredFileUrl, so Storage RLS decides who sees the screenshot.
+      accessUrl = `${ENV.supabaseUrl.replace(/\/$/, '')}/storage/v1/object/authenticated/${bucket}/${storagePath}`
+      isSecure = true
     } else {
-      // Private buckets (homework, test-submissions, test-papers, chat-attachments) require signed URLs
+      // Everything else gets a signed URL; viewers re-sign on open via resolveStoredFileUrl (RLS decides access).
       const { data: signedData, error: signError } = await supabase.storage
         .from(bucket)
         .createSignedUrl(storagePath, 60 * 60 * 24 * 7)
@@ -287,8 +309,10 @@ export async function uploadFile(file: PickedFile, entityType: UploadEntityType,
   const opts: UploadFileOptions = typeof options === 'string' ? { batchId: options } : options
 
   // Avatars always upload directly to Supabase Storage's public 'avatars' bucket.
-  if (entityType === 'avatar') {
-    return uploadToSupabaseStorage(file, 'avatar', subPath, opts)
+  // Payment proofs go straight to the private 'payment-proofs' bucket under <student_id>/: the Drive route makes
+  // files "anyone with the link" readable and returns an uploader-bound token admins cannot open.
+  if (entityType === 'avatar' || entityType === 'payment_proof') {
+    return uploadToSupabaseStorage(file, entityType, subPath, opts)
   }
 
   // Attempt Google Drive upload first; fall back to Supabase Storage if the endpoint fails.

@@ -192,6 +192,8 @@ async function loadStudentTutors(uid: string): Promise<Tutor[]> {
         .select('id, sender_id, receiver_id, text, attachment_url, attachment_name, is_read, created_at')
         .or(`sender_id.eq.${uid},receiver_id.eq.${uid}`)
         .order('created_at', { ascending: false })
+        // ponytail: last-message preview only needs the newest rows; unread badges cap out past 500 messages.
+        .limit(500)
 
       if (msgs && msgs.length > 0) {
         const tutorMsgMap = new Map<string, { lastMessage: any; unreadCount: number }>()

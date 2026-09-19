@@ -22,7 +22,10 @@ import {
   buildPaytmDeepLink,
   buildPhonePeDeepLink,
   DEFAULT_UPI_ACCOUNTS,
+  clearPendingUpi,
+  getPendingUpi,
   openUpiLink,
+  savePendingUpi,
   UPI_CONFIG_SETTING_KEY,
   type UpiAccount,
 } from '../../lib/upi-payment'
@@ -126,8 +129,23 @@ export function PaymentConfirmationModal({
       setActiveTab('apps')
       setActiveAccountIndex(0)
       setCopiedField(null)
+      // Came back after Android killed the app while the UPI app was open: restore the same amount/account.
+      let active = true
+      getPendingUpi(studentId).then((p) => {
+        if (!active || !p || p.target.label !== paymentLabel) return
+        if (p.paidAmount) setPaidAmount(p.paidAmount)
+        setActiveAccountIndex(p.accountIndex)
+        toast.info('Finish your payment', 'Enter the UPI transaction ID (UTR) and submit.')
+      })
+      return () => { active = false }
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible, rupees])
+
+  const close = () => {
+    clearPendingUpi()
+    onClose()
+  }
 
   const activeAccount = accounts[activeAccountIndex] || DEFAULT_UPI_ACCOUNTS[0]
 
@@ -163,6 +181,14 @@ export function PaymentConfirmationModal({
       name = 'Paytm'
     }
     try {
+      if (studentId) {
+        await savePendingUpi({
+          studentId,
+          target: { paymentId, month, year, monthsList, amountPaise: dueAmountPaise, label: paymentLabel },
+          paidAmount,
+          accountIndex: activeAccountIndex,
+        })
+      }
       await openUpiLink(url)
     } catch {
       toast.error(`Could not launch ${name}. Please scan QR or copy UPI ID.`)
@@ -185,7 +211,8 @@ export function PaymentConfirmationModal({
       if (!file) return
       setProofFile(file)
       setUploadingProof(true)
-      const res = await uploadFile(file, 'payment_proof')
+      // `<student_id>/...` is the payment-proofs path convention Storage RLS keys access on.
+      const res = await uploadFile(file, 'payment_proof', studentId || 'general')
       setProofUrl(res.url)
       toast.success('Screenshot uploaded successfully')
     } catch (e) {
@@ -232,7 +259,8 @@ export function PaymentConfirmationModal({
         let submittedAny = false
         for (const item of monthsList) {
           try {
-            await (supabase.rpc as any)('submit_student_payment', {
+            // supabase.rpc resolves with { error } instead of throwing: check it, or failures count as success.
+            const { error: itemRpcErr } = await (supabase.rpc as any)('submit_student_payment', {
               p_student_id: studentId,
               p_month: item.month,
               p_year: item.year,
@@ -242,6 +270,7 @@ export function PaymentConfirmationModal({
               p_paid_at: paidAt.toISOString(),
               p_notes: `${paymentLabel} • ${notesParts.join(' • ')}`,
             })
+            if (itemRpcErr) throw itemRpcErr
             submittedAny = true
           } catch (itemErr) {
             console.warn(`[PaymentModal] submit failed for ${item.month}/${item.year}:`, itemErr)
@@ -299,6 +328,7 @@ export function PaymentConfirmationModal({
       }
 
       toast.success('Payment submitted! Awaiting verification.')
+      await clearPendingUpi()
       onClose()
       onSaved()
     } catch (e) {
@@ -309,7 +339,7 @@ export function PaymentConfirmationModal({
   }
 
   return (
-    <Sheet visible={visible} onClose={saving || uploadingProof ? () => {} : onClose} title="Pay Tuition Fee">
+    <Sheet visible={visible} onClose={saving || uploadingProof ? () => {} : close} title="Pay Tuition Fee">
       {/* Sleek Modern Header Card */}
       <View style={[styles.heroCard, { backgroundColor: isDark ? 'rgba(30, 41, 59, 0.7)' : '#ffffff', borderColor: isDark ? 'rgba(51, 65, 85, 0.7)' : '#e2e8f0' }]}>
         <View style={styles.heroRow}>

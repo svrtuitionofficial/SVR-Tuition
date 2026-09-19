@@ -4,6 +4,7 @@ import { ArrowLeft, Search, UserPlus, Users } from 'lucide-react-native'
 import { Button, Card, EmptyState, ErrorState, Input, LoadingState, Screen, Select, Sheet, StatGrid, StatTile, Text, useToast } from '../../components/ui'
 import { CheckRow } from './components/CheckRow'
 import { useAsyncData } from '../../hooks/useAsyncData'
+import { useWindowed } from '../../hooks/useWindowed'
 import { confirm } from '../../lib/confirm'
 import { supabase } from '../../lib/supabase'
 import type { AdminScreenProps } from '../../navigation/types'
@@ -77,6 +78,7 @@ export default function BatchEnrollmentsScreen({ navigation, route }: AdminScree
   const matches = (s: { full_name: string | null; email: string }, term: string) => { const t = term.trim().toLowerCase(); return !t || labelOf(s).toLowerCase().includes(t) || s.email.toLowerCase().includes(t) }
   const filteredEnrolled = useMemo(() => enrolled.filter((s) => matches(s, rq)), [enrolled, rq])
   const filteredAvailable = useMemo(() => available.filter((s) => matches(s, aq)), [available, aq])
+  const availableRows = useWindowed(filteredAvailable)
 
   /** sonner's `action: Undo` replacement: an inline Undo bar for ~6s. */
   const offerUndo = useCallback((run: () => Promise<void>) => {
@@ -258,10 +260,11 @@ export default function BatchEnrollmentsScreen({ navigation, route }: AdminScree
           <Button title={allAvailSelected ? 'Unselect Filtered' : 'Select Filtered'} size="sm" variant="outline" onPress={() => setSelectedAvailable(allAvailSelected ? selectedAvailable.filter((id) => !filteredAvailable.some((s) => s.id === id)) : [...new Set([...selectedAvailable, ...filteredAvailable.map((s) => s.id)])])} disabled={processing || filteredAvailable.length === 0} />
           <Button title={`Add Selected (${selectedAvailable.length})`} size="sm" onPress={() => enrollStudents(selectedAvailable, true)} disabled={processing || selectedAvailable.length === 0} loading={processing} />
         </View>
-        {filteredAvailable.length === 0 ? <Text variant="caption" tone="muted" style={{ textAlign: 'center', paddingVertical: spacing.lg }}>No available students</Text> : filteredAvailable.map((s) => (
+        {filteredAvailable.length === 0 ? <Text variant="caption" tone="muted" style={{ textAlign: 'center', paddingVertical: spacing.lg }}>No available students</Text> : availableRows.visible.map((s) => (
           <CheckRow key={s.id} checked={selectedAvailable.includes(s.id)} onToggle={() => setSelectedAvailable((l) => toggleIn(l, s.id))} title={labelOf(s)} subtitle={s.email} disabled={processing}
             right={<Button title="Add" size="sm" variant="ghost" onPress={() => enrollStudents([s.id])} disabled={processing} style={{ paddingHorizontal: spacing.sm }} />} />
         ))}
+        {availableRows.remaining > 0 ? <Button title={`Show ${Math.min(availableRows.remaining, 40)} more (${availableRows.remaining} left)`} variant="outline" size="sm" onPress={availableRows.showMore} style={{ marginTop: spacing.md }} /> : null}
       </Sheet>
     </Screen>
   )

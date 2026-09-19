@@ -224,7 +224,7 @@ export default function TestPapersScreen({ navigation }: TutorTabProps<'TutorTes
   const uploadDisabled = uploading || !title.trim() || (assignmentMode === 'batch' ? !selectedBatch : !selectedStudent)
 
   return (
-    <Screen refreshing={base.refreshing} onRefresh={() => { base.refresh(); fetchTestPapers() }}>
+    <Screen refreshing={base.refreshing} onRefresh={() => Promise.all([base.refresh(), fetchTestPapers()])}>
       <View style={styles.rowBetween}>
         <View style={{ flex: 1 }}>
           <Text variant="title">Test Papers</Text>

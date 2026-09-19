@@ -12,6 +12,17 @@ export function isProfileComplete(profile: Partial<Profile> | null | undefined):
   )
 }
 
+/**
+ * Mirrors the web chat-discipline rules + `enforce_chat_discipline` DB trigger: suspension and payment lock
+ * restrict sending chat messages (not sign-in — payment-locked families must still reach Fees). Admins exempt.
+ */
+export function chatRestriction(profile: Partial<Profile> | null | undefined): string | null {
+  if (!profile || profile.role === 'admin') return null
+  if (profile.is_suspended) return 'Your account is currently suspended'
+  if (profile.is_payment_locked) return 'Chat access restricted due to pending payments'
+  return null
+}
+
 export const PHONE_RE = /^\+?[0-9]{10,15}$/
 export const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 

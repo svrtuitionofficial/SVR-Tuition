@@ -37,6 +37,9 @@ expo-env.d.ts
 *.keystore
 key.properties
 svr-tuition-*.json
+*-firebase-adminsdk-*.json
+google-services*.json
+google-services*
 *.p8
 *.p12
 *.key

@@ -31,7 +31,7 @@ export function PushPrompt() {
       if (!session || !online) { setShow(false); return }
       const status = await getPermissionStatus()
       if (status === 'unsupported' || status === 'denied') return
-      if (status === 'granted') { await syncPushRegistration(); await storage.setJSON(K_SUBSCRIBED, true); return }
+      if (status === 'granted') { if (await syncPushRegistration()) await storage.setJSON(K_SUBSCRIBED, true); return }
       if (sessionDismissed) return
       const dismissedAt = await storage.getJSON<number>(K_DISMISSED_AT, 0)
       if (Date.now() - dismissedAt < COOLDOWN_24H_MS) return

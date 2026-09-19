@@ -220,12 +220,13 @@ export function ConversationView({
       }
       out.push({ type: 'msg', id: m.id, msg: m })
     }
-    return out
+    // Newest first for the inverted list: it opens at the bottom without laying out the whole history first.
+    return out.reverse()
   }, [messages])
 
   useEffect(() => {
     if (rows.length) {
-      setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 80)
+      listRef.current?.scrollToOffset({ offset: 0, animated: true })
     }
   }, [rows.length])
 
@@ -688,7 +689,7 @@ export function ConversationView({
             renderItem={renderRow}
             contentContainerStyle={styles.listContent}
             keyboardShouldPersistTaps="handled"
-            onContentSizeChange={() => listRef.current?.scrollToEnd({ animated: false })}
+            inverted
           />
         )}
       </View>

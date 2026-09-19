@@ -6,6 +6,7 @@ import { Avatar, Badge, Button, Card, CardHeader, DateField, EmptyState, ErrorSt
 import { StudentQuickSheet } from '../../components/students/StudentQuickSheet'
 import { useAuth } from '../../auth/AuthProvider'
 import { useAsyncData } from '../../hooks/useAsyncData'
+import { usePullRefresh } from '../../hooks/usePullRefresh'
 import { api, ApiError } from '../../lib/api'
 import { confirm } from '../../lib/confirm'
 import { formatRupees, getISTDateParts, getTodayIST, MONTH_NAMES } from '../../lib/date-utils'
@@ -58,6 +59,7 @@ export default function FeesScreen({ navigation, route }: TutorScreenProps<'Tuto
     if (payErr) console.warn('[TutorFees] payments query failed:', payErr.message)
     return { students: (profiles || []) as StudentLite[], payments: (payments || []) as Payment[] }
   }, { cacheKey: `tutor-fees:${uid}`, deps: [uid] })
+  const pull = usePullRefresh(refresh, refreshing)
 
   const { month: curMonth, year: curYear } = getISTDateParts(new Date())
   const paidThisMonth = useMemo(() => new Set((data?.payments || []).filter((p) => isPaidLikePaymentStatus(p.status) && p.month === curMonth && p.year === curYear).map((p) => p.student_id)), [data, curMonth, curYear])
@@ -151,8 +153,8 @@ export default function FeesScreen({ navigation, route }: TutorScreenProps<'Tuto
         data={filtered}
         keyExtractor={(s) => s.id}
         contentContainerStyle={{ padding: spacing.lg, gap: spacing.sm }}
-        refreshing={refreshing}
-        onRefresh={refresh}
+        refreshing={pull.refreshing}
+        onRefresh={pull.onRefresh}
         keyboardShouldPersistTaps="handled"
         ListHeaderComponent={
           <View style={{ gap: spacing.md, marginBottom: spacing.sm }}>

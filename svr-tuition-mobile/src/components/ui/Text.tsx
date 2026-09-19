@@ -28,7 +28,21 @@ export function Text({ variant = 'body', tone = 'default', style, ...rest }: App
     : tone === 'warning' ? colors.warning
     : tone === 'inverse' ? '#ffffff'
     : colors.foreground
-  return <RNText {...rest} style={[styles.base, variants[variant], { color }, style]} />
+  // A caller overriding fontSize without a lineHeight would inherit the variant's fixed line box and clip
+  // (worse under Android font scaling): keep the variant's ratio instead.
+  const flat = style ? StyleSheet.flatten(style) : undefined
+  const v = variants[variant]
+  const lineHeight = flat?.fontSize && flat.lineHeight == null ? Math.round(flat.fontSize * (v.lineHeight! / v.fontSize!)) : undefined
+  return (
+    <RNText
+      maxFontSizeMultiplier={MAX_FONT_SCALE}
+      {...rest}
+      style={[styles.base, v, { color }, style, lineHeight ? { lineHeight } : null]}
+    />
+  )
 }
+
+/** Honour the system font size (Android allows up to 200%) but stop before fixed-height rows/chips break. */
+const MAX_FONT_SCALE = 1.6
 
 const styles = StyleSheet.create({ base: { includeFontPadding: false } })

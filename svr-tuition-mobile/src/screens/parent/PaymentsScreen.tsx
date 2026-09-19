@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
+import { getPendingUpi } from '../../lib/upi-payment'
 import { StyleSheet, View } from 'react-native'
 import {
   AlertTriangle,
@@ -78,6 +79,12 @@ export default function PaymentsScreen(_: ParentTabProps<'ParentPayments'>) {
   const currentYear = new Date().getFullYear()
 
   const [payTarget, setPayTarget] = useState<PayTarget | null>(null)
+  // Reopen a UPI payment interrupted by Android killing the app while the UPI app was in front.
+  useEffect(() => {
+    let active = true
+    getPendingUpi(sid).then((p) => { if (active && p) setPayTarget(p.target) })
+    return () => { active = false }
+  }, [sid])
   const [payChooserVisible, setPayChooserVisible] = useState(false)
   const [receipt, setReceipt] = useState<ReceiptData | null>(null)
 

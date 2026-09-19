@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react'
-import { Image, StyleSheet, Switch, View } from 'react-native'
+import { ActivityIndicator, Image, StyleSheet, Switch, View } from 'react-native'
 import QRCode from 'react-native-qrcode-svg'
 import {
   AlertTriangle,
@@ -46,7 +46,9 @@ import {
   type BadgeTone,
 } from '../../components/ui'
 import { useAsyncData } from '../../hooks/useAsyncData'
+import { useWindowed } from '../../hooks/useWindowed'
 import { api, ApiError } from '../../lib/api'
+import { resolveStoredFileUrl } from '../../lib/upload'
 import { confirm } from '../../lib/confirm'
 import {
   DEFAULT_UPI_ACCOUNTS,
@@ -166,6 +168,18 @@ export default function PaymentsScreen(_props: AdminTabProps<'AdminPayments'>) {
   const [runningDunning, setRunningDunning] = useState(false)
   const [receipt, setReceipt] = useState<ReceiptData | null>(null)
   const [previewProof, setPreviewProof] = useState<{ url: string; studentName: string; amount: number; payment: Payment } | null>(null)
+  // Proofs live in the private payment-proofs bucket (or behind /api/files tokens): mint a viewable URL on open.
+  const [proofSrc, setProofSrc] = useState<{ uri?: string; error?: string } | null>(null)
+  useEffect(() => {
+    const raw = previewProof?.url
+    setProofSrc(null)
+    if (!raw) return
+    let active = true
+    resolveStoredFileUrl(raw)
+      .then((uri) => active && setProofSrc({ uri }))
+      .catch((e) => active && setProofSrc({ error: e instanceof Error ? e.message : 'Could not load screenshot' }))
+    return () => { active = false }
+  }, [previewProof?.url])
   const [upiModalOpen, setUpiModalOpen] = useState(false)
   const [upiAccounts, setUpiAccounts] = useState<UpiAccount[]>(DEFAULT_UPI_ACCOUNTS)
   const [savingUpi, setSavingUpi] = useState(false)
@@ -387,6 +401,10 @@ export default function PaymentsScreen(_props: AdminTabProps<'AdminPayments'>) {
   const filteredTotal = useMemo(() => {
     return filtered.reduce((acc, p) => acc + (isPaidLikePaymentStatus(p.status) ? p.amount : 0), 0)
   }, [filtered])
+
+  // Every student / every payment ever recorded: page them so low-RAM phones don't mount thousands of rows.
+  const ledger = useWindowed(filteredLedger)
+  const records = useWindowed(filtered)
 
   const set = (k: keyof Form) => (v: string) => {
     setForm((f) => ({ ...f, [k]: v }))
@@ -872,14 +890,14 @@ export default function PaymentsScreen(_props: AdminTabProps<'AdminPayments'>) {
                   description="No students match the current search or status filter."
                 />
               ) : (
-                filteredLedger.map((item, i) => {
+                ledger.visible.map((item, i) => {
                   const s = item.student
                   const dues = item.dues
                   const hasDues = dues.totalDuePaise > 0
                   const pendingVerification = item.payments.find(
                     (p) => isPendingPaymentStatus(p.status) && (p.proof_url || p.transaction_id)
                   )
-                  const isLast = i === filteredLedger.length - 1
+                  const isLast = i === ledger.visible.length - 1
 
                   return (
                     <View
@@ -993,6 +1011,7 @@ export default function PaymentsScreen(_props: AdminTabProps<'AdminPayments'>) {
                   )
                 })
               )}
+              {ledger.remaining > 0 ? <Button title={`Show ${Math.min(ledger.remaining, 40)} more (${ledger.remaining} left)`} variant="outline" size="sm" onPress={ledger.showMore} style={{ marginTop: spacing.md }} /> : null}
             </Card>
           ) : (
             <>
@@ -1048,14 +1067,14 @@ export default function PaymentsScreen(_props: AdminTabProps<'AdminPayments'>) {
             {filtered.length === 0 ? (
               <EmptyState title="No payment records found" description="Try clearing filters or search to view records." />
             ) : (
-              filtered.map((p, i) => {
+              records.visible.map((p, i) => {
                 const s = studentMap.get(p.student_id)
                 const status = normalizePaymentStatus(p.status) ?? ''
                 const isPaid = isPaidLikePaymentStatus(p.status)
                 const unverified = (p.paid_by && p.paid_by !== p.student_id && !p.verified_by) || (status === 'pending' && p.proof_url)
 
                 return (
-                  <View key={p.id} style={[styles.record, i < filtered.length - 1 && { borderBottomWidth: StyleSheet.hairlineWidth, borderColor: colors.border }]}>
+                  <View key={p.id} style={[styles.record, i < records.visible.length - 1 && { borderBottomWidth: StyleSheet.hairlineWidth, borderColor: colors.border }]}>
                     <View style={styles.rowBetween}>
                       <View style={{ flex: 1 }}>
                         <Text variant="subheading" style={{ fontWeight: '700' }}>{s?.full_name || 'Unknown Student'}</Text>
@@ -1161,6 +1180,7 @@ export default function PaymentsScreen(_props: AdminTabProps<'AdminPayments'>) {
                 )
               })
             )}
+            {records.remaining > 0 ? <Button title={`Show ${Math.min(records.remaining, 40)} more (${records.remaining} left)`} variant="outline" size="sm" onPress={records.showMore} style={{ marginTop: spacing.md }} /> : null}
               </Card>
             </>
           )}
@@ -1366,7 +1386,13 @@ export default function PaymentsScreen(_props: AdminTabProps<'AdminPayments'>) {
       >
         {previewProof?.url ? (
           <View style={styles.proofModalWrap}>
-            <Image source={{ uri: previewProof.url }} style={styles.proofModalImage} resizeMode="contain" />
+            {proofSrc?.uri ? (
+              <Image source={{ uri: proofSrc.uri }} style={styles.proofModalImage} resizeMode="contain" />
+            ) : proofSrc?.error ? (
+              <Text variant="small" tone="destructive">{proofSrc.error}</Text>
+            ) : (
+              <ActivityIndicator color={colors.primary} />
+            )}
           </View>
         ) : null}
       </Sheet>

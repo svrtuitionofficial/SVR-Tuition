@@ -29,33 +29,35 @@ async function loadDashboard(uid: string) {
     supabase.from('enrollments').select('batch_id, batch:batch_id(id, name, subject, schedule, batch_tutors(tutor_id, profiles(full_name)))').eq('student_id', uid).eq('is_active', true),
     supabase.from('attendance').select('status').eq('student_id', uid),
     supabase.from('marks').select('score, exam:exam_id(total_marks)').eq('student_id', uid),
-    supabase.from('notifications').select('*').eq('user_id', uid).order('created_at', { ascending: false }),
-    supabase.from('messages').select('*, sender:profiles!sender_id(full_name)').eq('receiver_id', uid).order('created_at', { ascending: false }),
+    supabase.from('notifications').select('*').eq('user_id', uid).order('created_at', { ascending: false }).limit(50),
+    supabase.from('messages').select('*, sender:profiles!sender_id(full_name)').eq('receiver_id', uid).order('created_at', { ascending: false }).limit(50),
     supabase.from('tuition_timings').select('*').eq('date', todayIso).is('batch_id', null).maybeSingle(),
   ])
   if (enr.error) throw enr.error
   const enrollments = (enr.data ?? []) as unknown as EnrollmentRow[]
   const batchIds = enrollments.map((e) => e.batch_id)
 
+  let tests = supabase.from('test_papers').select('id, title, test_date, batch_id, student_id').gte('test_date', todayIso).order('test_date', { ascending: true }).limit(10)
+  tests = batchIds.length ? tests.or(`student_id.eq.${uid},batch_id.in.(${batchIds.join(',')})`) : tests.eq('student_id', uid)
+
   let homework: HomeworkRow[] = []
   let submittedIds = new Set<string>()
-  if (batchIds.length) {
-    const [hw, subs] = await Promise.all([
+  const [testRes] = await Promise.all([
+    tests,
+    batchIds.length ? Promise.all([
       supabase.from('homework').select('id, title, due_date, homework_type').in('batch_id', batchIds).order('due_date', { ascending: true }),
       supabase.from('homework_submissions').select('homework_id').eq('student_id', uid),
-    ])
-    homework = (hw.data ?? []) as HomeworkRow[]
-    submittedIds = new Set((subs.data ?? []).map((s) => s.homework_id))
-  }
+    ]).then(([hw, subs]) => {
+      homework = (hw.data ?? []) as HomeworkRow[]
+      submittedIds = new Set((subs.data ?? []).map((s) => s.homework_id))
+    }) : null,
+  ])
   const pendingHomework = homework.filter((h) => {
     if (submittedIds.has(h.id)) return false
     if (h.homework_type === 'study') return !h.due_date || h.due_date >= todayIso
     return true
   })
 
-  let tests = supabase.from('test_papers').select('id, title, test_date, batch_id, student_id').gte('test_date', todayIso).order('test_date', { ascending: true }).limit(10)
-  tests = batchIds.length ? tests.or(`student_id.eq.${uid},batch_id.in.(${batchIds.join(',')})`) : tests.eq('student_id', uid)
-  const testRes = await tests
   const seen = new Set<string>()
   const upcomingTests = ((testRes.data ?? []) as TestRow[]).filter((t) => (seen.has(t.id) ? false : (seen.add(t.id), true))).slice(0, 5)
 

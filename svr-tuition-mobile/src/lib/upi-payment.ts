@@ -3,6 +3,7 @@
  * Direct UPI deep linking — GPay first, generic upi:// chooser as fallback.
  */
 import { Linking, Platform } from 'react-native'
+import { storage } from './storage'
 
 export const UPI_CONFIG = {
   merchantId: '9344628724@ybl',
@@ -187,4 +188,41 @@ export interface ManualPaymentConfirmation {
   paidAt: Date
   screenshot?: string
   confirmedBy?: string
+}
+
+/* ---------------------------------------------------------------------------------------------
+   Process-death safety: Android may kill the app while PhonePe/GPay/Paytm is in front (common on
+   2-3 GB phones). Persist only what is needed to reopen the same bill: no UTR, no proof, no PII.
+---------------------------------------------------------------------------------------------- */
+export type PendingUpiTarget = {
+  paymentId?: string | null
+  month?: number | null
+  year?: number | null
+  monthsList?: { month: number; year: number; amountPaise: number }[]
+  amountPaise: number
+  label: string
+}
+export type PendingUpi = { studentId: string; target: PendingUpiTarget; paidAmount: string; accountIndex: number; at: number }
+
+const PENDING_UPI_KEY = 'svr:pending-upi'
+const PENDING_UPI_TTL_MS = 2 * 60 * 60 * 1000
+
+export const savePendingUpi = (p: Omit<PendingUpi, 'at'>) => storage.setJSON(PENDING_UPI_KEY, { ...p, at: Date.now() })
+export const clearPendingUpi = () => storage.remove(PENDING_UPI_KEY)
+
+/** The unfinished UPI payment for this student, if one was started in the last 2 hours. */
+export async function getPendingUpi(studentId: string | null | undefined): Promise<PendingUpi | null> {
+  if (!studentId) return null
+  const p = await storage.getJSON<PendingUpi | null>(PENDING_UPI_KEY, null)
+  if (!p || Date.now() - p.at > PENDING_UPI_TTL_MS) {
+    if (p) await clearPendingUpi()
+    return null
+  }
+  return p.studentId === studentId ? p : null
+}
+
+/** Any unexpired pending UPI payment on this device (studentId check happens on the Payments screen). */
+export async function hasPendingUpi(): Promise<boolean> {
+  const p = await storage.getJSON<PendingUpi | null>(PENDING_UPI_KEY, null)
+  return !!p && Date.now() - p.at <= PENDING_UPI_TTL_MS
 }

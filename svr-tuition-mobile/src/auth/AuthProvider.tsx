@@ -272,9 +272,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const refreshProfile = useCallback(async () => {
     if (!session) return null
     const p = await fetchProfile(session.user.id).catch(() => null)
-    if (p) setProfile(p)
+    if (p && !p.is_active) {
+      // Deactivated by an admin mid-session: drop the session like a fresh login would.
+      await signOut()
+      return null
+    }
+    if (p) {
+      setProfile(p)
+      await storage.setJSON(KEYS.cachePrefix + 'profile:' + session.user.id, p)
+    }
     return p
-  }, [session])
+  }, [session, signOut])
 
   const deleteAccount = useCallback<AuthCtx['deleteAccount']>(async () => {
     try {

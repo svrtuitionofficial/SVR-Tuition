@@ -51,8 +51,13 @@ export async function subscribeToPush(): Promise<string | null> {
     console.warn('Push disabled: no EAS projectId configured in app.json extra.eas.projectId')
     return null
   }
-  const token = (await Notifications.getExpoPushTokenAsync({ projectId })).data
-  return token
+  try {
+    return (await Notifications.getExpoPushTokenAsync({ projectId })).data
+  } catch (e) {
+    // Android: missing google-services.json / FCM credentials ("Default FirebaseApp is not initialized").
+    console.warn('Push disabled: could not obtain Expo push token', e instanceof Error ? e.message : e)
+    return null
+  }
 }
 
 export async function saveSubscriptionToServer(token: string): Promise<boolean> {
@@ -88,9 +93,9 @@ export async function getServerPushStatus(): Promise<boolean | null> {
 }
 
 /** Silent sync used after login when permission is already granted. */
-export async function syncPushRegistration(): Promise<void> {
+export async function syncPushRegistration(): Promise<boolean> {
   const status = await getPermissionStatus()
-  if (status !== 'granted') return
+  if (status !== 'granted') return false
   const token = await subscribeToPush()
-  if (token) await saveSubscriptionToServer(token)
+  return token ? saveSubscriptionToServer(token) : false
 }

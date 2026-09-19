@@ -3,6 +3,7 @@ import { StyleSheet, View } from 'react-native'
 import { Key, Pencil, Plus, Search, Trash2, UserCheck, UserX } from 'lucide-react-native'
 import { Badge, Button, Card, ConfirmDialog, EmptyState, ErrorState, IconButton, Input, LoadingState, Screen, Sheet, Text, useToast, DateField } from '../../../components/ui'
 import { useAsyncData } from '../../../hooks/useAsyncData'
+import { useWindowed } from '../../../hooks/useWindowed'
 import { api } from '../../../lib/api'
 import { getTodayIST } from '../../../lib/date-utils'
 import { palette, spacing, useTheme } from '../../../theme'
@@ -157,6 +158,8 @@ export function UserManager({ role }: { role: Role }) {
     }
   }
 
+  const rows = useWindowed(filtered)
+
   return (
     <Screen refreshing={refreshing} onRefresh={refresh}>
       <View style={styles.headRow}>
@@ -171,8 +174,8 @@ export function UserManager({ role }: { role: Role }) {
       {loading && !data ? <LoadingState label={c.loading} /> : error && !data ? <ErrorState error={error} onRetry={refetch} /> : (
         <Card>
           <Text variant="heading" style={{ marginBottom: spacing.md }}>{c.all} ({filtered.length})</Text>
-          {filtered.length === 0 ? <EmptyState title={c.empty} /> : filtered.map((u, i) => (
-            <View key={u.id} style={[styles.row, i < filtered.length - 1 && { borderBottomWidth: StyleSheet.hairlineWidth, borderColor: colors.border }]}>
+          {filtered.length === 0 ? <EmptyState title={c.empty} /> : rows.visible.map((u, i) => (
+            <View key={u.id} style={[styles.row, i < rows.visible.length - 1 && { borderBottomWidth: StyleSheet.hairlineWidth, borderColor: colors.border }]}>
               <View style={styles.rowTop}>
                 <View style={{ flex: 1 }}>
                   <Text variant="subheading">{u.full_name || '-'}</Text>
@@ -191,6 +194,7 @@ export function UserManager({ role }: { role: Role }) {
               </View>
             </View>
           ))}
+          {rows.remaining > 0 ? <Button title={`Show ${Math.min(rows.remaining, 40)} more (${rows.remaining} left)`} variant="outline" size="sm" onPress={rows.showMore} style={{ marginTop: spacing.md }} /> : null}
         </Card>
       )}
 

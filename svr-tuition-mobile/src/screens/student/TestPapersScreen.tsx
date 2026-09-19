@@ -27,6 +27,7 @@ import { Badge, Button, ErrorState, Input, LoadingState, Reveal, Screen, Sheet, 
 import { palette, radius, shadow, spacing, TOUCH_TARGET, useTheme } from '../../theme'
 import { useAuth } from '../../auth/AuthProvider'
 import { useAsyncData } from '../../hooks/useAsyncData'
+import { usePullRefresh } from '../../hooks/usePullRefresh'
 import { supabase } from '../../lib/supabase'
 import { api, ApiError } from '../../lib/api'
 import { downloadAndShare, openFile } from '../../lib/files'
@@ -480,6 +481,7 @@ export default function TestPapersScreen({ navigation }: StudentScreenProps<'Stu
 
   const activeBatch = batches.find((b) => b.id === batchFilter)
 
+  const pull = usePullRefresh(refresh, refreshing)
   return (
     <Screen scroll={false} padded={false}>
       <SectionList
@@ -489,8 +491,8 @@ export default function TestPapersScreen({ navigation }: StudentScreenProps<'Stu
         stickySectionHeadersEnabled={false}
         contentContainerStyle={{ padding: spacing.lg, gap: spacing.md }}
         keyboardShouldPersistTaps="handled"
-        refreshing={refreshing}
-        onRefresh={refresh}
+        refreshing={pull.refreshing}
+        onRefresh={pull.onRefresh}
         renderSectionHeader={({ section }) => (
           <View style={styles.sectionHeaderRow}>
             <View

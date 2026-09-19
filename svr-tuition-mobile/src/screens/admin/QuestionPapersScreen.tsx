@@ -75,7 +75,7 @@ export default function QuestionPapersScreen(_props: AdminScreenProps<'AdminQues
   const emerald = isDark ? palette.emerald[400] : palette.emerald[600]
 
   return (
-    <Screen refreshing={refreshing} onRefresh={() => { refresh(); folders.refresh() }}>
+    <Screen refreshing={refreshing} onRefresh={() => Promise.all([refresh(), folders.refresh()])}>
       <View>
         <Text variant="title">Question Papers</Text>
         <Text variant="caption" tone="muted">Assign Google Drive folders containing question papers to students or batches.</Text>

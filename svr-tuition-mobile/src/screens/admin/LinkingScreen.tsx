@@ -4,6 +4,7 @@ import { AlertTriangle, Lock, Search, Trash2, Wrench } from 'lucide-react-native
 import { Button, Card, CardHeader, ErrorState, IconButton, Input, LoadingState, Screen, Select, Text, useToast } from '../../components/ui'
 import { CheckRow } from './components/CheckRow'
 import { useAsyncData } from '../../hooks/useAsyncData'
+import { useWindowed } from '../../hooks/useWindowed'
 import { supabase } from '../../lib/supabase'
 import type { AdminScreenProps } from '../../navigation/types'
 import { palette, radius, spacing, useTheme } from '../../theme'
@@ -79,9 +80,13 @@ export default function LinkingScreen({ navigation }: AdminScreenProps<'AdminLin
 
   const q = search.trim().toLowerCase()
   const batchText = (id: string) => `${maps.batch.get(id)?.name || ''} ${maps.batch.get(id)?.subject || ''}`.toLowerCase()
-  const filteredEnrollments = (data?.enrollments || []).filter((i) => !q || profileLabel(maps.student.get(i.student_id)).toLowerCase().includes(q) || batchText(i.batch_id).includes(q))
+  // Memoized so useWindowed only resets when the data or search actually changes.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const filteredEnrollments = useMemo(() => (data?.enrollments || []).filter((i) => !q || profileLabel(maps.student.get(i.student_id)).toLowerCase().includes(q) || batchText(i.batch_id).includes(q)), [data, maps, q])
   const filteredTutorLinks = (data?.batchTutors || []).filter((i) => !q || profileLabel(maps.tutor.get(i.tutor_id)).toLowerCase().includes(q) || batchText(i.batch_id).includes(q))
-  const filteredParentLinks = (data?.parentLinks || []).filter((i) => !q || profileLabel(maps.parent.get(i.parent_id)).toLowerCase().includes(q) || profileLabel(maps.student.get(i.student_id)).toLowerCase().includes(q) || (i.relationship || '').toLowerCase().includes(q))
+  const filteredParentLinks = useMemo(() => (data?.parentLinks || []).filter((i) => !q || profileLabel(maps.parent.get(i.parent_id)).toLowerCase().includes(q) || profileLabel(maps.student.get(i.student_id)).toLowerCase().includes(q) || (i.relationship || '').toLowerCase().includes(q)), [data, maps, q])
+  const enrollmentRows = useWindowed(filteredEnrollments)
+  const parentRows = useWindowed(filteredParentLinks)
 
   const audit = useMemo(() => {
     const enrollments = data?.enrollments || []; const batchTutors = data?.batchTutors || []; const parentLinks = data?.parentLinks || []; const batches = data?.batches || []
@@ -256,7 +261,8 @@ export default function LinkingScreen({ navigation }: AdminScreenProps<'AdminLin
 
           <Card>
             <CardHeader title={`Enrollment Audit Records (${filteredEnrollments.length})`} />
-            {filteredEnrollments.length === 0 ? <Text variant="caption" tone="muted">No enrollment links</Text> : filteredEnrollments.map((l) => auditRow(l.id, profileLabel(maps.student.get(l.student_id)), `${maps.batch.get(l.batch_id)?.name || 'Unknown batch'} - ${maps.batch.get(l.batch_id)?.subject || ''}`, null, () => removeEnrollment(l.id)))}
+            {filteredEnrollments.length === 0 ? <Text variant="caption" tone="muted">No enrollment links</Text> : enrollmentRows.visible.map((l) => auditRow(l.id, profileLabel(maps.student.get(l.student_id)), `${maps.batch.get(l.batch_id)?.name || 'Unknown batch'} - ${maps.batch.get(l.batch_id)?.subject || ''}`, null, () => removeEnrollment(l.id)))}
+            {enrollmentRows.remaining > 0 ? <Button title={`Show ${Math.min(enrollmentRows.remaining, 40)} more (${enrollmentRows.remaining} left)`} variant="outline" size="sm" onPress={enrollmentRows.showMore} style={{ marginTop: spacing.md }} /> : null}
           </Card>
           <Card>
             <CardHeader title={`Tutor Audit Records (${filteredTutorLinks.length})`} />
@@ -264,7 +270,8 @@ export default function LinkingScreen({ navigation }: AdminScreenProps<'AdminLin
           </Card>
           <Card>
             <CardHeader title={`Parent Audit Records (${filteredParentLinks.length})`} />
-            {filteredParentLinks.length === 0 ? <Text variant="caption" tone="muted">No parent links</Text> : filteredParentLinks.map((l) => auditRow(l.id, profileLabel(maps.parent.get(l.parent_id)), `${profileLabel(maps.student.get(l.student_id))} · ${l.relationship}${l.is_primary ? ' - Primary' : ''}`, null, () => removeParentLink(l.id)))}
+            {filteredParentLinks.length === 0 ? <Text variant="caption" tone="muted">No parent links</Text> : parentRows.visible.map((l) => auditRow(l.id, profileLabel(maps.parent.get(l.parent_id)), `${profileLabel(maps.student.get(l.student_id))} · ${l.relationship}${l.is_primary ? ' - Primary' : ''}`, null, () => removeParentLink(l.id)))}
+            {parentRows.remaining > 0 ? <Button title={`Show ${Math.min(parentRows.remaining, 40)} more (${parentRows.remaining} left)`} variant="outline" size="sm" onPress={parentRows.showMore} style={{ marginTop: spacing.md }} /> : null}
           </Card>
         </>
       ) : null}

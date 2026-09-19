@@ -47,6 +47,7 @@ import {
 import { palette, radius, shadow, spacing, TOUCH_TARGET, useTheme } from '../../theme'
 import { useAuth } from '../../auth/AuthProvider'
 import { useAsyncData } from '../../hooks/useAsyncData'
+import { usePullRefresh } from '../../hooks/usePullRefresh'
 import { supabase } from '../../lib/supabase'
 import { resolveFileUrl } from '../../lib/api'
 import { openFile } from '../../lib/files'
@@ -157,6 +158,7 @@ export default function HomeworkViewScreen({
     () => loadHomeworkView(id, uid),
     { deps: [id, uid] }
   )
+  const pull = usePullRefresh(refresh, refreshing)
 
   const [webError, setWebError] = useState(false)
   const [submitSheetOpen, setSubmitSheetOpen] = useState(false)
@@ -325,12 +327,11 @@ export default function HomeworkViewScreen({
         contentContainerStyle={{ padding: spacing.md, gap: spacing.md, paddingBottom: 60 }}
         refreshControl={
           <RefreshControl
-            refreshing={false}
-            onRefresh={refresh}
-            tintColor="transparent"
-            colors={['transparent']}
-            progressBackgroundColor="transparent"
-            style={{ opacity: 0 }}
+            refreshing={pull.refreshing}
+            onRefresh={pull.onRefresh}
+            tintColor={colors.primary}
+            colors={[colors.primary]}
+            progressBackgroundColor={colors.card}
           />
         }
         keyboardShouldPersistTaps="handled"

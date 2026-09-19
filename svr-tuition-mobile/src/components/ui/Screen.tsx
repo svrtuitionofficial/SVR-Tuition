@@ -2,13 +2,15 @@ import React from 'react'
 import { KeyboardAvoidingView, Platform, RefreshControl, ScrollView, StyleSheet, View, type ScrollViewProps, type StyleProp, type ViewStyle } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { spacing, useTheme } from '../../theme'
+import { usePullRefresh } from '../../hooks/usePullRefresh'
 
 type Props = {
   children: React.ReactNode
   /** Scrollable content (default). Use `scroll={false}` when the screen renders its own FlatList. */
   scroll?: boolean
   refreshing?: boolean
-  onRefresh?: () => void
+  /** Return the refresh promise so the pull spinner stays until the data has actually reloaded. */
+  onRefresh?: () => unknown
   padded?: boolean
   contentStyle?: StyleProp<ViewStyle>
   style?: StyleProp<ViewStyle>
@@ -25,6 +27,7 @@ type Props = {
 export function Screen({ children, scroll = true, refreshing = false, onRefresh, padded = true, contentStyle, style, keyboard = true, bottomInset = 0, scrollProps }: Props) {
   const { colors } = useTheme()
   const insets = useSafeAreaInsets()
+  const pull = usePullRefresh(onRefresh, refreshing)
   const body = scroll ? (
     <ScrollView
       keyboardShouldPersistTaps="handled"
@@ -34,12 +37,11 @@ export function Screen({ children, scroll = true, refreshing = false, onRefresh,
       refreshControl={
         onRefresh ? (
           <RefreshControl
-            refreshing={false}
-            onRefresh={onRefresh}
-            colors={['transparent']}
-            tintColor="transparent"
-            progressBackgroundColor="transparent"
-            style={{ opacity: 0 }}
+            refreshing={pull.refreshing}
+            onRefresh={pull.onRefresh}
+            colors={[colors.primary]}
+            tintColor={colors.primary}
+            progressBackgroundColor={colors.card}
           />
         ) : undefined
       }

@@ -48,6 +48,7 @@ import {
 import { palette, radius, shadow, spacing, TOUCH_TARGET, useTheme } from '../../theme'
 import { useAuth } from '../../auth/AuthProvider'
 import { useAsyncData } from '../../hooks/useAsyncData'
+import { usePullRefresh } from '../../hooks/usePullRefresh'
 import { supabase } from '../../lib/supabase'
 import { ApiError } from '../../lib/api'
 import { pickAttachment, uploadFile } from '../../lib/upload'
@@ -251,6 +252,7 @@ export default function HomeworkScreen({ navigation }: StudentTabProps<'StudentH
     () => loadHomework(uid),
     { cacheKey: `student-homework:${uid}`, deps: [uid] }
   )
+  const pull = usePullRefresh(refresh, refreshing)
   const [local, setLocal] = useState<Record<string, LocalSub>>({})
   const [tab, setTab] = useState<Tab>('all')
   const [search, setSearch] = useState('')
@@ -925,8 +927,8 @@ export default function HomeworkScreen({ navigation }: StudentTabProps<'StudentH
         stickySectionHeadersEnabled={false}
         contentContainerStyle={{ padding: spacing.md, gap: spacing.md, paddingBottom: 40 }}
         keyboardShouldPersistTaps="handled"
-        refreshing={refreshing}
-        onRefresh={refresh}
+        refreshing={pull.refreshing}
+        onRefresh={pull.onRefresh}
         removeClippedSubviews
         initialNumToRender={8}
         maxToRenderPerBatch={8}

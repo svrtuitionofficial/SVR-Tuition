@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useState } from 'react'
 import { useToast } from '../../components/ui'
 import { applyMessageUpdate, ConversationView, type ChatMessage } from '../../components/chat/ConversationView'
 import { useAuth } from '../../auth/AuthProvider'
+import { chatRestriction } from '../../auth/roles'
 import { supabase } from '../../lib/supabase'
 import { ApiError } from '../../lib/api'
 import { onQueueEvent, sendOrQueue } from '../../lib/offline-queue'
@@ -64,7 +65,9 @@ export default function ChatScreen({ navigation, route }: StudentScreenProps<'St
       // '*' so deleted_at (tutor "delete for everyone") is picked up when present without failing where it is absent.
       .select('*')
       .or(`and(sender_id.eq.${me},receiver_id.eq.${tutorId}),and(sender_id.eq.${tutorId},receiver_id.eq.${me})`)
-      .order('created_at', { ascending: true })
+      // ponytail: newest 200 only; add "load older" paging if students need deeper history.
+      .order('created_at', { ascending: false })
+      .limit(200)
 
     if (error) {
       console.error('Error loading messages from Supabase:', error)
@@ -74,7 +77,7 @@ export default function ChatScreen({ navigation, route }: StudentScreenProps<'St
     }
 
     setMessages((prev) => [
-      ...(data ?? []).map((m) => ({ ...(m as ChatMessage), delivered_at: (m as any).delivered_at ?? null })),
+      ...(data ?? []).reverse().map((m) => ({ ...(m as ChatMessage), delivered_at: (m as any).delivered_at ?? null })),
       ...prev.filter((m) => m.is_pending || m.is_failed),
     ])
     setLoading(false)
@@ -121,6 +124,9 @@ export default function ChatScreen({ navigation, route }: StudentScreenProps<'St
 
   const send = useCallback(async (body: { text?: string; attachment_url?: string; attachment_name?: string }, existingId?: string) => {
     if (!body.text?.trim() && !body.attachment_url) return
+    // Suspended / payment-locked: the DB trigger rejects the insert anyway; fail fast instead of queueing.
+    const restricted = chatRestriction(profile)
+    if (restricted) { toast.error(restricted); return }
     const tempId = existingId ?? `temp-${Date.now()}`
     const optimistic: ChatMessage = { id: tempId, sender_id: me, receiver_id: tutorId, text: body.text ?? null, attachment_url: body.attachment_url ?? null, attachment_name: body.attachment_name ?? null, is_read: false, created_at: new Date().toISOString(), is_pending: true }
     setMessages((prev) => (existingId ? prev.map((m) => (m.id === existingId ? optimistic : m)) : [...prev, optimistic]))
@@ -151,9 +157,11 @@ export default function ChatScreen({ navigation, route }: StudentScreenProps<'St
       setMessages((prev) => prev.map((m) => (m.id === tempId ? { ...m, is_pending: false, is_failed: true } : m)))
       toast.error(e instanceof ApiError ? e.message : 'Failed to send message')
     } finally { setSending(false) }
-  }, [me, tutorId, toast])
+  }, [me, tutorId, toast, profile])
 
   const pickFile = useCallback(async () => {
+    const restricted = chatRestriction(profile)
+    if (restricted) { toast.error(restricted); return }
     const file = await pickAttachment({ documentExtensions: ['pdf', 'doc', 'docx', 'jpg', 'jpeg', 'png', 'webp'] })
     if (!file) return
     if ((file.size ?? 0) > 15 * 1024 * 1024) { toast.error('File size exceeds 15MB'); return }
@@ -164,7 +172,7 @@ export default function ChatScreen({ navigation, route }: StudentScreenProps<'St
     } catch (e) {
       toast.error(e instanceof ApiError ? e.message : 'Failed to upload file')
     } finally { setSending(false) }
-  }, [me, send, toast])
+  }, [me, send, toast, profile])
 
   return (
     <ConversationView

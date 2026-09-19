@@ -5,6 +5,7 @@ import { Avatar, Badge, EmptyState, ErrorState, IconButton, Input, ListRow, Scre
 import { StudentQuickSheet, type QuickStudent } from '../../components/students/StudentQuickSheet'
 import { useAuth } from '../../auth/AuthProvider'
 import { useAsyncData } from '../../hooks/useAsyncData'
+import { usePullRefresh } from '../../hooks/usePullRefresh'
 import { supabase } from '../../lib/supabase'
 import { haptics } from '../../lib/haptics'
 import type { TutorTabProps } from '../../navigation/types'
@@ -28,6 +29,7 @@ export default function ChatListScreen({ navigation }: TutorTabProps<'TutorMessa
     if (pErr) throw pErr
     return (profiles || []) as StudentLite[]
   }, { cacheKey: `tutor-chat-students:${uid}`, deps: [uid] })
+  const pull = usePullRefresh(refresh, refreshing)
 
   const filtered = useMemo(() => {
     const q = searchQuery.toLowerCase().trim()
@@ -43,8 +45,8 @@ export default function ChatListScreen({ navigation }: TutorTabProps<'TutorMessa
         data={filtered}
         keyExtractor={(s) => s.id}
         contentContainerStyle={{ padding: spacing.lg, gap: spacing.sm }}
-        refreshing={refreshing}
-        onRefresh={refresh}
+        refreshing={pull.refreshing}
+        onRefresh={pull.onRefresh}
         keyboardShouldPersistTaps="handled"
         ListHeaderComponent={
           <View style={{ gap: spacing.md, marginBottom: spacing.sm }}>

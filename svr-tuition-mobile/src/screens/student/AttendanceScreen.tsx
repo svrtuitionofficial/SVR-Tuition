@@ -6,6 +6,7 @@ import { EmptyState, ErrorState, Input, Reveal, Screen, SkeletonAttendance, Tap,
 import { palette, radius, shadow, spacing, useTheme } from '../../theme'
 import { useAuth } from '../../auth/AuthProvider'
 import { useAsyncData } from '../../hooks/useAsyncData'
+import { usePullRefresh } from '../../hooks/usePullRefresh'
 import { supabase } from '../../lib/supabase'
 import { haptics } from '../../lib/haptics'
 import type { StudentScreenProps } from '../../navigation/types'
@@ -85,6 +86,7 @@ export default function AttendanceScreen(_: StudentScreenProps<'StudentAttendanc
   ]
   const tiles = [{ label: 'Total', value: stats.total, color: palette.slate[500] }, { label: 'Present', value: stats.present, color: palette.emerald[600] }, { label: 'Late', value: stats.late, color: palette.amber[600] }, { label: 'Absent', value: stats.absent, color: palette.rose[600] }]
 
+  const pull = usePullRefresh(refresh, refreshing)
   return (
     <Screen scroll={false} padded={false}>
       <SectionList
@@ -93,8 +95,8 @@ export default function AttendanceScreen(_: StudentScreenProps<'StudentAttendanc
         stickySectionHeadersEnabled={false}
         contentContainerStyle={{ padding: spacing.lg, gap: spacing.sm }}
         keyboardShouldPersistTaps="handled"
-        refreshing={refreshing}
-        onRefresh={refresh}
+        refreshing={pull.refreshing}
+        onRefresh={pull.onRefresh}
         renderSectionHeader={({ section }) => (
           <View style={[styles.row, { marginTop: spacing.md }]}>
             <View style={[styles.dot, { backgroundColor: colors.primary }]} />
