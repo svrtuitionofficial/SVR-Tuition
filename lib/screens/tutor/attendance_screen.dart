@@ -1,0 +1,956 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_hooks/flutter_hooks.dart';
+import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:intl/intl.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
+
+import '../../auth/auth_provider.dart';
+import '../../components/timings/daily_timings_workspace.dart' show DashedBox;
+import '../../core/api.dart';
+import '../../core/storage.dart';
+import '../../core/supabase.dart';
+import '../../hooks/use_online.dart';
+import '../../hooks/use_row_cache.dart';
+import '../../hooks/use_windowed.dart';
+import '../../lib/date_utils.dart' show getTodayIST;
+import '../../lib/haptics.dart';
+import '../../lib/offline_queue.dart';
+import '../../lib/whatsapp.dart';
+import '../../models/batch.dart';
+import '../../models/enums.dart';
+import '../../shell/role_shell.dart';
+import '../../theme/theme.dart';
+import '../../ui/ui.dart';
+
+typedef _Row = Map<String, dynamic>;
+
+/// Roster row model (public so the row widget can be pumped in layout tests).
+class AttendanceStudent {
+  final String id;
+  final String? fullName;
+  final String email;
+  final AttendanceStatus status;
+  final String? phone;
+  const AttendanceStudent({required this.id, required this.fullName, required this.email, required this.status, this.phone});
+  AttendanceStudent withStatus(AttendanceStatus s) => AttendanceStudent(id: id, fullName: fullName, email: email, status: s, phone: phone);
+  String get displayName => (fullName ?? '').isNotEmpty ? fullName! : email;
+  Map<String, dynamic> toJson() => {'id': id, 'full_name': fullName, 'email': email, 'status': status.name, 'phone': phone};
+  factory AttendanceStudent.fromJson(Map<String, dynamic> j) => AttendanceStudent(
+    id: (j['id'] ?? '').toString(),
+    fullName: j['full_name'] as String?,
+    email: (j['email'] ?? '').toString(),
+    status: AttendanceStatus.parse(j['status'] as String?) ?? AttendanceStatus.absent,
+    phone: j['phone'] as String?,
+  );
+}
+
+const _cacheTtl = Duration(minutes: 20);
+
+Map<String, AttendanceStatus> _buildStatusMap(List<AttendanceStudent> students) => {for (final s in students) s.id: s.status};
+
+String _formatSavedAt(String? savedAt, bool isPending, bool isFailed) {
+  if (savedAt == null || savedAt.isEmpty) return 'Not saved yet';
+  final parsed = DateTime.tryParse(savedAt)?.toLocal();
+  if (parsed == null) return 'Saved just now';
+  final t = DateFormat('hh:mm a').format(parsed);
+  if (isPending) return 'Queued for sync at $t';
+  if (isFailed) return 'Sync failed at $t';
+  return 'Last saved at $t';
+}
+
+({Color bg, Color fg, Color solid}) _statusTone(AttendanceStatus s) => switch (s) {
+  AttendanceStatus.present => (bg: Palette.green[100]!, fg: Palette.green[700]!, solid: Palette.green[500]!),
+  AttendanceStatus.late => (bg: Palette.amber[100]!, fg: Palette.amber[700]!, solid: Palette.amber[500]!),
+  AttendanceStatus.absent => (bg: Palette.red[100]!, fg: Palette.red[700]!, solid: Palette.red[500]!),
+};
+
+/// Port of `src/screens/tutor/AttendanceScreen.tsx`.
+class TutorAttendanceScreen extends HookConsumerWidget {
+  final String? batchId;
+  final String? preset;
+  const TutorAttendanceScreen({super.key, this.batchId, this.preset});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final c = ref.watch(colorsProvider);
+    final isDark = ref.watch(isDarkProvider);
+    final toast = ref.read(toastProvider);
+    final userId = ref.watch(profileProvider)!.id;
+    final today = useMemoized(getTodayIST, const []);
+
+    final batches = useState<List<Batch>>(const []);
+    final selectedBatch = useState<String>(batchId ?? '');
+    final selectedDate = useState(today);
+    final students = useState<List<AttendanceStudent>>(const []);
+    final initialStatusByStudent = useState<Map<String, AttendanceStatus>>(const {});
+    final selectedStudentIds = useState<List<String>>(const []);
+    final searchQuery = useState('');
+    final statusFilter = useState<AttendanceStatus?>(null); // null = all
+    final lastSavedAt = useState<String?>(null);
+    final pendingSync = useState(false);
+    final syncFailure = useState(false);
+    // Rows already on the server for this batch+date. Zero rows + untouched roster = an all-absent day that was never saved.
+    final serverRows = useState(0);
+    final loading = useState(true);
+    final saving = useState(false);
+    // Dashboard "Quick mark": pre-set everyone present once, tutor only unticks absentees.
+    final presetApplied = useRef(false);
+
+    final cacheKey = '${StorageKeys.cachePrefix}attendance:$userId:${selectedBatch.value}:${selectedDate.value}';
+    bool mounted() => context.mounted;
+
+    final fetchTutorBatches = useCallback(() async {
+      loading.value = true;
+      List<_Row> batchTutors;
+      try {
+        batchTutors = await supabase.from('batch_tutors').select('batch_id').eq('tutor_id', userId);
+      } catch (_) {
+        toast.error('Unable to load your batch links');
+        if (mounted()) loading.value = false;
+        return;
+      }
+      if (!mounted()) return;
+      if (batchTutors.isEmpty) {
+        batches.value = const [];
+        selectedBatch.value = '';
+        students.value = const [];
+        loading.value = false;
+        return;
+      }
+      List<_Row> assigned;
+      try {
+        assigned = await supabase.from('batches').select().inFilter('id', batchTutors.map((bt) => (bt['batch_id'] ?? '').toString()).toList()).eq('is_active', true);
+      } catch (_) {
+        toast.error('Unable to load active batches');
+        if (mounted()) loading.value = false;
+        return;
+      }
+      if (!mounted()) return;
+      final next = assigned.map(Batch.fromJson).toList()..sort((a, b) => a.name.compareTo(b.name));
+      batches.value = next;
+      final cur = selectedBatch.value;
+      selectedBatch.value = cur.isNotEmpty && next.any((b) => b.id == cur) ? cur : (next.firstOrNull?.id ?? '');
+      loading.value = false;
+    }, [userId]);
+
+    void resetRoster(List<AttendanceStudent> list, Map<String, AttendanceStatus> map, String? savedAt) {
+      students.value = list;
+      initialStatusByStudent.value = map;
+      selectedStudentIds.value = const [];
+      searchQuery.value = '';
+      statusFilter.value = null;
+      lastSavedAt.value = savedAt;
+    }
+
+    Future<void> writeCache(String key, List<AttendanceStudent> list, Map<String, AttendanceStatus> map, String? savedAt, int rows, {bool pending = false}) => Storage.setJSON(key, {
+      'at': DateTime.now().millisecondsSinceEpoch,
+      'value': {
+        'students': list.map((s) => s.toJson()).toList(),
+        'initialStatusByStudent': map.map((k, v) => MapEntry(k, v.name)),
+        'savedAt': savedAt,
+        'serverRows': rows,
+        'pending': pending,
+      },
+    });
+
+    final fetchStudentsAndAttendance = useCallback(() async {
+      final batch = selectedBatch.value;
+      final date = selectedDate.value;
+      final key = cacheKey;
+      loading.value = true;
+      // Every flag below describes one batch+date. Clear them first or the previous sheet's state
+      // (roster, server row count, "queued"/"failed") leaks onto this one.
+      serverRows.value = 0;
+      syncFailure.value = false;
+      // The queue listener only runs while this batch+date is on screen; the queue itself is the truth
+      // after leaving and coming back.
+      pendingSync.value = (await getQueuedEntries('attendance-save')).any((e) => e.meta.clientId == '$batch:$date');
+      if (!mounted()) return;
+      final cached = await Storage.getJSON<_Row?>(key, null);
+      if (!mounted()) return;
+      final cv = cached?['value'];
+      final cachedStudents = cv is Map ? (cv['students'] as List?) : null;
+      // Only a cache hit for *this* key licenses keeping a roster on screen when the network fetch fails.
+      var rosterMatchesKey = false;
+      if (cachedStudents != null && cachedStudents.isNotEmpty && DateTime.now().millisecondsSinceEpoch - ((cached!['at'] as num?)?.toInt() ?? 0) < _cacheTtl.inMilliseconds) {
+        final list = cachedStudents.whereType<Map>().map((m) => AttendanceStudent.fromJson(Map<String, dynamic>.from(m))).toList();
+        final rawMap = (cv as Map)['initialStatusByStudent'];
+        final map = rawMap is Map ? {for (final e in rawMap.entries) e.key.toString(): AttendanceStatus.parse(e.value?.toString()) ?? AttendanceStatus.absent} : _buildStatusMap(list);
+        resetRoster(list, map, cv['savedAt'] as String?);
+        serverRows.value = (cv['serverRows'] as num?)?.toInt() ?? 0;
+        rosterMatchesKey = true;
+        loading.value = false;
+        if (!await isOnlineNow()) return;
+        if (!mounted()) return;
+      }
+      try {
+        final enrollments = await supabase.from('enrollments').select('student_id').eq('batch_id', batch).eq('is_active', true);
+        if (!mounted()) return;
+        if (enrollments.isEmpty) {
+          resetRoster(const [], const {}, null);
+          loading.value = false;
+          return;
+        }
+        final profiles = await supabase.from('profiles').select().inFilter('id', enrollments.map((e) => (e['student_id'] ?? '').toString()).toList());
+        if (!mounted()) return;
+        final existing = await supabase.from('attendance').select('student_id, status').eq('batch_id', batch).eq('date', date);
+        if (!mounted()) return;
+        final attendanceMap = {for (final a in existing) (a['student_id'] ?? '').toString(): AttendanceStatus.parse(a['status'] as String?) ?? AttendanceStatus.absent};
+        serverRows.value = attendanceMap.length;
+        String? str(Object? v) => v is String && v.isNotEmpty ? v : null;
+        final list =
+            profiles
+                .map(
+                  (p) => AttendanceStudent(
+                    id: (p['id'] ?? '').toString(),
+                    fullName: p['full_name'] as String?,
+                    email: (p['email'] ?? '').toString(),
+                    status: attendanceMap[p['id']] ?? AttendanceStatus.absent,
+                    phone: str(p['father_phone']) ?? str(p['mother_phone']) ?? str(p['phone']),
+                  ),
+                )
+                .toList()
+              ..sort((a, b) => a.displayName.toLowerCase().compareTo(b.displayName.toLowerCase()));
+        final map = _buildStatusMap(list);
+        resetRoster(list, map, null);
+        await writeCache(key, list, map, null, attendanceMap.length);
+      } catch (_) {
+        // Never leave the previous batch's roster under the newly selected one: saving it posts students
+        // who are not enrolled here (API 400 "Some students are not actively enrolled"). A cache hit for
+        // this exact batch+date is the one roster we may keep.
+        if (mounted() && !rosterMatchesKey) {
+          resetRoster(const [], const {}, null);
+          serverRows.value = 0;
+        }
+      } finally {
+        if (mounted()) loading.value = false;
+      }
+    }, [cacheKey, selectedBatch.value, selectedDate.value]);
+
+    useEffect(() {
+      fetchTutorBatches();
+      return null;
+    }, [fetchTutorBatches]);
+    // navigate() to an already-mounted TutorAttendance only updates params; keep the picker in sync.
+    useEffect(() {
+      if (batchId != null && batchId!.isNotEmpty) selectedBatch.value = batchId!;
+      return null;
+    }, [batchId]);
+    useEffect(() {
+      if (selectedBatch.value.isNotEmpty && selectedDate.value.isNotEmpty) fetchStudentsAndAttendance();
+      return null;
+    }, [selectedBatch.value, selectedDate.value, fetchStudentsAndAttendance]);
+    useEffect(() {
+      if (preset != 'present' || presetApplied.value || students.value.isEmpty || selectedBatch.value != batchId) return null;
+      presetApplied.value = true;
+      students.value = students.value.map((s) => s.withStatus(AttendanceStatus.present)).toList();
+      toast.info('Everyone marked present. Tap absentees, then save.');
+      return null;
+    }, [students.value.length, preset, batchId, selectedBatch.value]);
+
+    final filteredStudents = useMemoized(() {
+      final q = searchQuery.value.trim().toLowerCase();
+      return students.value.where((s) {
+        final name = s.displayName.toLowerCase();
+        return (q.isEmpty || name.contains(q) || s.email.toLowerCase().contains(q)) && (statusFilter.value == null || s.status == statusFilter.value);
+      }).toList();
+    }, [searchQuery.value, statusFilter.value, students.value]);
+    // Reset the window on filter changes only: a status toggle rebuilds `students` but must not collapse "Show more".
+    final rosterRows = useWindowed(filteredStudents, resetKeys: [searchQuery.value, statusFilter.value, selectedBatch.value, selectedDate.value]);
+    final rowCache = useRowCache();
+    final filteredStudentIds = useMemoized(() => filteredStudents.map((s) => s.id).toList(), [filteredStudents]);
+    final selectedStudentSet = useMemoized(() => selectedStudentIds.value.toSet(), [selectedStudentIds.value]);
+    final unsavedStudentIds = useMemoized(() => students.value.where((s) => initialStatusByStudent.value[s.id] != s.status).map((s) => s.id).toList(), [initialStatusByStudent.value, students.value]);
+    final unsavedStudentSet = useMemoized(() => unsavedStudentIds.toSet(), [unsavedStudentIds]);
+    final allVisibleStudentsSelected = filteredStudentIds.isNotEmpty && filteredStudentIds.every(selectedStudentSet.contains);
+    final selectedVisibleCount = filteredStudentIds.where(selectedStudentSet.contains).length;
+    final hasUnsavedChanges = unsavedStudentIds.isNotEmpty;
+    final canSave = hasUnsavedChanges || syncFailure.value || (students.value.isNotEmpty && serverRows.value == 0 && !pendingSync.value);
+    final presentCount = students.value.where((s) => s.status == AttendanceStatus.present).length;
+    final lateCount = students.value.where((s) => s.status == AttendanceStatus.late).length;
+    final absentCount = students.value.where((s) => s.status == AttendanceStatus.absent).length;
+
+    void updateAttendance(String id, AttendanceStatus status) {
+      haptics.selection();
+      students.value = students.value.map((s) => s.id == id ? s.withStatus(status) : s).toList();
+    }
+
+    void toggleStudentSelection(String id) {
+      final prev = selectedStudentIds.value;
+      selectedStudentIds.value = prev.contains(id) ? prev.where((x) => x != id).toList() : [...prev, id];
+    }
+
+    void toggleSelectAllVisible() {
+      if (filteredStudentIds.isEmpty) return;
+      final set = selectedStudentIds.value.toSet();
+      if (filteredStudentIds.every(set.contains)) {
+        selectedStudentIds.value = selectedStudentIds.value.where((id) => !filteredStudentIds.contains(id)).toList();
+        return;
+      }
+      set.addAll(filteredStudentIds);
+      selectedStudentIds.value = set.toList();
+    }
+
+    void applyBulkStatus(AttendanceStatus status, String target) {
+      final ids = target == 'selected'
+          ? selectedStudentIds.value
+          : target == 'visible'
+          ? filteredStudentIds
+          : students.value.map((s) => s.id).toList();
+      if (ids.isEmpty) {
+        toast.error(target == 'selected' ? 'Select at least one student first' : 'No students available for this action');
+        return;
+      }
+      final set = ids.toSet();
+      students.value = students.value.map((s) => set.contains(s.id) ? s.withStatus(status) : s).toList();
+      toast.success('Marked ${ids.length} $target student${ids.length == 1 ? '' : 's'} as ${status.name}');
+    }
+
+    void discardChanges() {
+      if (unsavedStudentIds.isEmpty) return;
+      students.value = students.value.map((s) => s.withStatus(initialStatusByStudent.value[s.id] ?? s.status)).toList();
+      toast.success('Unsaved changes discarded');
+    }
+
+    // Absentee alert: after saving today's sheet, offer 1-tap WhatsApp / push to each absent student's family (once per student per day).
+    final alertKey = 'absent-alerts:${selectedBatch.value}:${selectedDate.value}';
+    final batchName = batches.value.where((b) => b.id == selectedBatch.value).firstOrNull?.name;
+
+    Future<void> promptAbsentees(List<AttendanceStudent> list) async {
+      if (selectedDate.value != today) return;
+      final done = (await Storage.getJSON<List<dynamic>>(alertKey, const [])).map((e) => e.toString()).toSet();
+      final absentees = list.where((s) => s.status == AttendanceStatus.absent && !done.contains(s.id)).toList();
+      if (absentees.isEmpty || !mounted()) return;
+      await showAppSheet<void>(
+        context,
+        scroll: false,
+        title: 'Notify ${absentees.length} absentee famil${absentees.length == 1 ? 'y' : 'ies'}?',
+        subtitle: 'Parents get an instant alert. Skip if the absence was already informed.',
+        builder: (_) => _AbsentAlertSheet(absentees: absentees, alertKey: alertKey, date: selectedDate.value, batchName: batchName ?? 'class'),
+      );
+    }
+
+    Future<void> saveAttendance() async {
+      if (selectedBatch.value.isEmpty || students.value.isEmpty) {
+        toast.error('Select a batch with enrolled students');
+        return;
+      }
+      saving.value = true;
+      try {
+        final list = students.value;
+        final payload = {
+          'batchId': selectedBatch.value,
+          'date': selectedDate.value,
+          'entries': list.map((s) => {'studentId': s.id, 'status': s.status.name}).toList(),
+        };
+        final batchLabel = batchName ?? 'batch';
+        final r = await sendOrQueue<_Row?>(
+          '/api/tutor/attendance/save-sheet',
+          payload,
+          QueueMeta(kind: 'attendance-save', clientId: '${selectedBatch.value}:${selectedDate.value}', label: 'Attendance: $batchLabel · ${list.length} students · ${selectedDate.value}'),
+        );
+        if (!mounted()) return;
+        final nextMap = _buildStatusMap(list);
+        if (r.queued) {
+          final now = DateTime.now().toUtc().toIso8601String();
+          initialStatusByStudent.value = nextMap;
+          lastSavedAt.value = now;
+          pendingSync.value = true;
+          syncFailure.value = false;
+          toast.info('You are offline. Attendance queued for sync.');
+          await writeCache(cacheKey, list, nextMap, now, serverRows.value, pending: true);
+          return;
+        }
+        final summary = r.result?['summary'] is Map ? r.result!['summary'] as Map : const {};
+        final savedAt = (summary['savedAt'] as String?) ?? DateTime.now().toUtc().toIso8601String();
+        initialStatusByStudent.value = nextMap;
+        lastSavedAt.value = savedAt;
+        pendingSync.value = false;
+        syncFailure.value = false;
+        serverRows.value = list.length;
+        await writeCache(cacheKey, list, nextMap, savedAt, list.length);
+        haptics.successPattern();
+        toast.success('Attendance saved (${summary['changedRows'] ?? 0} updated, ${summary['unchangedRows'] ?? 0} unchanged)');
+        promptAbsentees(list);
+      } catch (error) {
+        haptics.errorPattern();
+        toast.error(errorMessage(error, 'Failed to save attendance'));
+        if (mounted()) syncFailure.value = true;
+      } finally {
+        if (mounted()) saving.value = false;
+      }
+    }
+
+    useEffect(() {
+      final batch = selectedBatch.value, date = selectedDate.value;
+      return onQueueEvent((event, entry, _) {
+        if (entry.meta.kind != 'attendance-save' || entry.meta.clientId != '$batch:$date') return;
+        if (event == QueueEvent.flushed) {
+          pendingSync.value = false;
+          syncFailure.value = false;
+        } else {
+          pendingSync.value = false;
+          syncFailure.value = true;
+          toast.error('Attendance sync failed. Please review and save again.');
+        }
+      });
+    }, [selectedBatch.value, selectedDate.value]);
+
+    Future<void> onRefresh() async {
+      await fetchTutorBatches();
+      if (selectedBatch.value.isNotEmpty) await fetchStudentsAndAttendance();
+    }
+
+    final showRoster = selectedBatch.value.isNotEmpty && students.value.isNotEmpty;
+    // The sticky bar grows with the user's text scale; keep the scroll inset in step so the last row stays reachable.
+    final saveBarHeight = 96.0 * MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 1.6);
+
+    Widget summaryCard(String label, int value, Color color) => AppCard(
+      padding: const EdgeInsets.all(Spacing.md),
+      child: Column(
+        children: [
+          AppText('$value', variant: TextVariant.title, color: color),
+          AppText(label, variant: TextVariant.small, tone: TextTone.muted),
+        ],
+      ),
+    );
+
+    final body = AppScreen(
+      onRefresh: onRefresh,
+      bottomInset: showRoster ? saveBarHeight : 0,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: Spacing.md,
+        children: [
+          Container(
+            padding: const EdgeInsets.all(Spacing.xl),
+            decoration: BoxDecoration(
+              color: isDark ? c.card : Palette.emerald[50],
+              borderRadius: BorderRadius.circular(Radii.xxl),
+              border: Border.all(color: isDark ? c.cardBorder : Palette.emerald[100]!),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              spacing: Spacing.sm,
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: isDark ? c.surface : Palette.white,
+                    borderRadius: BorderRadius.circular(Radii.full),
+                    border: Border.all(color: Palette.emerald[200]!),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    spacing: 6,
+                    children: [
+                      Icon(LucideIcons.users, size: 12, color: Palette.emerald[600]),
+                      AppText('Attendance Workspace V2', variant: TextVariant.small, color: Palette.emerald[700]),
+                    ],
+                  ),
+                ),
+                const AppText('Mark Attendance', variant: TextVariant.title),
+                const AppText('Update full class rosters quickly with row-level controls, selected bulk actions, and a sticky save state.', variant: TextVariant.caption, tone: TextTone.muted),
+              ],
+            ),
+          ),
+          if (batches.value.isEmpty && !loading.value)
+            EmptyState(
+              title: 'No batches assigned yet',
+              description: 'Ask an admin to link you to a batch first.',
+              icon: Icon(LucideIcons.users, size: 26, color: c.mutedForeground),
+            )
+          else ...[
+            AppCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: Spacing.md,
+                children: [
+                  AppSelect<String>(
+                    label: 'Select Batch',
+                    placeholder: 'Select a batch',
+                    value: selectedBatch.value.isEmpty ? null : selectedBatch.value,
+                    options: [for (final b in batches.value) SelectOption(value: b.id, label: '${b.name} - ${b.subject}')],
+                    onChanged: (v) => selectedBatch.value = v,
+                  ),
+                  DateField(label: 'Select Date', value: selectedDate.value, onChanged: (v) => selectedDate.value = v, maximumDate: DateTime.now()),
+                  AppInput(
+                    label: 'Find Student',
+                    placeholder: 'Search by name or email',
+                    value: searchQuery.value,
+                    onChanged: (v) => searchQuery.value = v,
+                    left: Icon(LucideIcons.search, size: 18, color: c.mutedForeground),
+                  ),
+                  Segmented<AttendanceStatus?>(
+                    value: statusFilter.value,
+                    options: const [
+                      SegmentOption(value: null, label: 'All statuses'),
+                      SegmentOption(value: AttendanceStatus.present, label: 'Present'),
+                      SegmentOption(value: AttendanceStatus.late, label: 'Late'),
+                      SegmentOption(value: AttendanceStatus.absent, label: 'Absent'),
+                    ],
+                    onChanged: (v) => statusFilter.value = v,
+                    scrollable: true,
+                  ),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    spacing: Spacing.sm,
+                    children: [
+                      Flexible(
+                        child: AppText('Showing ${filteredStudents.length} of ${students.value.length}', variant: TextVariant.small, tone: TextTone.muted),
+                      ),
+                      AppButton(
+                        title: 'Clear Selection',
+                        variant: ButtonVariant.outline,
+                        size: ButtonSize.sm,
+                        onPressed: () => selectedStudentIds.value = const [],
+                        disabled: selectedStudentIds.value.isEmpty,
+                        icon: Icon(LucideIcons.refreshCcw, size: 14, color: c.foreground),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            if (showRoster)
+              StatGrid(
+                gap: Spacing.sm,
+                children: [
+                  summaryCard('Present', presentCount, Palette.green[600]!),
+                  summaryCard('Late', lateCount, Palette.amber[600]!),
+                  summaryCard('Absent', absentCount, Palette.red[600]!),
+                  summaryCard('Unsaved', unsavedStudentIds.length, Palette.indigo[600]!),
+                ],
+              ),
+            if (selectedBatch.value.isNotEmpty)
+              AppCard(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      spacing: Spacing.sm,
+                      children: [
+                        Icon(LucideIcons.calendar, size: 18, color: c.foreground),
+                        AppText('Students (${filteredStudents.length})', variant: TextVariant.heading),
+                      ],
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.only(top: Spacing.md),
+                      child: Wrap(
+                        spacing: Spacing.sm,
+                        runSpacing: Spacing.sm,
+                        children: [
+                          AppButton(
+                            title: allVisibleStudentsSelected ? 'Unselect Visible' : 'Select Visible',
+                            variant: ButtonVariant.outline,
+                            size: ButtonSize.sm,
+                            onPressed: toggleSelectAllVisible,
+                            disabled: filteredStudentIds.isEmpty,
+                          ),
+                          AppButton(title: 'All Present', variant: ButtonVariant.outline, size: ButtonSize.sm, onPressed: () => applyBulkStatus(AttendanceStatus.present, 'all')),
+                          AppButton(title: 'All Absent', variant: ButtonVariant.outline, size: ButtonSize.sm, onPressed: () => applyBulkStatus(AttendanceStatus.absent, 'all')),
+                          AppButton(title: 'Selected Present', variant: ButtonVariant.outline, size: ButtonSize.sm, onPressed: () => applyBulkStatus(AttendanceStatus.present, 'selected')),
+                          AppButton(title: 'Selected Late', variant: ButtonVariant.outline, size: ButtonSize.sm, onPressed: () => applyBulkStatus(AttendanceStatus.late, 'selected')),
+                          AppButton(title: 'Selected Absent', variant: ButtonVariant.outline, size: ButtonSize.sm, onPressed: () => applyBulkStatus(AttendanceStatus.absent, 'selected')),
+                        ],
+                      ),
+                    ),
+                    if (selectedStudentIds.value.isNotEmpty || selectedVisibleCount > 0)
+                      Container(
+                        margin: const EdgeInsets.only(top: Spacing.md),
+                        padding: const EdgeInsets.all(Spacing.sm),
+                        decoration: BoxDecoration(
+                          color: isDark ? const Color.fromRGBO(99, 102, 241, 0.15) : Palette.indigo[50],
+                          border: Border.all(color: isDark ? const Color.fromRGBO(99, 102, 241, 0.4) : Palette.indigo[200]!),
+                          borderRadius: BorderRadius.circular(Radii.md),
+                        ),
+                        child: AppText(
+                          '${selectedStudentIds.value.length} selected overall, $selectedVisibleCount in current view',
+                          variant: TextVariant.small,
+                          color: isDark ? Palette.indigo[400] : Palette.indigo[700],
+                        ),
+                      ),
+                    if (loading.value)
+                      const LoadingState(label: 'Loading...')
+                    else if (students.value.isEmpty)
+                      const Padding(
+                        padding: EdgeInsets.symmetric(vertical: Spacing.xl),
+                        child: AppText('No students enrolled in this batch', variant: TextVariant.caption, tone: TextTone.muted, textAlign: TextAlign.center),
+                      )
+                    else if (filteredStudents.isEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: Spacing.md),
+                        child: DashedBox(
+                          color: c.border,
+                          padding: const EdgeInsets.all(Spacing.xl),
+                          child: const AppText('No students match the current search and status filters.', variant: TextVariant.caption, tone: TextTone.muted, textAlign: TextAlign.center),
+                        ),
+                      )
+                    else
+                      Padding(
+                        padding: const EdgeInsets.only(top: Spacing.sm),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          spacing: Spacing.sm,
+                          children: [
+                            for (final s in rosterRows.visible)
+                              // Identity-cached: only the toggled / (de)selected row rebuilds; callbacks read live notifiers.
+                              rowCache(s.id, [s, selectedStudentSet.contains(s.id), unsavedStudentSet.contains(s.id), isDark, c], () => AttendanceRosterRow(
+                                key: ValueKey(s.id),
+                                student: s,
+                                isSelected: selectedStudentSet.contains(s.id),
+                                isUnsaved: unsavedStudentSet.contains(s.id),
+                                isDark: isDark,
+                                c: c,
+                                onToggleSelect: () => toggleStudentSelection(s.id),
+                                onStatus: (status) => updateAttendance(s.id, status),
+                              )),
+                            ShowMore(remaining: rosterRows.remaining, pageSize: rosterRows.pageSize, onTap: rosterRows.showMore),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ],
+        ),
+      );
+
+      return Scaffold(
+        appBar: stackAppBar(context, ref, 'Attendance'),
+        body: Stack(
+          children: [
+            Positioned.fill(child: body),
+            if (showRoster)
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: Container(
+                  padding: EdgeInsets.only(left: Spacing.md, right: Spacing.md, top: Spacing.md, bottom: MediaQuery.paddingOf(context).bottom + Spacing.sm),
+                  decoration: BoxDecoration(
+                    color: c.card,
+                    border: Border(top: BorderSide(color: c.border)),
+                  ),
+                  child: Row(
+                    spacing: Spacing.md,
+                    children: [
+                      Expanded(
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          spacing: Spacing.sm,
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.only(top: 2),
+                              child: Icon(LucideIcons.circleAlert, size: 16, color: hasUnsavedChanges ? Palette.amber[500] : Palette.emerald[500]),
+                            ),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  AppText(
+                                    syncFailure.value
+                                        ? 'Sync failed - please review and retry'
+                                        : hasUnsavedChanges
+                                        ? '${unsavedStudentIds.length} unsaved change${unsavedStudentIds.length == 1 ? '' : 's'}'
+                                        : 'All changes are saved',
+                                    variant: TextVariant.label,
+                                  ),
+                                  AppText(_formatSavedAt(lastSavedAt.value, pendingSync.value, syncFailure.value), variant: TextVariant.small, tone: TextTone.muted),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Row(
+                        spacing: Spacing.sm,
+                        children: [
+                          AppButton(title: 'Discard', variant: ButtonVariant.outline, size: ButtonSize.sm, onPressed: discardChanges, disabled: !hasUnsavedChanges || saving.value),
+                          AppButton(
+                            title: saving.value
+                                ? 'Saving...'
+                                : hasUnsavedChanges
+                                ? 'Save ${unsavedStudentIds.length}'
+                                : syncFailure.value
+                                ? 'Retry Save'
+                                : pendingSync.value
+                                ? 'Queued'
+                                : 'Saved',
+                            size: ButtonSize.sm,
+                            onPressed: saveAttendance,
+                            disabled: !canSave || saving.value,
+                            loading: saving.value,
+                            icon: const Icon(LucideIcons.save, size: 16, color: Palette.white),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+          ],
+        ),
+      );
+    }
+  }
+
+  /// One roster row. Plain StatelessWidget (colours passed in) so [useRowCache] can hand Flutter the identical
+  /// instance for untouched rows; the RepaintBoundary keeps a toggle from repainting the whole sheet.
+  class AttendanceRosterRow extends StatelessWidget {
+    final AttendanceStudent student;
+    final bool isSelected;
+    final bool isUnsaved;
+    final bool isDark;
+    final ThemeColors c;
+    final VoidCallback onToggleSelect;
+    final ValueChanged<AttendanceStatus> onStatus;
+    const AttendanceRosterRow({
+      super.key,
+      required this.student,
+      required this.isSelected,
+      required this.isUnsaved,
+      required this.isDark,
+      required this.c,
+      required this.onToggleSelect,
+      required this.onStatus,
+    });
+
+    Widget _statusBtn(AttendanceStatus status, IconData icon) {
+      final active = student.status == status;
+      return Semantics(
+        button: true,
+        selected: active,
+        label: 'Mark ${student.displayName} ${status.name}',
+        child: Material(
+          color: active ? _statusTone(status).solid : c.muted,
+          borderRadius: BorderRadius.circular(Radii.md),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(Radii.md),
+            onTap: () => onStatus(status),
+            child: SizedBox(
+              width: 40,
+              height: kTouchTarget - 4,
+              child: Icon(icon, size: 18, color: active ? Palette.white : c.foreground),
+            ),
+          ),
+        ),
+      );
+    }
+
+    @override
+    Widget build(BuildContext context) {
+      final s = student;
+      final tone = _statusTone(s.status);
+      return RepaintBoundary(
+        child: Container(
+          padding: const EdgeInsets.all(Spacing.sm),
+          decoration: BoxDecoration(
+            color: isSelected ? (isDark ? const Color.fromRGBO(99, 102, 241, 0.12) : Palette.indigo[50]) : Colors.transparent,
+            border: Border.all(color: isSelected ? Palette.indigo[400]! : c.border),
+            borderRadius: BorderRadius.circular(Radii.lg),
+          ),
+          child: Row(
+            spacing: Spacing.sm,
+            children: [
+              Semantics(
+                checked: isSelected,
+                label: 'Select ${s.displayName}',
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: onToggleSelect,
+                  child: Padding(
+                    padding: const EdgeInsets.all(8),
+                    child: Container(
+                      width: 22,
+                      height: 22,
+                      decoration: BoxDecoration(
+                        color: isSelected ? Palette.indigo[600] : Colors.transparent,
+                        border: Border.all(color: isSelected ? Palette.indigo[600]! : c.inputBorder, width: 2),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: isSelected ? const Icon(LucideIcons.check, size: 14, color: Palette.white) : null,
+                    ),
+                  ),
+                ),
+              ),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    AppText((s.fullName ?? '').isNotEmpty ? s.fullName! : 'No name', variant: TextVariant.label, maxLines: 1),
+                    AppText(s.email, variant: TextVariant.small, tone: TextTone.muted, maxLines: 1),
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Wrap(
+                        spacing: Spacing.sm,
+                        runSpacing: 2,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                            decoration: BoxDecoration(color: isDark ? tone.solid.withValues(alpha: 0.2) : tone.bg, borderRadius: BorderRadius.circular(Radii.full)),
+                            child: Text(
+                              s.status.name.toUpperCase(),
+                              style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, letterSpacing: 0.5, color: isDark ? tone.solid : tone.fg),
+                            ),
+                          ),
+                          if (isUnsaved) AppText('Unsaved', variant: TextVariant.small, color: Palette.indigo[500]),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Row(
+                spacing: 6,
+                children: [
+                  _statusBtn(AttendanceStatus.present, LucideIcons.check),
+                  _statusBtn(AttendanceStatus.late, LucideIcons.clock),
+                  _statusBtn(AttendanceStatus.absent, LucideIcons.x),
+                ],
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Absentee family alert sheet: WhatsApp per student or push to all; each alerted id is remembered under `absent-alerts:<batch>:<date>`.
+class _AbsentAlertSheet extends HookConsumerWidget {
+  final List<AttendanceStudent> absentees;
+  final String alertKey;
+  final String date;
+  final String batchName;
+  const _AbsentAlertSheet({required this.absentees, required this.alertKey, required this.date, required this.batchName});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final c = ref.watch(colorsProvider);
+    final toast = ref.read(toastProvider);
+    final list = useState(absentees);
+    final alerting = useState(false);
+
+    String absenceText(AttendanceStudent s) {
+      final day = DateFormat('d MMM y').format(DateTime.parse('${date}T12:00:00'));
+      return 'Dear Parent, ${(s.fullName ?? '').isNotEmpty ? s.fullName : 'your ward'} was marked absent today ($day) for $batchName at SVR Tuition. Please reach out if this is unexpected.';
+    }
+
+    Future<void> markAlerted(List<String> ids) async {
+      final done = (await Storage.getJSON<List<dynamic>>(alertKey, const [])).map((e) => e.toString());
+      await Storage.setJSON(alertKey, {...done, ...ids}.toList());
+      if (!context.mounted) return;
+      final next = list.value.where((s) => !ids.contains(s.id)).toList();
+      if (next.isEmpty) {
+        Navigator.of(context).pop();
+      } else {
+        list.value = next;
+      }
+    }
+
+    Future<void> whatsappFamily(AttendanceStudent s) async {
+      if (await openWhatsApp(s.phone, absenceText(s))) {
+        await markAlerted([s.id]);
+      } else {
+        toast.error('No parent phone number on this profile');
+      }
+    }
+
+    Future<void> pushAllFamilies() async {
+      final targets = list.value;
+      alerting.value = true;
+      final sent = <String>[];
+      var lastError = '';
+      for (final s in targets) {
+        try {
+          await api<Object?>('/api/notifications/send', body: {'title': 'Absence alert', 'message': absenceText(s), 'recipients': 'family:${s.id}', 'type': 'class', 'priority': 'high'});
+          sent.add(s.id);
+        } catch (e) {
+          lastError = errorMessage(e, 'Request failed');
+        }
+      }
+      if (context.mounted) alerting.value = false;
+      if (sent.isNotEmpty) {
+        toast.success('Alert sent to ${sent.length} famil${sent.length == 1 ? 'y' : 'ies'}');
+        await markAlerted(sent);
+      }
+      if (sent.length < targets.length) {
+        final n = targets.length - sent.length;
+        toast.error('Could not alert $n famil${n == 1 ? 'y' : 'ies'}', lastError);
+      }
+    }
+
+    return PopScope(
+      canPop: !alerting.value,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Flexible(
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: Spacing.sm,
+                children: [
+                  for (final s in list.value)
+                    Container(
+                      padding: const EdgeInsets.all(Spacing.sm),
+                      decoration: BoxDecoration(
+                        border: Border.all(color: c.border),
+                        borderRadius: BorderRadius.circular(Radii.lg),
+                      ),
+                      child: Row(
+                        spacing: Spacing.sm,
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                AppText(s.displayName, variant: TextVariant.label, maxLines: 1),
+                                AppText((s.phone ?? '').isNotEmpty ? s.phone! : 'No parent phone on file', variant: TextVariant.small, tone: TextTone.muted, maxLines: 1),
+                              ],
+                            ),
+                          ),
+                          if (toWhatsAppNumber(s.phone) != null)
+                            AppButton(
+                              title: 'WhatsApp',
+                              size: ButtonSize.sm,
+                              variant: ButtonVariant.outline,
+                              onPressed: () => whatsappFamily(s),
+                              disabled: alerting.value,
+                              icon: Icon(LucideIcons.messageCircle, size: 14, color: Palette.green[600]),
+                            ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(top: Spacing.md),
+            child: Row(
+              spacing: Spacing.md,
+              children: [
+                Expanded(
+                  child: AppButton(title: 'Skip', variant: ButtonVariant.outline, onPressed: () => Navigator.of(context).pop(), disabled: alerting.value),
+                ),
+                Expanded(
+                  child: AppButton(
+                    title: alerting.value ? 'Sending...' : 'Push alert to all',
+                    onPressed: pushAllFamilies,
+                    loading: alerting.value,
+                    disabled: alerting.value,
+                    icon: const Icon(LucideIcons.bellRing, size: 16, color: Palette.white),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
