@@ -86,7 +86,11 @@ class AppButton extends HookConsumerWidget {
             children: [
               ?icon,
               if (title != null)
-                AppText(title!, variant: size == ButtonSize.sm ? TextVariant.label : TextVariant.subheading, color: fg)
+                // Flexible + ellipsis: the button has a fixed height, so a long label in a width-constrained
+                // slot (nav Wrap at 320 dp with 1.6x system text) must shrink rather than overflow the Row.
+                Flexible(
+                  child: AppText(title!, variant: size == ButtonSize.sm ? TextVariant.label : TextVariant.subheading, color: fg, maxLines: 1, overflow: TextOverflow.ellipsis),
+                )
               else
                 ?child,
               ?rightIcon,

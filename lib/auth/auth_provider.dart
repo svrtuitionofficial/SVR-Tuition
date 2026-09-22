@@ -83,7 +83,10 @@ class AuthNotifier extends Notifier<AuthState> {
       _authSub?.cancel();
       _linkSub?.cancel();
     });
-    _init();
+    // Deferred: _init() touches `state` before its first await, which Riverpod rejects while build() is
+    // still on the stack ("Tried to read the state of an uninitialized provider") — that killed authProvider,
+    // took routerProvider down with it and left the app on a permanent splash.
+    Future.microtask(_init);
     return const AuthState();
   }
 
@@ -95,28 +98,32 @@ class AuthNotifier extends Notifier<AuthState> {
       }
     });
 
-    final s = supabase.auth.currentSession;
-    state = state.copyWith(session: s);
-    // Subscribe before the (network) profile load so a recovery/OAuth event during it is not missed (RN subscribes synchronously).
-    _authSub = supabase.auth.onAuthStateChange.listen((data) async {
-      final event = data.event;
-      final s = data.session;
-      state = state.copyWith(session: s, clearSession: s == null);
-      // PKCE recovery exchange emits passwordRecovery instead of signedIn.
-      if (event == AuthChangeEvent.passwordRecovery) {
-        state = state.copyWith(passwordRecovery: true);
-      } else if (event == AuthChangeEvent.signedIn || event == AuthChangeEvent.signedOut) {
-        state = state.copyWith(passwordRecovery: false);
-      }
-      if (event == AuthChangeEvent.signedOut) {
-        state = state.copyWith(clearProfile: true);
-        _profileLoadedFor = null;
-        return;
-      }
-      if (s != null && _profileLoadedFor != s.user.id) await _loadProfileFor(s);
-    });
     try {
+      // Inside the try: `supabase` throws if initSupabase() hit its startup timeout, and that must clear the
+      // splash immediately rather than wait for the failsafe.
+      final s = supabase.auth.currentSession;
+      state = state.copyWith(session: s);
+      // Subscribe before the (network) profile load so a recovery/OAuth event during it is not missed (RN subscribes synchronously).
+      _authSub = supabase.auth.onAuthStateChange.listen((data) async {
+        final event = data.event;
+        final s = data.session;
+        state = state.copyWith(session: s, clearSession: s == null);
+        // PKCE recovery exchange emits passwordRecovery instead of signedIn.
+        if (event == AuthChangeEvent.passwordRecovery) {
+          state = state.copyWith(passwordRecovery: true);
+        } else if (event == AuthChangeEvent.signedIn || event == AuthChangeEvent.signedOut) {
+          state = state.copyWith(passwordRecovery: false);
+        }
+        if (event == AuthChangeEvent.signedOut) {
+          state = state.copyWith(clearProfile: true);
+          _profileLoadedFor = null;
+          return;
+        }
+        if (s != null && _profileLoadedFor != s.user.id) await _loadProfileFor(s);
+      });
       await _loadProfileFor(s);
+    } catch (_) {
+      // No Supabase client: land on the auth screens, where every action already reports the network error.
     } finally {
       safetyTimer.cancel();
       state = state.copyWith(initializing: false);

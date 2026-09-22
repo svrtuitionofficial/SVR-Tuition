@@ -54,3 +54,10 @@ android/local.properties
 **/android/.gradle/
 **/android/.kotlin/
 android/app/google-services.json
+
+# Secrets that were sitting untracked-but-not-ignored in this repo (keystore passwords,
+# Supabase keys, Firebase service-account private key). Never commit these.
+*.env
+google-services*.json
+*firebase-adminsdk*.json
+*.der

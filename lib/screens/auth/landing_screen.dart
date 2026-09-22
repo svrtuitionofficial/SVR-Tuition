@@ -77,7 +77,11 @@ class LandingScreen extends HookConsumerWidget {
                         spacing: 8,
                         children: [
                           Container(width: 8, height: 8, decoration: BoxDecoration(color: Palette.blue[600], shape: BoxShape.circle)),
-                          AppText('The Next Generation of Learning'.toUpperCase(), variant: TextVariant.small, color: isDark ? Palette.blue[300] : Palette.blue[700], fontWeight: FontWeight.w600, style: const TextStyle(letterSpacing: 0.8)),
+                          // Flexible: at 320 dp with 1.6x system text the uppercase label cannot shrink and
+                          // overflowed the pill by 119 px. Wrapping is preferred over clipping the wordmark.
+                          Flexible(
+                            child: AppText('The Next Generation of Learning'.toUpperCase(), variant: TextVariant.small, color: isDark ? Palette.blue[300] : Palette.blue[700], fontWeight: FontWeight.w600, style: const TextStyle(letterSpacing: 0.8)),
+                          ),
                         ],
                       ),
                     ),
@@ -205,7 +209,11 @@ class LandingScreen extends HookConsumerWidget {
                     ];
                     return layout.isSmall
                         ? Column(crossAxisAlignment: CrossAxisAlignment.stretch, spacing: Spacing.md, children: pair)
-                        : Row(crossAxisAlignment: CrossAxisAlignment.stretch, spacing: Spacing.md, children: [for (final p in pair) Expanded(child: p)]);
+                        // IntrinsicHeight, not a bare stretch Row: inside the page's scroll view a stretching Row
+                        // gets unbounded height and throws "BoxConstraints forces an infinite height" every frame.
+                        : IntrinsicHeight(
+                            child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, spacing: Spacing.md, children: [for (final p in pair) Expanded(child: p)]),
+                          );
                   }(),
                 ],
               ),
