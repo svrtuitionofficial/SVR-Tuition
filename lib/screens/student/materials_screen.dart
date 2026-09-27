@@ -32,7 +32,7 @@ class StudentMaterialsScreen extends HookConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final c = ref.watch(colorsProvider);
-    final uid = ref.watch(profileProvider)!.id;
+    final uid = ref.watch(profileProvider.select((p) => p!.id));
 
     final d = useAsyncData<_Data>(
       () async {

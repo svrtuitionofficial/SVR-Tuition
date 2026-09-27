@@ -8,13 +8,14 @@ import '../../core/supabase.dart';
 import '../../hooks/use_async_data.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
+import '../../lib/my_batches.dart';
 import 'question_papers/illustrations.dart';
 
 // RN reads `.data ?? []` on every query (a failed query counts as empty, never throws).
 Future<List<Map<String, dynamic>>> _safe(Future<List<Map<String, dynamic>>> f) => f.catchError((_) => <Map<String, dynamic>>[]);
 
 Future<int> _loadPendingCount(String uid) async {
-  final enr = await _safe(supabase.from('enrollments').select('batch_id').eq('student_id', uid).eq('is_active', true));
+  final enr = await _safe(studentEnrollmentRows(uid));
   final batchIds = [for (final e in enr) e['batch_id']].whereType<String>().toList();
   final results = await Future.wait<List<Map<String, dynamic>>>([
     _safe(supabase.from('test_papers').select('id, test_type').eq('student_id', uid)),
@@ -40,7 +41,7 @@ class StudentPapersHubScreen extends HookConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final c = ref.watch(colorsProvider);
     final isDark = ref.watch(isDarkProvider);
-    final uid = ref.watch(profileProvider)!.id;
+    final uid = ref.watch(profileProvider.select((p) => p!.id));
     final pendingData = useAsyncData<int>(
       () => _loadPendingCount(uid),
       cacheKey: 'student-papers-pending:$uid',

@@ -129,7 +129,7 @@ const Map<UserRole, RoleTheme> roleTheme = {
 
 const roleRoot = {UserRole.student: '/student', UserRole.tutor: '/tutor', UserRole.parent: '/parent', UserRole.admin: '/admin'};
 
-final _rolePath = RegExp(r'^/(student|tutor|parent|admin)(?:[/?]|$)');
+final rolePathRe = RegExp(r'^/(student|tutor|parent|admin)(?:[/?]|$)');
 
 /// Every routable web path (query string preserved). Unknown paths → null.
 final _known = <RegExp>[
@@ -167,7 +167,10 @@ String? screenForWebPath(String? path) {
 String? roleTarget(String? path, UserRole? role) {
   if (path == null || path.isEmpty || role == null) return null;
   final p = path.startsWith('/') ? path : '/$path';
-  final m = _rolePath.firstMatch(p);
+  // The notification backend defaults link-less rows to /student/notifications for every recipient: each role
+  // opens its own inbox (tutors/admins previously got nothing on tap).
+  if (RegExp(r'^/(student|tutor|parent|admin)/notifications$').hasMatch(p.split('?').first)) return '${roleRoot[role]}/notifications';
+  final m = rolePathRe.firstMatch(p);
   if (m == null) return null;
   if (m.group(1) == role.name) return screenForWebPath(p);
   if (role == UserRole.parent && m.group(1) == 'student') {

@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter_hooks/flutter_hooks.dart';
@@ -6,124 +9,56 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../auth/auth_provider.dart';
+import '../../core/storage.dart';
 import '../../core/supabase.dart';
+import '../../hooks/use_async_data.dart';
+import '../../hooks/use_debounced.dart';
+import '../../hooks/use_layout.dart';
 import '../../lib/date_utils.dart';
 import '../../lib/device_profile.dart';
 import '../../lib/haptics.dart';
-import '../../models/profile.dart';
 import '../../navigation/role_nav.dart';
 import '../../navigation/router.dart';
 import '../../shell/role_shell.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
+import 'notifications/notification_feed.dart';
+import 'notifications/notification_tile.dart';
 
-enum NotificationKind { message, homeworkDue, testDue, result, announcement, general }
-
-class NotificationItem {
-  final String id;
-  final String title;
-  final String message;
-  final String createdAt;
-  final String? link;
-  final NotificationKind kind;
-  final bool isRead;
-  final String? senderName;
-  const NotificationItem({required this.id, required this.title, required this.message, required this.createdAt, this.link, required this.kind, required this.isRead, this.senderName});
-
-  NotificationItem read() => NotificationItem(id: id, title: title, message: message, createdAt: createdAt, link: link, kind: kind, isRead: true, senderName: senderName);
-
-  /// Homework-due / upcoming-test items are derived from the schedule on every load and have no stored
-  /// read state, so counting them as unread meant "Mark all read" never reached "All caught up".
-  bool get isReminder => kind == NotificationKind.homeworkDue || kind == NotificationKind.testDue;
-}
+export 'notifications/notification_feed.dart' show NotificationItem, NotificationKind, fetchNotificationFeed;
 
 enum _Tab { all, unread, messages, academic, announcements }
 
 const _academic = {NotificationKind.homeworkDue, NotificationKind.testDue, NotificationKind.result};
 const _announcements = {NotificationKind.announcement, NotificationKind.general};
 
-/// Ported from NotificationPageClient (all roles).
-Future<List<NotificationItem>> fetchNotificationFeed(String uid, UserRole role) async {
-  final items = <NotificationItem>[];
-  final chatPath = '/${role.name}/chat';
-  final messages = await supabase.from('messages').select('id, sender_id, receiver_id, text, attachment_name, is_read, created_at').eq('receiver_id', uid).order('created_at', ascending: false).limit(20);
-  final senderIds = messages.map((m) => m['sender_id'] as String?).whereType<String>().toSet().toList();
-  var senders = <String, String?>{};
-  if (senderIds.isNotEmpty) {
-    final profiles = await supabase.from('profiles').select('id, full_name').inFilter('id', senderIds);
-    senders = {for (final p in profiles) p['id'] as String: p['full_name'] as String?};
-  }
-  final fallbackSender = role == UserRole.tutor || role == UserRole.admin ? 'Student' : 'Tutor';
-  for (final m in messages) {
-    final senderName = senders[m['sender_id']] ?? fallbackSender;
-    final name = senderName.isEmpty ? fallbackSender : senderName;
-    final text = m['text'] as String?;
-    final attachment = m['attachment_name'] as String?;
-    items.add(NotificationItem(
-      id: 'msg-${m['id']}',
-      title: 'Message from $name',
-      message: text != null && text.isNotEmpty ? text : (attachment != null ? 'Attached file: $attachment' : 'New message received'),
-      createdAt: m['created_at'] as String,
-      link: chatPath,
-      kind: NotificationKind.message,
-      isRead: m['is_read'] == true,
-      senderName: name,
-    ));
-  }
-  final notifs = await supabase.from('notifications').select('id, title, message, link, read, created_at, sender_name').eq('user_id', uid).order('created_at', ascending: false).limit(30);
-  for (final n in notifs) {
-    final title = n['title'] as String?;
-    final message = n['message'] as String?;
-    items.add(NotificationItem(
-      id: 'notif-${n['id']}',
-      title: title != null && title.isNotEmpty ? title : 'Tuition Update',
-      message: message != null && message.isNotEmpty ? message : 'You have an update.',
-      createdAt: n['created_at'] as String,
-      link: n['link'] as String?,
-      kind: NotificationKind.announcement,
-      isRead: n['read'] == true,
-      senderName: n['sender_name'] as String?,
-    ));
-  }
-  if (role == UserRole.student) {
-    final enr = await supabase.from('enrollments').select('batch_id').eq('student_id', uid).eq('is_active', true);
-    final batchIds = enr.map((e) => e['batch_id'] as String).toList();
-    if (batchIds.isNotEmpty) {
-      final today = getTodayIST();
-      final tomorrow = getTomorrowIST();
-      final results = await Future.wait([
-        supabase.from('homework').select('id, title, due_date').inFilter('batch_id', batchIds).gte('due_date', today).lte('due_date', tomorrow).limit(5),
-        supabase.from('test_papers').select('id, title, test_date').inFilter('batch_id', batchIds).gte('test_date', today).order('test_date', ascending: true).limit(3),
-      ]);
-      final now = DateTime.now().toUtc().toIso8601String();
-      for (final h in results[0]) {
-        final dueToday = '${h['due_date']}'.substring(0, 10) == today;
-        items.add(NotificationItem(
-          id: 'hw-${h['id']}',
-          title: dueToday ? '⏰ Homework Due Today' : '📅 Homework Due Tomorrow',
-          message: '"${h['title']}" is due ${dueToday ? 'today' : 'tomorrow'}. Click to upload submission.',
-          createdAt: now,
-          link: '/student/homework',
-          kind: NotificationKind.homeworkDue,
-          isRead: false,
-        ));
-      }
-      for (final t in results[1]) {
-        items.add(NotificationItem(
-          id: 'test-${t['id']}',
-          title: '📝 Upcoming Test Paper',
-          message: '"${t['title']}" is scheduled on ${t['test_date']}. Prepare well!',
-          createdAt: now,
-          link: '/student/test-papers',
-          kind: NotificationKind.testDue,
-          isRead: false,
-        ));
-      }
-    }
-  }
-  int ms(String s) => DateTime.tryParse(s)?.millisecondsSinceEpoch ?? 0;
-  items.sort((a, b) => ms(b.createdAt).compareTo(ms(a.createdAt)));
-  return items;
+bool _inTab(NotificationItem i, _Tab tab) => switch (tab) {
+      _Tab.all => true,
+      _Tab.unread => i.isUnread,
+      _Tab.messages => i.kind == NotificationKind.message,
+      _Tab.academic => _academic.contains(i.kind),
+      _Tab.announcements => _announcements.contains(i.kind),
+    };
+
+/// Swiped-away rows (local only: `notifications` has no DELETE policy, and a chat message must never be deleted
+/// from an inbox). Capped so the list cannot grow without bound.
+String _dismissedKey(String uid) => 'svr:notif-dismissed:$uid';
+const _dismissedCap = 400;
+
+/// Apply one flag change to a feed; returns [list] itself when nothing changed.
+List<NotificationItem> _patchRead(List<NotificationItem> list, Set<String> ids, bool read) {
+  var changed = false;
+  final next = [
+    for (final i in list)
+      if (ids.contains(i.id) && i.isRead != read)
+        () {
+          changed = true;
+          return i.copyWith(isRead: read);
+        }()
+      else
+        i,
+  ];
+  return changed ? next : list;
 }
 
 class NotificationsScreen extends HookConsumerWidget {
@@ -133,89 +68,441 @@ class NotificationsScreen extends HookConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final c = ref.watch(colorsProvider);
     final isDark = ref.watch(isDarkProvider);
-    final profile = ref.watch(profileProvider);
+    final uid = ref.watch(profileProvider.select((p) => p?.id));
     final role = ref.watch(roleProvider);
     final toast = ref.read(toastProvider);
     final perf = ref.watch(perfProvider);
-    final uid = profile?.id;
-    final items = useState<List<NotificationItem>>(const []);
-    final loading = useState(true);
-    final error = useState<Object?>(null);
+    final layout = useLayout();
     final tab = useState(_Tab.all);
-    final search = useState('');
+    final searchCtl = useTextEditingController();
+    // Keystrokes stay in the field; the list re-filters once typing pauses.
+    final search = useDebouncedText(searchCtl, 200).trim().toLowerCase();
+    final scroll = useScrollController();
 
-    final load = useCallback(() async {
-      if (uid == null || role == null) return;
-      try {
-        final list = await fetchNotificationFeed(uid, role);
-        if (!context.mounted) return;
-        items.value = list;
-        error.value = null;
-      } catch (e) {
-        if (!context.mounted) return;
-        error.value = e;
-      } finally {
-        if (context.mounted) loading.value = false;
+    // How many rows of each source the feed holds. Refetches (resume, realtime reconnect, pull) ask for the
+    // whole window so rows the user already paged to never vanish from under them.
+    final window = useRef((messages: kMessagePage, stored: kStoredPage));
+
+    // Cached like every other screen: the bell tap paints the last feed instantly and revalidates behind it.
+    final feed = useAsyncData<List<NotificationItem>>(
+      () => uid == null || role == null
+          ? Future.value(<NotificationItem>[])
+          : fetchNotificationFeed(uid, role, messageLimit: window.value.messages, storedLimit: window.value.stored),
+      cacheKey: uid == null ? null : 'notifications:$uid',
+      keys: [uid, role],
+      enabled: uid != null && role != null,
+      decode: (j) => [for (final m in j as List) NotificationItem.fromJson(Map<String, dynamic>.from(m as Map))],
+      encode: (v) => [for (final i in v) i.toJson()],
+    );
+    final loaded = feed.data ?? const <NotificationItem>[];
+
+    final dismissed = useState<Set<String>>(uid == null ? const {} : Storage.getJSONSync<List<dynamic>>(_dismissedKey(uid), const []).whereType<String>().toSet());
+    void saveDismissed(Set<String> next) {
+      dismissed.value = next;
+      if (uid != null) Storage.setJSON(_dismissedKey(uid), next.skip(math.max(0, next.length - _dismissedCap)).toList());
+    }
+
+    final all = useMemoized(() => dismissed.value.isEmpty ? loaded : [for (final i in loaded) if (!dismissed.value.contains(i.id)) i], [loaded, dismissed.value]);
+    final stats = useMemoized(() {
+      var unread = 0, messages = 0, academic = 0, announcements = 0;
+      for (final i in all) {
+        if (i.isUnread) unread++;
+        switch (i.kind) {
+          case NotificationKind.message:
+            messages++;
+          case NotificationKind.homeworkDue || NotificationKind.testDue || NotificationKind.result:
+            academic++;
+          case NotificationKind.announcement || NotificationKind.general:
+            announcements++;
+        }
       }
-    }, [uid, role]);
+      return (unread: unread, messages: messages, academic: academic, announcements: announcements);
+    }, [all]);
 
+    // Grouped sections for the current tab + search: one pass, re-run only when its inputs change.
+    final groups = useMemoized(() {
+      final startOfToday = DateUtils.dateOnly(DateTime.now()).millisecondsSinceEpoch;
+      final out = <NotificationGroup, List<NotificationItem>>{};
+      for (final i in all) {
+        if (!_inTab(i, tab.value)) continue;
+        if (search.isNotEmpty && !i.title.toLowerCase().contains(search) && !i.message.toLowerCase().contains(search)) continue;
+        (out[groupOf(i, startOfToday)] ??= []).add(i);
+      }
+      return [for (final g in NotificationGroup.values) if (out[g] case final items?) (group: g, items: items)];
+    }, [all, tab.value, search]);
+
+    // Paging state is derived from what the last fetch returned: a full window means older rows may exist.
+    final msgLoaded = loaded.where((i) => i.source == NotificationSource.message).toList();
+    final storedLoaded = loaded.where((i) => i.source == NotificationSource.stored).toList();
+    final msgMore = msgLoaded.length >= window.value.messages;
+    final storedMore = storedLoaded.length >= window.value.stored;
+    final loadingMore = useState(false);
+
+    Future<void> loadMore() async {
+      if (loadingMore.value || feed.loading || uid == null || role == null || !(msgMore || storedMore)) return;
+      loadingMore.value = true;
+      try {
+        final page = await fetchOlderNotifications(
+          uid,
+          role,
+          messagesBefore: msgMore && msgLoaded.isNotEmpty ? msgLoaded.last.createdAt : null,
+          storedBefore: storedMore && storedLoaded.isNotEmpty ? storedLoaded.last.createdAt : null,
+        );
+        if (!context.mounted) return;
+        window.value = (
+          messages: msgMore ? window.value.messages + kMessagePage : window.value.messages,
+          stored: storedMore ? window.value.stored + kStoredPage : window.value.stored,
+        );
+        feed.setData((prev) => mergeFeed(prev ?? const [], page.items));
+      } catch (_) {
+        if (context.mounted) toast.error('Could not load older notifications');
+      } finally {
+        if (context.mounted) loadingMore.value = false;
+      }
+    }
+
+    // Infinite scroll: prefetch the next page ~one screen before the end.
+    final loadMoreRef = useRef(loadMore);
+    loadMoreRef.value = loadMore;
     useEffect(() {
-      load();
-      if (uid == null) return null;
+      void onScroll() {
+        final p = scroll.position;
+        if (p.extentAfter < p.viewportDimension) loadMoreRef.value();
+      }
+
+      scroll.addListener(onScroll);
+      return () => scroll.removeListener(onScroll);
+    }, [scroll]);
+
+    // Realtime: patch the feed in place from the payloads instead of re-running the full query. Events are
+    // coalesced (a bulk "mark all read" replicates one UPDATE per row) and applied in a single rebuild.
+    useEffect(() {
+      if (uid == null || role == null) return null;
+      final pending = <PostgresChangePayload>[];
+      Timer? flush;
+
+      Future<void> apply() async {
+        final batch = [...pending];
+        pending.clear();
+        final newSenders = [
+          for (final p in batch)
+            if (p.table == 'messages' && p.eventType == PostgresChangeEvent.insert) ?p.newRecord['sender_id'] as String?,
+        ];
+        try {
+          await resolveSenders(newSenders);
+        } catch (_) {
+          // Falls back to the role's generic sender name.
+        }
+        if (!context.mounted) return;
+        feed.setData((prev) {
+          var list = prev ?? const <NotificationItem>[];
+          final incoming = <NotificationItem>[];
+          final removed = <String>{};
+          for (final p in batch) {
+            final isMessage = p.table == 'messages';
+            final prefix = isMessage ? 'msg' : 'notif';
+            switch (p.eventType) {
+              case PostgresChangeEvent.insert:
+                incoming.add(isMessage ? messageItem(p.newRecord, role) : storedItem(p.newRecord));
+              case PostgresChangeEvent.update:
+                final id = '$prefix-${p.newRecord['id']}';
+                if (!isMessage && list.any((i) => i.id == id)) {
+                  incoming.add(storedItem(p.newRecord));
+                } else {
+                  list = _patchRead(list, {id}, p.newRecord['is_read'] == true);
+                }
+              case PostgresChangeEvent.delete:
+                removed.add('$prefix-${p.oldRecord['id']}');
+              case PostgresChangeEvent.all:
+                break;
+            }
+          }
+          if (removed.isNotEmpty) list = [for (final i in list) if (!removed.contains(i.id)) i];
+          return mergeFeed(list, incoming);
+        });
+      }
+
+      void onChange(PostgresChangePayload p) {
+        pending.add(p);
+        flush?.cancel();
+        flush = Timer(const Duration(milliseconds: 250), apply);
+      }
+
       final channel = supabase
           .channel('notification-page-realtime-$uid')
-          .onPostgresChanges(event: PostgresChangeEvent.all, schema: 'public', table: 'messages', filter: PostgresChangeFilter(type: PostgresChangeFilterType.eq, column: 'receiver_id', value: uid), callback: (_) => load())
-          .onPostgresChanges(event: PostgresChangeEvent.all, schema: 'public', table: 'notifications', filter: PostgresChangeFilter(type: PostgresChangeFilterType.eq, column: 'user_id', value: uid), callback: (_) => load())
+          .onPostgresChanges(event: PostgresChangeEvent.all, schema: 'public', table: 'messages', filter: PostgresChangeFilter(type: PostgresChangeFilterType.eq, column: 'receiver_id', value: uid), callback: onChange)
+          .onPostgresChanges(event: PostgresChangeEvent.all, schema: 'public', table: 'notifications', filter: PostgresChangeFilter(type: PostgresChangeFilterType.eq, column: 'user_id', value: uid), callback: onChange)
           .subscribe();
-      return () => supabase.removeChannel(channel);
-    }, [uid, load]);
-
-    final all = items.value;
-    final unread = all.where((i) => !i.isRead && !i.isReminder).length;
-    final counts = useMemoized(
-      () => (
-        messages: all.where((i) => i.kind == NotificationKind.message).length,
-        academic: all.where((i) => _academic.contains(i.kind)).length,
-        announcements: all.where((i) => _announcements.contains(i.kind)).length,
-      ),
-      [all],
-    );
-
-    final filtered = useMemoized(() {
-      var list = all;
-      switch (tab.value) {
-        case _Tab.unread:
-          list = list.where((i) => !i.isRead && !i.isReminder).toList();
-        case _Tab.messages:
-          list = list.where((i) => i.kind == NotificationKind.message).toList();
-        case _Tab.academic:
-          list = list.where((i) => _academic.contains(i.kind)).toList();
-        case _Tab.announcements:
-          list = list.where((i) => _announcements.contains(i.kind)).toList();
-        case _Tab.all:
-          break;
-      }
-      final q = search.value.trim().toLowerCase();
-      if (q.isNotEmpty) list = list.where((i) => i.title.toLowerCase().contains(q) || i.message.toLowerCase().contains(q)).toList();
-      return list;
-    }, [all, tab.value, search.value]);
+      return () {
+        flush?.cancel();
+        supabase.removeChannel(channel);
+      };
+    }, [uid, role]);
 
     Future<void> markAllRead() async {
       if (uid == null) return;
-      items.value = [for (final i in items.value) i.read()];
-      await Future.wait([
-        supabase.from('notifications').update({'read': true}).eq('user_id', uid).eq('read', false),
-        supabase.from('messages').update({'is_read': true}).eq('receiver_id', uid).eq('is_read', false),
-      ]);
+      final before = feed.data;
+      feed.setData((prev) => [for (final i in prev ?? const <NotificationItem>[]) i.read()]);
       haptics.successPattern();
-      toast.success('All notifications marked as read');
+      try {
+        await Future.wait([
+          supabase.from('notifications').update({'read': true}).eq('user_id', uid).eq('read', false),
+          supabase.from('messages').update({'is_read': true}).eq('receiver_id', uid).eq('is_read', false),
+        ]);
+        toast.success('All notifications marked as read');
+      } catch (_) {
+        if (context.mounted) feed.setData((_) => before);
+        toast.error('Could not mark notifications as read');
+      }
     }
 
-    void showDetail(NotificationItem item) {
-      showAppSheet<void>(
-        context,
-        title: item.title,
-        builder: (ctx) => Column(
+    /// Optimistic single-row read state, rolled back if the write fails.
+    Future<void> setRead(NotificationItem item, bool read) async {
+      if (uid == null || item.isRead == read) return;
+      final write = switch (item.source) {
+        // Un-reading a chat message would revoke the sender's blue tick, so messages only go one way.
+        NotificationSource.message when read => supabase.from('messages').update({'is_read': true}).eq('id', item.rowId).eq('receiver_id', uid),
+        NotificationSource.stored => supabase.from('notifications').update({'read': read}).eq('id', item.rowId).eq('user_id', uid),
+        _ => null,
+      };
+      if (write == null) return;
+      feed.setData((prev) => _patchRead(prev ?? const [], {item.id}, read));
+      try {
+        await write;
+      } catch (_) {
+        if (context.mounted) feed.setData((prev) => _patchRead(prev ?? const [], {item.id}, !read));
+        toast.error('Could not update notification');
+      }
+    }
+
+    VoidCallback? toggleFor(NotificationItem item) => switch (item.source) {
+          NotificationSource.stored => () => setRead(item, !item.isRead),
+          NotificationSource.message when !item.isRead => () => setRead(item, true),
+          _ => null,
+        };
+
+    void dismiss(NotificationItem item) {
+      saveDismissed({...dismissed.value, item.id});
+      // Clearing a row is "done with it": the bell must not keep counting it.
+      if (item.isUnread) setRead(item, true);
+      haptics.lightClick();
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 4),
+          content: const Text('Notification dismissed'),
+          action: SnackBarAction(label: 'Undo', onPressed: () {
+            if (context.mounted) saveDismissed({...dismissed.value}..remove(item.id));
+          }),
+        ));
+    }
+
+    // The undo snackbar belongs to this screen: leaving it must not strand an Undo that targets disposed state.
+    useEffect(() {
+      final messenger = ScaffoldMessenger.maybeOf(context);
+      return () => messenger?.hideCurrentSnackBar();
+    }, const []);
+
+    void open(NotificationItem item) {
+      haptics.lightClick();
+      if (item.isUnread) setRead(item, true);
+      if (roleTarget(item.link, role) != null) {
+        openWebPath(ref, item.link);
+      } else {
+        showDetail(context, item, toggleFor(item), () => dismiss(item));
+      }
+    }
+
+    final hpad = math.max(layout.gutter, (layout.width - (layout.contentMaxWidth ?? layout.width)) / 2);
+    final hairline = 1 / MediaQuery.devicePixelRatioOf(context);
+
+    final header = Padding(
+      padding: EdgeInsets.fromLTRB(hpad, Spacing.lg, hpad, Spacing.sm),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: Spacing.md,
+        children: [
+          Row(
+            spacing: Spacing.md,
+            children: [
+              Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(color: Palette.indigo[600], borderRadius: BorderRadius.circular(Radii.lg)),
+                child: const Icon(LucideIcons.bellRing, size: 20, color: Palette.white),
+              ),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const AppText('Notifications', variant: TextVariant.heading),
+                    AnimatedSwitcher(
+                      duration: Duration(milliseconds: (180 * perf.motionScale).round()),
+                      child: AppText(
+                        stats.unread > 0 ? '${stats.unread} unread update${stats.unread == 1 ? '' : 's'}' : 'All caught up',
+                        key: ValueKey(stats.unread),
+                        variant: TextVariant.small,
+                        tone: stats.unread > 0 ? TextTone.primary : TextTone.muted,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (stats.unread > 0) AppButton(title: 'Mark all read', variant: ButtonVariant.ghost, size: ButtonSize.sm, onPressed: markAllRead, icon: Icon(LucideIcons.checkCheck, size: 14, color: c.primary)),
+            ],
+          ),
+          AppInput(
+            controller: searchCtl,
+            placeholder: 'Search...',
+            textInputAction: TextInputAction.search,
+            left: Icon(LucideIcons.search, size: 16, color: c.mutedForeground),
+            // Only the clear button listens to keystrokes.
+            right: ValueListenableBuilder<TextEditingValue>(
+              valueListenable: searchCtl,
+              builder: (_, v, _) => v.text.isEmpty
+                  ? const SizedBox.shrink()
+                  : Semantics(
+                      button: true,
+                      label: 'Clear search',
+                      child: GestureDetector(behavior: HitTestBehavior.opaque, onTap: searchCtl.clear, child: Padding(padding: const EdgeInsets.all(8), child: Icon(LucideIcons.x, size: 16, color: c.mutedForeground))),
+                    ),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    final filters = PinnedHeaderSliver(
+      child: DecoratedBox(
+        decoration: BoxDecoration(color: c.background, border: Border(bottom: BorderSide(color: c.border, width: hairline))),
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(hpad, Spacing.sm, hpad, Spacing.sm),
+          child: Segmented<_Tab>(
+            scrollable: true,
+            value: tab.value,
+            onChanged: (v) {
+              haptics.selection();
+              tab.value = v;
+            },
+            options: [
+              SegmentOption(value: _Tab.all, label: 'All', count: all.length),
+              SegmentOption(value: _Tab.unread, label: 'Unread', count: stats.unread),
+              SegmentOption(value: _Tab.messages, label: 'Messages', count: stats.messages),
+              SegmentOption(value: _Tab.academic, label: 'Academic', count: stats.academic),
+              SegmentOption(value: _Tab.announcements, label: 'Announcements', count: stats.announcements),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    // Entrance: each row animates the first time it is ever built (initial paint, or a realtime arrival),
+    // staggered only right after the screen opens and only within the device's stagger budget.
+    final seen = useRef(<String>{});
+    final openedAt = useMemoized(() => DateTime.now().millisecondsSinceEpoch);
+    int entranceFor(String id, int index) {
+      if (!seen.value.add(id) || index >= perf.staggerLimit) return -1;
+      return DateTime.now().millisecondsSinceEpoch - openedAt < 1200 ? 60 + index * 35 : 0;
+    }
+
+    final slivers = <Widget>[SliverToBoxAdapter(child: header), filters];
+    if (feed.loading && loaded.isEmpty) {
+      slivers.add(SliverPadding(padding: EdgeInsets.fromLTRB(hpad, Spacing.lg, hpad, 0), sliver: const SliverToBoxAdapter(child: SkeletonList(count: 6, lines: 2))));
+    } else if (feed.error != null && loaded.isEmpty) {
+      slivers.add(SliverPadding(padding: EdgeInsets.all(hpad), sliver: SliverToBoxAdapter(child: ErrorState(error: feed.error, onRetry: feed.refetch))));
+    } else if (groups.isEmpty) {
+      slivers.add(SliverPadding(padding: EdgeInsets.fromLTRB(hpad, Spacing.lg, hpad, 0), sliver: SliverToBoxAdapter(child: _EmptyInbox(searching: search.isNotEmpty, isDark: isDark))));
+    } else {
+      var offset = 0;
+      for (final (:group, :items) in groups) {
+        final base = offset;
+        offset += items.length;
+        final index = {for (var i = 0; i < items.length; i++) items[i].id: i};
+        slivers.add(SliverPadding(
+          padding: EdgeInsets.symmetric(horizontal: hpad),
+          sliver: SliverMainAxisGroup(slivers: [
+            SliverToBoxAdapter(child: NotificationGroupHeader(label: group.label, count: items.length)),
+            DecoratedSliver(
+              // Foreground: the hairline frame stays on top of the rows' own fills.
+              position: DecorationPosition.foreground,
+              decoration: BoxDecoration(border: Border.all(color: c.cardBorder, width: hairline), borderRadius: BorderRadius.circular(Radii.xl)),
+              sliver: SliverList.builder(
+                itemCount: items.length,
+                addAutomaticKeepAlives: false,
+                // Keyed lookup keeps each row's element (and its swipe state) when rows above it are removed.
+                findChildIndexCallback: (key) => key is ValueKey<String> ? index[key.value] : null,
+                itemBuilder: (_, i) {
+                  final item = items[i];
+                  return NotificationTile(
+                    key: ValueKey(item.id),
+                    item: item,
+                    first: i == 0,
+                    last: i == items.length - 1,
+                    entranceDelay: entranceFor(item.id, base + i),
+                    onTap: () => open(item),
+                    onLongPress: () {
+                      haptics.mediumClick();
+                      showDetail(context, item, toggleFor(item), () => dismiss(item));
+                    },
+                    onToggleRead: toggleFor(item),
+                    onDismiss: () => dismiss(item),
+                  );
+                },
+              ),
+            ),
+          ]),
+        ));
+      }
+      slivers.add(SliverToBoxAdapter(
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(hpad, Spacing.lg, hpad, Spacing.xxxl + MediaQuery.paddingOf(context).bottom),
+          child: Center(
+            child: loadingMore.value
+                ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.4))
+                : msgMore || storedMore
+                    ? AppButton(title: 'Load older', variant: ButtonVariant.ghost, size: ButtonSize.sm, onPressed: loadMore, icon: Icon(LucideIcons.chevronDown, size: 14, color: c.primary))
+                    : const AppText('No older notifications', variant: TextVariant.small, tone: TextTone.muted),
+          ),
+        ),
+      ));
+    }
+
+    return Scaffold(
+      backgroundColor: c.background,
+      appBar: stackAppBar(context, ref, 'Notifications'),
+      body: RefreshIndicator(
+        onRefresh: feed.refresh,
+        color: c.primary,
+        backgroundColor: c.card,
+        child: CustomScrollView(
+          controller: scroll,
+          physics: const AlwaysScrollableScrollPhysics(),
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          scrollCacheExtent: ScrollCacheExtent.pixels(perf.listCacheExtent),
+          slivers: slivers,
+        ),
+      ),
+    );
+  }
+}
+
+/// Bottom sheet with the full text: shown on tap when the row has no in-app destination, and on long-press.
+void showDetail(BuildContext context, NotificationItem item, VoidCallback? onToggleRead, VoidCallback onDismiss) {
+  showAppSheet<void>(
+    context,
+    title: item.title,
+    builder: (ctx) => Consumer(
+      builder: (ctx, ref, _) {
+        final c = ref.watch(colorsProvider);
+        final role = ref.read(roleProvider);
+        final routable = roleTarget(item.link, role) != null;
+        void then(VoidCallback fn) {
+          Navigator.of(ctx).pop();
+          fn();
+        }
+
+        return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           spacing: Spacing.md,
           children: [
@@ -232,185 +519,64 @@ class NotificationsScreen extends HookConsumerWidget {
                 ],
               ),
             ),
-            AppButton(title: 'Close', variant: ButtonVariant.outline, onPressed: () => Navigator.of(ctx).pop()),
-          ],
-        ),
-      );
-    }
-
-    void onItem(NotificationItem item) {
-      haptics.lightClick();
-      items.value = [for (final i in items.value) i.id == item.id ? i.read() : i];
-      final target = roleTarget(item.link, role);
-      if (target != null) {
-        openWebPath(ref, item.link);
-      } else {
-        showDetail(item);
-      }
-    }
-
-    ({Color bg, Color fg, IconData icon, String cta}) kindVisual(NotificationKind kind) => switch (kind) {
-          NotificationKind.message => (bg: isDark ? const Color.fromRGBO(244, 63, 94, 0.2) : Palette.rose[100]!, fg: Palette.rose[isDark ? 400 : 600]!, icon: LucideIcons.messageSquare, cta: 'Reply'),
-          NotificationKind.homeworkDue => (bg: isDark ? const Color.fromRGBO(245, 158, 11, 0.2) : Palette.amber[100]!, fg: Palette.amber[isDark ? 400 : 600]!, icon: LucideIcons.clock, cta: 'Submit'),
-          NotificationKind.testDue => (bg: isDark ? const Color.fromRGBO(59, 130, 246, 0.2) : Palette.blue[100]!, fg: Palette.blue[isDark ? 400 : 600]!, icon: LucideIcons.fileText, cta: 'View'),
-          NotificationKind.result => (bg: isDark ? const Color.fromRGBO(16, 185, 129, 0.2) : Palette.emerald[100]!, fg: Palette.emerald[isDark ? 400 : 600]!, icon: LucideIcons.award, cta: 'Results'),
-          _ => (bg: isDark ? const Color.fromRGBO(99, 102, 241, 0.2) : Palette.indigo[100]!, fg: Palette.indigo[isDark ? 400 : 600]!, icon: LucideIcons.bell, cta: 'Open'),
-        };
-
-    Widget chip(Color bg, Widget child, {double size = 40, double radius = Radii.md}) => Container(
-          width: size,
-          height: size,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(radius)),
-          child: child,
-        );
-
-    final header = Container(
-      padding: const EdgeInsets.all(Spacing.lg),
-      decoration: BoxDecoration(border: Border(bottom: BorderSide(color: c.border, width: 1 / MediaQuery.devicePixelRatioOf(context)))),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: Spacing.md,
-        children: [
-          Row(
-            spacing: Spacing.md,
-            children: [
-              chip(Palette.indigo[600]!, const Icon(LucideIcons.bellRing, size: 20, color: Palette.white)),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const AppText('Notifications', variant: TextVariant.heading),
-                    AppText(unread > 0 ? '$unread unread update${unread == 1 ? '' : 's'}' : 'All caught up', variant: TextVariant.small, tone: TextTone.muted),
-                  ],
-                ),
-              ),
-              if (unread > 0) AppButton(title: 'Mark all read', variant: ButtonVariant.ghost, size: ButtonSize.sm, onPressed: markAllRead, icon: Icon(LucideIcons.checkCheck, size: 14, color: c.primary)),
-            ],
-          ),
-          AppInput(
-            placeholder: 'Search...',
-            value: search.value,
-            onChanged: (v) => search.value = v,
-            left: Icon(LucideIcons.search, size: 16, color: c.mutedForeground),
-            right: search.value.isNotEmpty
-                ? Semantics(
-                    button: true,
-                    label: 'Clear search',
-                    child: GestureDetector(behavior: HitTestBehavior.opaque, onTap: () => search.value = '', child: Padding(padding: const EdgeInsets.all(8), child: Icon(LucideIcons.x, size: 16, color: c.mutedForeground))),
-                  )
-                : null,
-          ),
-          Segmented<_Tab>(
-            scrollable: true,
-            value: tab.value,
-            onChanged: (v) => tab.value = v,
-            options: [
-              SegmentOption(value: _Tab.all, label: 'All', count: all.length),
-              SegmentOption(value: _Tab.unread, label: 'Unread', count: unread),
-              SegmentOption(value: _Tab.messages, label: 'Messages', count: counts.messages),
-              SegmentOption(value: _Tab.academic, label: 'Academic', count: counts.academic),
-              SegmentOption(value: _Tab.announcements, label: 'Announcements', count: counts.announcements),
-            ],
-          ),
-        ],
-      ),
-    );
-
-    Widget list;
-    if (loading.value) {
-      list = const LoadingState(label: 'Loading...');
-    } else if (error.value != null && all.isEmpty) {
-      list = Padding(padding: const EdgeInsets.all(Spacing.lg), child: ErrorState(error: error.value, onRetry: load));
-    } else if (filtered.isEmpty) {
-      list = ListView(
-        padding: const EdgeInsets.fromLTRB(Spacing.lg, Spacing.lg, Spacing.lg, 40),
-        children: [
-          RepaintBoundary(
-            child: CustomPaint(
-            painter: _DashedBorder(color: c.border, radius: Radii.xl),
-            child: Container(
-              padding: const EdgeInsets.all(Spacing.xxl),
-              decoration: BoxDecoration(color: c.card, borderRadius: BorderRadius.circular(Radii.xl)),
-              child: Column(
-                children: [
-                  chip(isDark ? const Color.fromRGBO(99, 102, 241, 0.2) : Palette.indigo[50]!, Icon(LucideIcons.sparkles, size: 26, color: Palette.indigo[500]), size: 56, radius: 20),
-                  const Padding(padding: EdgeInsets.only(top: Spacing.md), child: AppText('All caught up', variant: TextVariant.subheading)),
-                  AppText(search.value.isNotEmpty ? 'No notifications match your search.' : 'New messages and test alerts will appear here.', variant: TextVariant.caption, tone: TextTone.muted, textAlign: TextAlign.center),
-                ],
-              ),
-            ),
-            ),
-          ),
-        ],
-      );
-    } else {
-      list = ListView.separated(
-        padding: const EdgeInsets.fromLTRB(Spacing.lg, Spacing.lg, Spacing.lg, 40),
-        scrollCacheExtent: ScrollCacheExtent.pixels(perf.listCacheExtent),
-        addAutomaticKeepAlives: false,
-        itemCount: filtered.length,
-        separatorBuilder: (_, _) => const SizedBox(height: Spacing.sm),
-        itemBuilder: (_, i) {
-          final item = filtered[i];
-          final v = kindVisual(item.kind);
-          return Tap(
-            key: ValueKey(item.id),
-            onTap: () => onItem(item),
-            haptic: false,
-            child: Container(
-              padding: const EdgeInsets.all(Spacing.md),
-              decoration: BoxDecoration(
-                color: item.isRead ? c.card : (isDark ? const Color.fromRGBO(99, 102, 241, 0.12) : Palette.indigo[50]),
-                border: Border.all(color: item.isRead ? c.cardBorder : (isDark ? Palette.indigo[800]! : Palette.indigo[200]!)),
-                borderRadius: BorderRadius.circular(Radii.lg),
-              ),
-              child: Row(
-                spacing: Spacing.md,
-                children: [
-                  chip(v.bg, Icon(v.icon, size: 18, color: v.fg)),
+            if (routable) AppButton(title: kindVisual(item.kind, ref.read(isDarkProvider)).cta, onPressed: () => then(() => openWebPath(ref, item.link))),
+            Row(
+              spacing: Spacing.sm,
+              children: [
+                if (onToggleRead != null)
                   Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      spacing: 2,
-                      children: [
-                        Row(
-                          spacing: 6,
-                          children: [
-                            Flexible(child: AppText(item.title, variant: TextVariant.label, maxLines: 1)),
-                            // Reminders are excluded from the unread count, so they must not show its dot either.
-                            if (!item.isRead && !item.isReminder) Container(width: 8, height: 8, decoration: BoxDecoration(color: Palette.indigo[600], shape: BoxShape.circle)),
-                          ],
-                        ),
-                        AppText(item.message, variant: TextVariant.caption, tone: TextTone.muted, maxLines: 1),
-                        AppText(formatRelativeTime(item.createdAt), variant: TextVariant.small, tone: TextTone.muted),
-                      ],
+                    child: AppButton(
+                      title: item.isRead ? 'Mark unread' : 'Mark read',
+                      variant: ButtonVariant.outline,
+                      icon: Icon(item.isRead ? LucideIcons.mail : LucideIcons.mailOpen, size: 16, color: c.foreground),
+                      onPressed: () => then(onToggleRead),
                     ),
                   ),
-                  Row(
-                    spacing: 2,
-                    children: [
-                      AppBadge(label: v.cta, tone: BadgeTone.primary),
-                      Icon(LucideIcons.chevronRight, size: 16, color: c.mutedForeground),
-                    ],
-                  ),
-                ],
+                Expanded(
+                  child: AppButton(title: 'Dismiss', variant: ButtonVariant.outline, icon: Icon(LucideIcons.bellOff, size: 16, color: c.foreground), onPressed: () => then(onDismiss)),
+                ),
+              ],
+            ),
+            if (!routable) AppButton(title: 'Close', variant: ButtonVariant.ghost, onPressed: () => Navigator.of(ctx).pop()),
+          ],
+        );
+      },
+    ),
+  );
+}
+
+class _EmptyInbox extends StatelessWidget {
+  final bool searching;
+  final bool isDark;
+  const _EmptyInbox({required this.searching, required this.isDark});
+
+  @override
+  Widget build(BuildContext context) => Consumer(
+        builder: (context, ref, _) {
+          final c = ref.watch(colorsProvider);
+          return RepaintBoundary(
+            child: CustomPaint(
+              painter: _DashedBorder(color: c.border, radius: Radii.xl),
+              child: Container(
+                padding: const EdgeInsets.all(Spacing.xxl),
+                decoration: BoxDecoration(color: c.card, borderRadius: BorderRadius.circular(Radii.xl)),
+                child: Column(
+                  children: [
+                    Container(
+                      width: 56,
+                      height: 56,
+                      decoration: BoxDecoration(color: isDark ? const Color.fromRGBO(99, 102, 241, 0.2) : Palette.indigo[50], borderRadius: BorderRadius.circular(20)),
+                      child: Icon(LucideIcons.sparkles, size: 26, color: Palette.indigo[500]),
+                    ),
+                    const Padding(padding: EdgeInsets.only(top: Spacing.md), child: AppText('All caught up', variant: TextVariant.subheading)),
+                    AppText(searching ? 'No notifications match your search.' : 'New messages and test alerts will appear here.', variant: TextVariant.caption, tone: TextTone.muted, textAlign: TextAlign.center),
+                  ],
+                ),
               ),
             ),
           );
         },
       );
-    }
-
-    return Scaffold(
-      appBar: stackAppBar(context, ref, 'Notifications'),
-      body: AppScreen(
-        scroll: false,
-        padded: false,
-        child: Column(children: [header, Expanded(child: list)]),
-      ),
-    );
-  }
 }
 
 /// RN `borderStyle: 'dashed'` for the empty card.

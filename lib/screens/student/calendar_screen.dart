@@ -9,6 +9,7 @@ import '../../lib/calendar_events.dart';
 import '../../lib/date_utils.dart';
 import '../../shell/role_shell.dart';
 import '../../ui/ui.dart';
+import '../../lib/my_batches.dart';
 
 String? _join(List<String?> parts) {
   final s = parts.where((p) => p != null && p.isNotEmpty).join(' • ');
@@ -31,7 +32,7 @@ int _ms(String s) => DateTime.tryParse(s)?.millisecondsSinceEpoch ?? 0;
 
 Future<List<CalendarEventItem>> _loadEvents(String uid) async {
   final today = getTodayIST();
-  final enr = await supabase.from('enrollments').select('batch_id').eq('student_id', uid).eq('is_active', true);
+  final enr = await studentEnrollmentRows(uid);
   final batchIds = enr.map((e) => e['batch_id'].toString()).toList();
   Future<List<Map<String, dynamic>>> none() async => const [];
   final results = await Future.wait([
@@ -93,7 +94,7 @@ class StudentCalendarScreen extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final uid = ref.watch(profileProvider)!.id;
+    final uid = ref.watch(profileProvider.select((p) => p!.id));
     final res = useAsyncData<List<CalendarEventItem>>(
       () => _loadEvents(uid),
       cacheKey: 'student-calendar:$uid',

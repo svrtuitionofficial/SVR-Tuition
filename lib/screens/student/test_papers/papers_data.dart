@@ -2,6 +2,7 @@ import 'package:intl/intl.dart';
 
 import '../../../core/supabase.dart';
 import '../../../models/models.dart';
+import '../../../lib/my_batches.dart';
 
 /// RN `Paper = TestPaper & { batch?: Batch; submission?: TestSubmission | null }`.
 class Paper {
@@ -42,7 +43,7 @@ class PapersData {
 Future<PapersData> loadPapers(String uid) async {
   final List<Map<String, dynamic>> enr;
   try {
-    enr = await supabase.from('enrollments').select('batch_id').eq('student_id', uid).eq('is_active', true);
+    enr = await studentEnrollmentRows(uid);
   } catch (_) {
     throw Exception('Unable to load test papers right now.');
   }

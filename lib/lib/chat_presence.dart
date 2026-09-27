@@ -3,6 +3,7 @@
 /// A user who turns off "online status" never tracks presence, so nobody can see them online.
 library;
 
+import 'package:flutter/foundation.dart' show setEquals;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -31,9 +32,13 @@ void _acquire(String meId) {
   final ch = supabase.channel('presence:chat', opts: RealtimeChannelConfig(key: meId));
   _channel = ch;
   ch.onPresenceSync((_) {
-    _onlineIds = ch.presenceState().map((s) => s.key).toSet();
+    // One app-wide channel: syncs fire for every join/leave/heartbeat of every user. Only a real change in
+    // the online set reaches the screens (each notify rebuilt a whole chat thread before).
+    final next = ch.presenceState().map((s) => s.key).toSet();
+    if (setEquals(next, _onlineIds)) return;
+    _onlineIds = next;
     for (final l in _listeners.toList()) {
-      l(_onlineIds);
+      l(next);
     }
   }).subscribe((status, [_]) {
     if (status == RealtimeSubscribeStatus.subscribed) _syncTrack();
@@ -46,17 +51,19 @@ void _release() {
   if (_refs > 0 || ch == null) return;
   supabase.removeChannel(ch);
   _channel = null;
+  _lifecycle?.dispose();
+  _lifecycle = null;
   _onlineIds = <String>{};
 }
 
-/// Ids currently online (app in foreground). Pass `broadcast=false` to stay invisible.
-Set<String> usePresence(String meId, bool broadcast) {
-  final ids = useState<Set<String>>(_onlineIds);
+void _usePresence(String meId, bool broadcast, void Function(Set<String>) onChange) {
+  final cb = useRef(onChange);
+  cb.value = onChange;
   useEffect(() {
-    void listener(Set<String> s) => ids.value = s;
+    void listener(Set<String> s) => cb.value(s);
     _acquire(meId);
     _listeners.add(listener);
-    ids.value = _onlineIds;
+    cb.value(_onlineIds);
     return () {
       _listeners.remove(listener);
       _release();
@@ -68,7 +75,20 @@ Set<String> usePresence(String meId, bool broadcast) {
     _syncTrack();
     return null;
   }, [broadcast]);
+}
+
+/// Ids currently online (app in foreground). Pass `broadcast=false` to stay invisible.
+Set<String> usePresence(String meId, bool broadcast) {
+  final ids = useState<Set<String>>(_onlineIds);
+  _usePresence(meId, broadcast, (s) => ids.value = s);
   return ids.value;
+}
+
+/// One peer's online state: the caller rebuilds only when that peer flips, not when anyone else comes or goes.
+bool usePeerOnline(String meId, String peerId, bool broadcast) {
+  final online = useState(_onlineIds.contains(peerId));
+  _usePresence(meId, broadcast, (s) => online.value = s.contains(peerId));
+  return online.value;
 }
 
 class ChatPrivacy {

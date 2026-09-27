@@ -14,6 +14,7 @@ import '../../lib/device_tier.dart';
 import '../../lib/haptics.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
+import '../../lib/my_batches.dart';
 
 class _StudentLite {
   final String id;
@@ -35,15 +36,14 @@ class TutorChatListScreen extends HookConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final c = ref.watch(colorsProvider);
     final isDark = ref.watch(isDarkProvider);
-    final profile = ref.watch(profileProvider);
-    final uid = profile!.id;
+    final uid = ref.watch(profileProvider.select((p) => p!.id));
     final searchQuery = useState('');
 
     final data = useAsyncData<List<_StudentLite>>(
       () async {
         final List<Map<String, dynamic>> batchTutors;
         try {
-          batchTutors = await supabase.from('batch_tutors').select('batch_id').eq('tutor_id', uid);
+          batchTutors = await tutorBatchLinkRows(uid);
         } on PostgrestException {
           return [];
         }

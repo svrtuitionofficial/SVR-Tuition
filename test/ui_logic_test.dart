@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:svr_tuition/lib/avatar_gender.dart';
+import 'package:svr_tuition/lib/payment_status.dart';
 import 'package:svr_tuition/ui/avatar.dart';
 import 'package:svr_tuition/ui/icon.dart';
 
@@ -34,5 +35,20 @@ void main() {
     expect(lucideByName('Trash2'), isNotNull);
     expect(lucideByName('Nope'), isNull);
     expect(lucideIconMap.length, 142);
+  });
+
+  test('payment method labels: tutor cash/offline entries read as such, missing method is UPI', () {
+    expect(paymentMethodLabel('cash'), 'Cash');
+    expect(paymentMethodLabel('GPAY'), 'GPay');
+    expect(paymentMethodLabel(null), 'UPI');
+    expect(paymentMethodLabel('offline'), 'Offline');
+    expect(paymentMethodLabel('neft'), 'Neft');
+  });
+
+  test('only an approved (paid) status counts as paid', () {
+    expect(isPaidLikePaymentStatus('pending'), isFalse);
+    expect(isPaidLikePaymentStatus('paid'), isTrue);
+    expect(isPaidLikePaymentStatus('confirmed'), isTrue);
+    expect(isPaidLikePaymentStatus('failed'), isFalse);
   });
 }

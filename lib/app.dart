@@ -6,10 +6,12 @@ import 'package:flutter/services.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import 'auth/auth_provider.dart';
+import 'core/disk_cache.dart';
 import 'core/env.dart';
 import 'core/storage.dart';
 import 'core/supabase.dart';
 import 'lib/background_sync.dart';
+import 'lib/device_profile.dart';
 import 'lib/offline_queue.dart';
 import 'lib/push.dart';
 import 'lib/upi_payment.dart';
@@ -45,7 +47,8 @@ class SvrApp extends ConsumerWidget {
       systemNavigationBarIconBrightness: theme.isDark ? Brightness.light : Brightness.dark,
     ));
 
-    final materialTheme = buildMaterialTheme(c, theme.isDark);
+    final liteMotion = ref.watch(perfProvider.select((b) => b.level == PerfLevel.lite));
+    final materialTheme = buildMaterialTheme(c, theme.isDark, liteMotion: liteMotion);
     if (!configured) {
       return MaterialApp(
         title: 'SVR Tuition',
@@ -96,6 +99,7 @@ class _ShellState extends ConsumerState<_Shell> with WidgetsBindingObserver {
   StreamSubscription<Uri>? _linkSub;
   bool _upiResumeChecked = false;
   bool _syncRegistered = false;
+  int _profileRefreshedAt = 0;
 
   @override
   void initState() {
@@ -103,6 +107,7 @@ class _ShellState extends ConsumerState<_Shell> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     flushOfflineQueue().catchError((_) => const FlushResult(sent: 0, failed: 0, remaining: 0));
     Storage.pruneCache(StorageKeys.cachePrefix, _cacheMaxAge).catchError((_) => 0);
+    DiskCache.prune(_cacheMaxAge).catchError((_) => 0);
 
     // Push notification taps → navigate by the payload url (same deep links the web push used).
     _pushSub = pushOpenedUrls.listen((url) => openWebPath(ref, url));
@@ -139,7 +144,12 @@ class _ShellState extends ConsumerState<_Shell> with WidgetsBindingObserver {
         if (exp > 0 && exp - DateTime.now().millisecondsSinceEpoch <= 5 * 60 * 1000) await supabase.auth.refreshSession();
       } catch (_) {}
       // Pick up admin changes (deactivation, suspension, payment lock) made while the app was backgrounded.
-      ref.read(authProvider.notifier).refreshProfile().catchError((_) => null);
+      // Android reports a resume for every notification-shade dismiss and screen-on; once per 5 min is plenty.
+      final now = DateTime.now().millisecondsSinceEpoch;
+      if (now - _profileRefreshedAt > 5 * 60 * 1000) {
+        _profileRefreshedAt = now;
+        ref.read(authProvider.notifier).refreshProfile().catchError((_) => null);
+      }
       flushOfflineQueue().catchError((_) => const FlushResult(sent: 0, failed: 0, remaining: 0));
       rejoinRealtime();
     }();

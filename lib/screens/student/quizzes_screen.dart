@@ -7,6 +7,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../../auth/auth_provider.dart';
 import '../../core/supabase.dart';
 import '../../hooks/use_async_data.dart';
+import '../../hooks/use_windowed.dart';
 import '../../models/functions.dart';
 import '../../shell/role_shell.dart';
 import '../../theme/theme.dart';
@@ -21,7 +22,7 @@ class StudentQuizzesScreen extends HookConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final c = ref.watch(colorsProvider);
     final isDark = ref.watch(isDarkProvider);
-    final uid = ref.watch(profileProvider)!.id;
+    final uid = ref.watch(profileProvider.select((p) => p!.id));
     final res = useAsyncData<List<StudentQuiz>>(
       () async {
         final rows = await supabase.rpc('student_quizzes');
@@ -35,6 +36,8 @@ class StudentQuizzesScreen extends HookConsumerWidget {
     final data = res.data;
     final open = useMemoized(() => (data ?? const <StudentQuiz>[]).where((q) => q.submittedAt == null).toList(), [data]);
     final done = useMemoized(() => (data ?? const <StudentQuiz>[]).where((q) => q.submittedAt != null).toList(), [data]);
+    // Completed quizzes only ever grow: mount a page at a time.
+    final doneRows = useWindowed(done);
 
     Widget microChip(List<Widget> children) => Container(
           padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
@@ -240,7 +243,8 @@ class StudentQuizzesScreen extends HookConsumerWidget {
                         spacing: Spacing.sm,
                         children: [
                           sectionHead('COMPLETED', AppBadge(label: '${done.length}')),
-                          for (final q in done) KeyedSubtree(key: ValueKey(q.id), child: quizCard(q)),
+                          for (final q in doneRows.visible) KeyedSubtree(key: ValueKey(q.id), child: quizCard(q)),
+                          ShowMore(remaining: doneRows.remaining, pageSize: doneRows.pageSize, onTap: doneRows.showMore),
                         ],
                       ),
                     ),

@@ -23,6 +23,7 @@ import '../../models/models.dart';
 import '../../shell/role_shell.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
+import '../../lib/my_batches.dart';
 
 enum _Tab { create, tests }
 
@@ -291,7 +292,7 @@ class TutorQuizBuilderScreen extends HookConsumerWidget {
 
     final data = useAsyncData<_Data>(
       () async {
-        final links = await supabase.from('batch_tutors').select('batch_id').eq('tutor_id', uid);
+        final links = await tutorBatchLinkRows(uid);
         final ids = links.map((l) => l['batch_id'] as String).toList();
         if (ids.isEmpty) return const _Data(ready: true, batches: [], quizzes: [], rows: []);
         final batchesF = supabase.from('batches').select('id, name, subject').inFilter('id', ids).eq('is_active', true).order('name', ascending: true);

@@ -173,7 +173,7 @@ class StudentAttendanceScreen extends HookConsumerWidget {
     final c = ref.watch(colorsProvider);
     final perf = ref.watch(perfProvider);
     final layout = useLayout();
-    final uid = ref.watch(profileProvider)!.id;
+    final uid = ref.watch(profileProvider.select((p) => p!.id));
     final res = useAsyncData<_Data>(
       () => _loadAttendance(uid),
       cacheKey: 'student-attendance:$uid',

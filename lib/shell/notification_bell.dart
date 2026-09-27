@@ -140,7 +140,7 @@ class _Badge extends HookWidget {
       if (!reduced) controller.forward();
       return null;
     }, [controller, reduced]);
-    final t = useAnimation(CurvedAnimation(parent: controller, curve: Curves.easeOutBack));
+    final t = useCurved(controller, Curves.easeOutBack);
     return Transform.scale(
       scale: 0.5 + 0.5 * t,
       child: Container(

@@ -144,7 +144,8 @@ DeviceProfile _profile = DeviceProfile.unknown;
 DeviceProfile get deviceProfile => _profile;
 PerfBudget get perfBudget => _profile.budget;
 
-/// Call once at startup, after [initDeviceTier]. Cheap: device_info + one battery read.
+/// Call once at startup. One device_info round trip; the battery-saver read happens after the first frame
+/// in [DeviceProfileNotifier] so it never gates the splash.
 Future<void> initDeviceProfile() async {
   var ramGb = 4.0;
   var cores = Platform.numberOfProcessors;
@@ -164,6 +165,7 @@ Future<void> initDeviceProfile() async {
       tablet = i.model.toLowerCase().contains('ipad');
     }
   } catch (_) {}
+  deviceTier = tierFor(ramGb: ramGb, lowRam: lowRam);
   var refresh = 60.0;
   try {
     final views = WidgetsBinding.instance.platformDispatcher.views;
@@ -173,14 +175,15 @@ Future<void> initDeviceProfile() async {
       tablet = tablet || size.shortestSide >= 600;
     }
   } catch (_) {}
-  var saver = false;
-  try {
-    saver = await Battery().isInBatterySaveMode.timeout(const Duration(milliseconds: 400), onTimeout: () => false);
-  } catch (_) {}
   final reduce = SchedulerBinding.instance.platformDispatcher.accessibilityFeatures.disableAnimations;
-  _profile = DeviceProfile(tier: deviceTier, ramGb: ramGb, cores: cores, osVersion: os, isLowRamDevice: lowRam, isTablet: tablet, refreshRate: refresh, batterySaver: saver, reduceMotion: reduce);
-  // Decoded-image cache sized for the phone, not Flutter's 100 MB default.
-  final b = _profile.budget;
+  _profile = DeviceProfile(tier: deviceTier, ramGb: ramGb, cores: cores, osVersion: os, isLowRamDevice: lowRam, isTablet: tablet, refreshRate: refresh, batterySaver: false, reduceMotion: reduce);
+  applyImageCacheBudget();
+}
+
+/// Decoded-image cache sized for the phone, not Flutter's 100 MB default. Idempotent; re-applied when the
+/// budget changes live (battery saver).
+void applyImageCacheBudget() {
+  final b = perfBudget;
   PaintingBinding.instance.imageCache
     ..maximumSizeBytes = b.imageCacheBytes
     ..maximumSize = b.imageCacheEntries;
@@ -203,6 +206,7 @@ class DeviceProfileNotifier extends Notifier<DeviceProfile> {
       sub = Battery().onBatteryStateChanged.listen((_) => refresh());
     } catch (_) {}
     poll = Timer.periodic(const Duration(minutes: 2), (_) => refresh());
+    refresh(); // first read, off the startup critical path
     final observer = _A11yObserver(() {
       final reduce = SchedulerBinding.instance.platformDispatcher.accessibilityFeatures.disableAnimations;
       if (reduce != state.reduceMotion) state = state.copyWith(reduceMotion: reduce);
@@ -230,6 +234,7 @@ final deviceProfileProvider = NotifierProvider<DeviceProfileNotifier, DeviceProf
 final perfProvider = Provider<PerfBudget>((ref) {
   final b = ref.watch(deviceProfileProvider).budget;
   _profile = ref.read(deviceProfileProvider);
+  applyImageCacheBudget();
   return b;
 });
 

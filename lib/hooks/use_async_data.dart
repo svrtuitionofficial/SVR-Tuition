@@ -4,6 +4,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:go_router/go_router.dart';
 
+import '../core/disk_cache.dart';
 import '../core/retry.dart';
 import '../core/storage.dart';
 import '../lib/device_tier.dart';
@@ -28,6 +29,22 @@ void _memSet(String key, _Entry entry) {
 
 /// Sign-out: the next account must not paint the previous account's screens.
 void clearMemoryCache() => _mem.clear();
+
+// One network call per cacheKey at a time: five parent tabs mounting `useLinkedStudents` share one request
+// instead of five; a resume storm across live tabs collapses the same way.
+final _inflight = <String, Future<Object?>>{};
+
+/// Runs [fetch] unless a fetch for [key] is already in flight, in which case its future is shared.
+Future<T> sharedInflight<T>(String key, Future<T> Function() fetch) {
+  // Block body on purpose: `() => _inflight.remove(key)` would hand whenComplete the very future being
+  // completed (Map.remove returns it), and whenComplete waits on a returned future — a self-deadlock.
+  return (_inflight[key] ??= fetch().whenComplete(() {
+    _inflight.remove(key);
+  })).then((v) => v as T);
+}
+
+// A refocus/resume within this window paints the cached data and skips the round trip.
+const _freshFor = 30 * 1000;
 
 String _memKey(String k) => '${StorageKeys.cachePrefix}$k';
 
@@ -93,8 +110,10 @@ AsyncData<T> useAsyncData<T>(
   void persist(String key, T value) {
     final entry = _Entry(DateTime.now().millisecondsSinceEpoch, encode != null ? encode(value) : value);
     _memSet(_memKey(key), entry);
-    Storage.setJSON(_memKey(key), entry.toJson());
+    DiskCache.set(_memKey(key), entry.toJson());
   }
+
+  Future<T> fetchShared() => cacheKey == null ? fetcherRef.value() : sharedInflight(cacheKey, fetcherRef.value);
 
   final run = useCallback((bool isRefresh) async {
     if (!enabled) return;
@@ -105,7 +124,7 @@ AsyncData<T> useAsyncData<T>(
       loading.value = true;
     }
     try {
-      final result = await fetcherRef.value();
+      final result = await fetchShared();
       if (!mounted() || id != runId.value) return;
       data.value = result;
       error.value = null;
@@ -117,8 +136,8 @@ AsyncData<T> useAsyncData<T>(
       if (cacheKey != null && isNetworkError(e)) {
         var cached = _mem[_memKey(cacheKey)];
         if (cached == null) {
-          final raw = await Storage.getJSON<Map<String, dynamic>?>(_memKey(cacheKey), null);
-          if (raw != null) cached = _Entry((raw['at'] as num?)?.toInt() ?? 0, raw['value']);
+          final raw = await DiskCache.get(_memKey(cacheKey));
+          if (raw is Map) cached = _Entry((raw['at'] as num?)?.toInt() ?? 0, raw['value']);
         }
         if (cached != null) {
           final v = dec(cached.value);
@@ -154,8 +173,8 @@ AsyncData<T> useAsyncData<T>(
     }
     () async {
       if (cacheKey != null && hit == null) {
-        final raw = await Storage.getJSON<Map<String, dynamic>?>(_memKey(cacheKey), null);
-        if (raw != null && !cancelled && mounted()) {
+        final raw = await DiskCache.get(_memKey(cacheKey));
+        if (raw is Map && !cancelled && mounted()) {
           final entry = _Entry((raw['at'] as num?)?.toInt() ?? 0, raw['value']);
           final v = dec(entry.value);
           if (v != null) {
@@ -172,18 +191,46 @@ AsyncData<T> useAsyncData<T>(
     return () => cancelled = true;
   }, [run, cacheKey]);
 
+  // Skip the round trip when the cached copy is seconds old (tab A → B → A, or a notification-shade dismiss
+  // that Android reports as a resume). A submission on a child screen still refetches: its own write updates
+  // the cache's `at`, and the parent's entry is older than the window by the time the user is back.
+  bool fresh() {
+    final e = cacheKey == null ? null : _mem[_memKey(cacheKey)];
+    return e != null && DateTime.now().millisecondsSinceEpoch - e.at < _freshFor;
+  }
+
+  // Tab bodies stay mounted in the shell's IndexedStack, so without this every hook on every visited tab
+  // refetched on each foreground (≈28 requests per resume for a student), not just the visible one.
+  final ownPath = useMemoized(() {
+    try {
+      return GoRouter.of(ctx).routerDelegate.currentConfiguration.uri.path;
+    } catch (_) {
+      return null; // not under a GoRouter (tests / previews): always "visible"
+    }
+  });
+  bool visible() {
+    if (ownPath == null) return true;
+    try {
+      return GoRouter.of(ctx).routerDelegate.currentConfiguration.uri.path == ownPath;
+    } catch (_) {
+      return true;
+    }
+  }
+
   // Focus revalidation: when the app returns to the foreground, silently refetch (RN useFocusEffect + refetchOnFocus).
   useOnAppResume(() {
-    if (refetchOnFocus && hydrated.value) run(false);
+    if (refetchOnFocus && hydrated.value && visible() && !fresh()) run(false);
   });
   // RN useFocusEffect: also refetch when this screen becomes the visible route again (tab switch back,
   // or a pushed screen popping) so a submission made on a child screen shows up on return.
   useRouteRefocus(() {
-    if (refetchOnFocus && hydrated.value) run(false);
+    if (refetchOnFocus && hydrated.value && !fresh()) run(false);
   });
 
   final setData = useCallback((T? Function(T? prev) next) {
     final value = next(data.value);
+    // Patchers return the same instance when nothing changed: skip the rebuild and the disk write.
+    if (identical(value, data.value)) return;
     data.value = value;
     final key = cacheKeyRef.value;
     if (key != null && value != null) persist(key, value);
@@ -218,6 +265,14 @@ class _ResumeObserver extends WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) onResume();
+  }
+
+  // Android trim-memory: drop the screen LRU and decoded images rather than be killed. Disk copies remain,
+  // so the next paint of each screen hydrates from file instead of showing a spinner.
+  @override
+  void didHaveMemoryPressure() {
+    _mem.clear();
+    PaintingBinding.instance.imageCache.clear();
   }
 }
 

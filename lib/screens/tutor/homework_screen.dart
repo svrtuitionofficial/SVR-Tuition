@@ -18,6 +18,7 @@ import '../../lib/upload.dart';
 import '../../models/models.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
+import '../../lib/my_batches.dart';
 
 enum _DueFilter { all, upcoming, overdue, undated }
 
@@ -110,13 +111,16 @@ class TutorHomeworkScreen extends HookConsumerWidget {
 
     final data = useAsyncData<_Data>(
       () async {
-        final batchTutors = await supabase.from('batch_tutors').select('batch_id').eq('tutor_id', uid);
+        final batchTutors = await tutorBatchLinkRows(uid);
         if (batchTutors.isEmpty) return const _Data(batches: [], homework: [], studentsByBatch: {});
         final batchIds = batchTutors.map((bt) => bt['batch_id'] as String).toList();
         final results = await Future.wait([
           supabase.from('batches').select('*').inFilter('id', batchIds).eq('is_active', true),
           supabase.from('homework').select('*').inFilter('batch_id', batchIds).order('due_date', ascending: false),
           supabase.from('enrollments').select('batch_id, student_id').inFilter('batch_id', batchIds).eq('is_active', true),
+          // Same rows as "submissions of these batches' homework", filtered by batch through the join: runs in
+          // this round instead of after it, and the URL no longer grows with every homework id ever set.
+          supabase.from('homework_submissions').select('homework_id, homework:homework_id!inner(batch_id)').inFilter('homework.batch_id', batchIds),
         ]);
         final batches = results[0].map(Batch.fromJson).toList();
         final homeworkData = results[1].map(Homework.fromJson).toList();
@@ -142,7 +146,7 @@ class TutorHomeworkScreen extends HookConsumerWidget {
         }
         if (homeworkData.isEmpty) return _Data(batches: batches, homework: const [], studentsByBatch: studentsByBatch);
         final batchMap = {for (final b in batches) b.id: b};
-        final submissions = await supabase.from('homework_submissions').select('homework_id').inFilter('homework_id', homeworkData.map((h) => h.id).toList());
+        final submissions = results[3];
         final counts = <String, int>{};
         for (final s in submissions) {
           final id = s['homework_id'] as String;

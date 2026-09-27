@@ -14,9 +14,10 @@ import '../../models/exam.dart';
 import '../../shell/role_shell.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
+import '../../lib/my_batches.dart';
 
 Future<List<Exam>> _loadExams(String uid) async {
-  final enr = await supabase.from('enrollments').select('batch_id').eq('student_id', uid).eq('is_active', true);
+  final enr = await studentEnrollmentRows(uid);
   final ids = enr.map((e) => e['batch_id'].toString()).toList();
   if (ids.isEmpty) return const [];
   final [b, e] = await Future.wait([
@@ -43,7 +44,7 @@ class StudentExamsScreen extends HookConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final c = ref.watch(colorsProvider);
     final isDark = ref.watch(isDarkProvider);
-    final uid = ref.watch(profileProvider)!.id;
+    final uid = ref.watch(profileProvider.select((p) => p!.id));
     final res = useAsyncData<List<Exam>>(
       () => _loadExams(uid),
       cacheKey: 'student-exams:$uid',

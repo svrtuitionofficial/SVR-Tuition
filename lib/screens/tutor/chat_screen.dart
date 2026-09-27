@@ -8,12 +8,12 @@ import 'package:uuid/uuid.dart';
 import '../../auth/auth_provider.dart';
 import '../../auth/roles.dart';
 import '../../components/chat/conversation_view.dart';
+import '../../components/chat/use_chat_thread.dart';
 import '../../core/api.dart';
 import '../../core/supabase.dart';
 import '../../lib/chat_presence.dart';
 import '../../lib/device_profile.dart';
 import '../../lib/haptics.dart';
-import '../../lib/monitoring.dart';
 import '../../lib/offline_queue.dart';
 import '../../lib/upload.dart';
 import '../../theme/theme.dart';
@@ -43,8 +43,6 @@ class TutorChatScreen extends HookConsumerWidget {
     final profile = ref.watch(profileProvider)!;
     final me = profile.id;
     final toast = ref.read(toastProvider);
-    final messages = useState<List<ChatMessage>>(const []);
-    final loading = useState(true);
     final uploading = useState(false);
     final name = studentName ?? 'Student';
     final firstName = studentName?.split(' ').first ?? 'the student';
@@ -54,75 +52,33 @@ class TutorChatScreen extends HookConsumerWidget {
     final myReceipts = profile.showReadReceipts;
     final myOnline = profile.showOnlineStatus;
     // Lite budget: still receive presence, but skip broadcasting our own heartbeat.
-    final online = usePresence(me, myOnline && ref.watch(perfProvider.select((p) => p.presenceBroadcast)));
-    final peerOnline = myOnline && peerPrivacy.onlineStatus ? online.contains(studentId) : null;
-
-    void setMessages(List<ChatMessage> Function(List<ChatMessage> prev) fn) => messages.value = fn(messages.value);
+    // Single-peer presence: the thread rebuilds only when this student comes online or leaves.
+    final studentOnline = usePeerOnline(me, studentId, myOnline && ref.watch(perfProvider.select((p) => p.presenceBroadcast)));
+    final peerOnline = myOnline && peerPrivacy.onlineStatus ? studentOnline : null;
 
     final markDelivered = useCallback(() {
       supabase.from('messages').update({'delivered_at': _nowIso()}).eq('sender_id', studentId).eq('receiver_id', me).isFilter('delivered_at', null).then((_) {}, onError: (_) {});
     }, [me, studentId]);
 
-    final loadMessages = useCallback(() async {
-      try {
-        final data = await supabase
-            .from('messages')
-            // '*' (not a column list) so deleted_at is picked up when present without failing on databases that lack it.
-            .select('*')
-            .or('and(sender_id.eq.$me,receiver_id.eq.$studentId),and(sender_id.eq.$studentId,receiver_id.eq.$me)')
-            .order('created_at', ascending: false)
-            .limit(60);
-        if (!context.mounted) return;
-        messages.value = data.map(ChatMessage.fromJson).toList().reversed.toList();
-        loading.value = false;
-      } catch (e, st) {
-        captureException(e, stack: st);
-        toast.error('Failed to load messages');
-        loading.value = false;
-      }
-    }, [me, studentId]);
-
-    // Only the newest 60 messages are fetched; pull-to-refresh walks further back instead of re-reading
-    // the same page, so older history is reachable at all.
-    final noMoreHistory = useRef(false);
-    final loadEarlier = useCallback(() async {
-      final oldest = messages.value.firstOrNull?.createdAt;
-      if (oldest == null || oldest.isEmpty) {
-        await loadMessages();
-        return;
-      }
-      if (noMoreHistory.value) return;
-      try {
-        final data = await supabase
-            .from('messages')
-            .select('*')
-            .or('and(sender_id.eq.$me,receiver_id.eq.$studentId),and(sender_id.eq.$studentId,receiver_id.eq.$me)')
-            .lt('created_at', oldest)
-            .order('created_at', ascending: false)
-            .limit(60);
-        if (!context.mounted) return;
-        if (data.isEmpty) {
-          noMoreHistory.value = true;
-          toast.info('You have reached the start of this conversation');
-          return;
-        }
-        final known = messages.value.map((m) => m.id).toSet();
-        final older = data.map(ChatMessage.fromJson).toList().reversed.where((m) => !known.contains(m.id)).toList();
-        setMessages((prev) => [...older, ...prev]);
-      } catch (e, st) {
-        captureException(e, stack: st);
-        toast.error('Failed to load earlier messages');
-      }
-    }, [me, studentId, loadMessages]);
-
     final markMessagesAsRead = useCallback(() {
       supabase.from('messages').update({'is_read': true}).eq('sender_id', studentId).eq('receiver_id', me).eq('is_read', false).then((_) {}, onError: (_) {});
     }, [me, studentId]);
 
+    // Cached thread paints instantly; older history pages in on scroll. Delivery/read stamps only go out when
+    // the fetched page actually holds something from the student to stamp.
+    final thread = useChatThread(
+      me,
+      studentId,
+      onPage: (page) {
+        final fromStudent = page.where((m) => m.senderId == studentId);
+        if (fromStudent.any((m) => m.deliveredAt == null || m.deliveredAt!.isEmpty)) markDelivered();
+        if (fromStudent.any((m) => !m.isRead)) markMessagesAsRead();
+      },
+      onError: () => toast.error('Failed to load messages'),
+    );
+    final setMessages = thread.update;
+
     useEffect(() {
-      loadMessages();
-      markDelivered();
-      markMessagesAsRead();
       final channel = supabase
           .channel('tutor_messages:$me:$studentId')
           .onPostgresChanges(
@@ -154,7 +110,7 @@ class TutorChatScreen extends HookConsumerWidget {
       return () {
         supabase.removeChannel(channel);
       };
-    }, [me, studentId, loadMessages, markDelivered, markMessagesAsRead]);
+    }, [me, studentId, markDelivered, markMessagesAsRead]);
 
     // Offline queue: resolve/fail optimistic bubbles once the queued POST replays.
     useEffect(() {
@@ -284,8 +240,11 @@ class TutorChatScreen extends HookConsumerWidget {
         peer: ConversationPeer(id: studentId, name: name, email: studentEmail, roleLabel: 'Student'),
         peerOnline: peerOnline,
         readReceipts: myReceipts && peerPrivacy.readReceipts,
-        messages: messages.value,
-        loading: loading.value,
+        messages: thread.messages,
+        loading: thread.loading,
+        hasMore: thread.hasMore,
+        loadingOlder: thread.loadingOlder,
+        onLoadOlder: thread.loadOlder,
         quickPrompts: _tutorQuickPrompts,
         accent: Palette.amber[600]!,
         emptyCopy: EmptyCopy(title: 'Start a conversation', subtitle: 'Send a message or study resource to $firstName.'),
@@ -294,9 +253,10 @@ class TutorChatScreen extends HookConsumerWidget {
         onRetry: retryMessage,
         onDiscard: discardFailedMessage,
         onDeleteForEveryone: deleteForEveryone,
-        onRefresh: loadEarlier,
+        onRefresh: thread.reload,
         sending: uploading.value,
-        onBack: () => context.pop(),
+        // Cold-start deep link (push tap): nothing to pop, fall back to the chat list.
+        onBack: () => context.canPop() ? context.pop() : context.go('/tutor/chat'),
       ),
     );
   }

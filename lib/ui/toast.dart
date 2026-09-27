@@ -86,14 +86,14 @@ class _ToastCard extends HookConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final isDark = ref.watch(isDarkProvider);
-    final perf = ref.watch(perfProvider);
+    final perf = ref.watch(perfProvider.select((p) => (motionScale: p.motionScale, shadows: p.shadows)));
     final instant = useReducedMotion() || perf.motionScale == 0;
     final controller = useAnimationController(duration: Duration(milliseconds: (420 * perf.motionScale).round()), initialValue: instant ? 1 : 0);
     useEffect(() {
       if (!instant) controller.forward();
       return null;
     }, [controller, instant]);
-    final t = useAnimation(CurvedAnimation(parent: controller, curve: fluidCurve));
+    final t = useCurved(controller, fluidCurve);
 
     final (bg, fg, border) = switch (item.kind) {
       ToastKind.success => (isDark ? const Color(0xff052e1c) : Palette.emerald[50]!, isDark ? Palette.emerald[400]! : Palette.emerald[700]!, isDark ? const Color(0xff065f46) : Palette.emerald[200]!),

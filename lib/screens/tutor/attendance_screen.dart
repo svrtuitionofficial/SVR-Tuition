@@ -21,6 +21,7 @@ import '../../models/enums.dart';
 import '../../shell/role_shell.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
+import '../../lib/my_batches.dart';
 
 typedef _Row = Map<String, dynamic>;
 
@@ -75,7 +76,7 @@ class TutorAttendanceScreen extends HookConsumerWidget {
     final c = ref.watch(colorsProvider);
     final isDark = ref.watch(isDarkProvider);
     final toast = ref.read(toastProvider);
-    final userId = ref.watch(profileProvider)!.id;
+    final userId = ref.watch(profileProvider.select((p) => p!.id));
     final today = useMemoized(getTodayIST, const []);
 
     final batches = useState<List<Batch>>(const []);
@@ -103,7 +104,7 @@ class TutorAttendanceScreen extends HookConsumerWidget {
       loading.value = true;
       List<_Row> batchTutors;
       try {
-        batchTutors = await supabase.from('batch_tutors').select('batch_id').eq('tutor_id', userId);
+        batchTutors = await tutorBatchLinkRows(userId);
       } catch (_) {
         toast.error('Unable to load your batch links');
         if (mounted()) loading.value = false;
@@ -865,7 +866,7 @@ class _AbsentAlertSheet extends HookConsumerWidget {
       var lastError = '';
       for (final s in targets) {
         try {
-          await api<Object?>('/api/notifications/send', body: {'title': 'Absence alert', 'message': absenceText(s), 'recipients': 'family:${s.id}', 'type': 'class', 'priority': 'high'});
+          await api<Object?>('/api/notifications/send', body: {'title': 'Absence alert', 'message': absenceText(s), 'recipients': 'family:${s.id}', 'type': 'class', 'priority': 'high', 'link': '/student/attendance'});
           sent.add(s.id);
         } catch (e) {
           lastError = errorMessage(e, 'Request failed');

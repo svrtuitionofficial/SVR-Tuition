@@ -30,10 +30,14 @@ String startUploadJob(String name, int totalBytes, [void Function()? cancel]) {
 void updateUploadJob(String id, int bytesSent, int totalBytes) {
   final j = _jobs[id];
   if (j == null) return;
+  // 64 KB chunks → ~320 emits for a 20 MB PDF; the banner only shows whole percent, so emit on those.
+  final before = _pct(j);
   j.bytesSent = bytesSent;
   j.totalBytes = totalBytes != 0 ? totalBytes : j.totalBytes;
-  _emit();
+  if (_pct(j) != before) _emit();
 }
+
+int _pct(UploadJob j) => j.totalBytes <= 0 ? 0 : (j.bytesSent * 100 ~/ j.totalBytes).clamp(0, 100);
 
 void finishUploadJob(String id) {
   if (_jobs.remove(id) != null) _emit();

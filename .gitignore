@@ -61,3 +61,8 @@ android/app/google-services.json
 google-services*.json
 *firebase-adminsdk*.json
 *.der
+
+# Code intelligence & knowledge graphs
+.codegraph/
+graphify-out/
+

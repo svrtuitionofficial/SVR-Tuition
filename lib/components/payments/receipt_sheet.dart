@@ -11,6 +11,7 @@ import 'package:printing/printing.dart';
 import '../../lib/date_utils.dart';
 import '../../lib/receipt.dart';
 import '../../lib/share.dart';
+import '../../lib/images.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
 
@@ -168,7 +169,7 @@ class ReceiptSheet extends ConsumerWidget {
                 height: 48,
                 clipBehavior: Clip.antiAlias,
                 decoration: BoxDecoration(color: Palette.white, shape: BoxShape.circle, border: Border.all(color: const Color(0xff38bdf8), width: 2)),
-                child: Image.asset('assets/svr-logo.jpeg', fit: BoxFit.cover),
+                child: Image.asset('assets/svr-logo.jpeg', fit: BoxFit.cover, cacheWidth: cacheWidthFor(context, 48)),
               ),
               Expanded(
                 child: Column(

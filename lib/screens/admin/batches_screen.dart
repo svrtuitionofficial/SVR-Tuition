@@ -65,7 +65,13 @@ class _Form {
 
 const _steps = ['Details', 'Mentor', 'Students', 'Review'];
 
+/// Starts [f] now; a failure resolves to null instead of surfacing as an unhandled async error before it is awaited.
+Future<List<_Row>?> _settle(Future<List<_Row>> f) => f.then<List<_Row>?>((v) => v, onError: (_) => null);
+
 Future<_Data> _loadData() async {
+  // Active tutor/student lists do not depend on the batch chain: in flight alongside it (were 2 trailing round trips).
+  final tutorsF = _settle(supabase.from('profiles').select('id, full_name, email').eq('role', 'tutor').eq('is_active', true));
+  final studentsF = _settle(supabase.from('profiles').select('id, full_name, email').eq('role', 'student').eq('is_active', true));
   List<_Row> batchRows;
   try {
     batchRows = await supabase.from('batches').select('id, name, subject, description, capacity, schedule, is_active, created_at').order('created_at', ascending: false);
@@ -98,18 +104,8 @@ Future<_Data> _loadData() async {
       } catch (_) {}
     }
   }
-  List<_Row> tutorsRes;
-  List<_Row> studentsRes;
-  try {
-    tutorsRes = await supabase.from('profiles').select('id, full_name, email').eq('role', 'tutor').eq('is_active', true);
-  } catch (_) {
-    throw Exception('Failed to fetch tutors');
-  }
-  try {
-    studentsRes = await supabase.from('profiles').select('id, full_name, email').eq('role', 'student').eq('is_active', true);
-  } catch (_) {
-    throw Exception('Failed to fetch students');
-  }
+  final tutorsRes = await tutorsF ?? (throw Exception('Failed to fetch tutors'));
+  final studentsRes = await studentsF ?? (throw Exception('Failed to fetch students'));
   // Count only enrollments of students who still have an active profile: the roster screen and the edit
   // wizard both drop deactivated students, so counting them here gave one batch three different numbers.
   final activeStudentIds = studentsRes.map((s) => s['id'] as String).toSet();

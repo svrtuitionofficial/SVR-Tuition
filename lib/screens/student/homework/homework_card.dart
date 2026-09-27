@@ -44,6 +44,7 @@ class HomeworkCard extends ConsumerWidget {
     }
 
     return Reveal(
+      once: 'hw-${hw.id}',
       delay: (index < 6 ? index : 6) * 45,
       // List row with its own decoration: isolate its raster from the entrance animation and neighbours.
       child: RepaintBoundary(
@@ -258,7 +259,8 @@ class _SubmissionBox extends ConsumerWidget {
                     const Icon(LucideIcons.circleAlert, size: 15, color: Color(0xFFE11D48))
                   else
                     const Icon(LucideIcons.circleCheck, size: 15, color: Color(0xFF059669)),
-                  AppText(statusText, fontSize: 11.5, fontWeight: FontWeight.w700, color: statusColor),
+                  // Flexible: a Wrap child gets the full row width at most; at 1.6x text on 320 dp the status wraps.
+                  Flexible(child: AppText(statusText, fontSize: 11.5, fontWeight: FontWeight.w700, color: statusColor)),
                 ],
               ),
               Row(

@@ -18,6 +18,7 @@ import '../../lib/upload.dart';
 import '../../models/models.dart' hide FileEntityType, allowedExtensions, fileSizeLimits, maxFilesPerEntity;
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
+import '../../lib/my_batches.dart';
 
 enum _TestType { hometest, tuition }
 
@@ -95,7 +96,7 @@ class TutorTestPapersScreen extends HookConsumerWidget {
 
     final base = useAsyncData<_Base>(
       () async {
-        final batchTutors = await supabase.from('batch_tutors').select('batch_id').eq('tutor_id', uid);
+        final batchTutors = await tutorBatchLinkRows(uid);
         var batches = <Batch>[];
         var students = <Profile>[];
         if (batchTutors.isNotEmpty) {
@@ -175,7 +176,9 @@ class TutorTestPapersScreen extends HookConsumerWidget {
       } finally {
         if (context.mounted) papersLoading.value = false;
       }
-    }, [uid, viewMode.value, assignmentMode.value, selectedBatch.value, selectedStudent.value]);
+      // Keyed on what the query actually reads: the default "all" view ignores batch/student, and seeding those
+      // from the base data on first load re-ran the paper + submission queries a second time.
+    }, [uid, viewMode.value == _ViewMode.filtered ? '${assignmentMode.value}:${selectedBatch.value}:${selectedStudent.value}' : 'all']);
 
     useEffect(() {
       fetchTestPapers();

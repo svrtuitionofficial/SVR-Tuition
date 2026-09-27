@@ -1,12 +1,14 @@
 import 'dart:async';
 
 import 'package:app_links/app_links.dart';
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_web_auth_2/flutter_web_auth_2.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../core/api.dart';
+import '../core/disk_cache.dart';
 import '../core/env.dart';
 import '../core/storage.dart';
 import '../core/supabase.dart';
@@ -15,6 +17,7 @@ import '../lib/background_sync.dart';
 import '../lib/monitoring.dart';
 import '../lib/push.dart';
 import '../models/profile.dart';
+import '../lib/my_batches.dart';
 import 'roles.dart';
 
 export 'roles.dart' show StudentDetails;
@@ -148,7 +151,11 @@ class AuthNotifier extends Notifier<AuthState> {
     _linkSub = links.uriLinkStream.listen(handle);
   }
 
-  Future<AuthSessionUrlResponse> _exchangeCode(String code) => _exchanges.putIfAbsent(code, () => supabase.auth.exchangeCodeForSession(code));
+  Future<AuthSessionUrlResponse> _exchangeCode(String code) {
+    // Dedupe only has to cover the seconds where the web-auth result and the app link race; never grow.
+    if (_exchanges.length > 2) _exchanges.clear();
+    return _exchanges.putIfAbsent(code, () => supabase.auth.exchangeCodeForSession(code));
+  }
 
   Future<Profile?> _loadProfileFor(Session? s) async {
     if (s == null) {
@@ -175,7 +182,9 @@ class AuthNotifier extends Notifier<AuthState> {
         return null;
       }
       if (p != null) await Storage.setJSON(cacheKey, p.toJson());
-      state = state.copyWith(profile: p, clearProfile: p == null, initializing: false);
+      // Same data → keep the same instance: Profile has identity equality, and a fresh instance rebuilds
+      // every profileProvider watcher (≈38 screens) for nothing.
+      state = state.copyWith(profile: _sameProfile(p) ? null : p, clearProfile: p == null, initializing: false);
       _profileLoadedFor = s.user.id;
       _syncMonitoring();
       return p;
@@ -186,6 +195,8 @@ class AuthNotifier extends Notifier<AuthState> {
       return fallback;
     }
   }
+
+  bool _sameProfile(Profile? p) => p != null && state.profile != null && mapEquals(p.toJson(), state.profile!.toJson());
 
   void _syncMonitoring() {
     final s = state.session;
@@ -350,11 +361,13 @@ class AuthNotifier extends Notifier<AuthState> {
     } catch (_) {}
     // Whole read cache, not just the profile: a shared phone must not show the next user this account's data.
     await Storage.removeByPrefix(StorageKeys.cachePrefix);
+    await DiskCache.clear();
     // Drafts and device records keyed outside the cache prefix would otherwise surface for the next account.
     for (final prefix in ['svr-quiz-attempt:', 'svr-quiz-builder-draft', 'absent-alerts:', 'svr:parent:', 'svr:pending-upi', 'user_gender_']) {
       await Storage.removeByPrefix(prefix);
     }
     clearMemoryCache();
+    invalidateMyBatches();
     await Storage.remove(StorageKeys.offlineQueue);
     await unregisterBackgroundSync();
     try {
@@ -380,7 +393,7 @@ class AuthNotifier extends Notifier<AuthState> {
       return null;
     }
     if (p != null) {
-      state = state.copyWith(profile: p);
+      if (!_sameProfile(p)) state = state.copyWith(profile: p);
       await Storage.setJSON('${StorageKeys.cachePrefix}profile:${s.user.id}', p.toJson());
     }
     return p;

@@ -38,6 +38,19 @@ const fluidCurve = Cubic(0.16, 1, 0.3, 1);
 
 enum RevealDirection { up, down, left, right, none }
 
+// Rows of lazily built lists unmount off-screen and mount again on scroll-back: an entrance keyed with
+// [Reveal.once] plays once, not every time the row re-enters the viewport. Revisiting later animates again.
+final _revealedAt = <Object, int>{};
+const _revealMemoryMs = 5 * 60 * 1000;
+
+bool _alreadyRevealed(Object key) {
+  final now = DateTime.now().millisecondsSinceEpoch;
+  final seen = _revealedAt[key];
+  if (_revealedAt.length > 600) _revealedAt.removeWhere((_, at) => now - at > _revealMemoryMs);
+  _revealedAt[key] = now;
+  return seen != null && now - seen < _revealMemoryMs;
+}
+
 /// Organic fade + subtle scale + directional slide on mount.
 class Reveal extends HookConsumerWidget {
   final Widget child;
@@ -46,6 +59,9 @@ class Reveal extends HookConsumerWidget {
   final double scaleFrom;
   final RevealDirection direction;
   final int? duration;
+  /// Stable identity (e.g. `'hw-$id'`) for rows inside builder lists: skip the entrance when this row was
+  /// revealed moments ago and is only scrolling back into view.
+  final Object? once;
 
   const Reveal({
     super.key,
@@ -55,12 +71,14 @@ class Reveal extends HookConsumerWidget {
     this.scaleFrom = 0.98,
     this.direction = RevealDirection.up,
     this.duration,
+    this.once,
   });
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final perf = ref.watch(perfProvider);
-    final instant = useReducedMotion() || perf.motionScale == 0;
+    final perf = ref.watch(perfProvider.select((p) => (motionScale: p.motionScale)));
+    final repeat = useMemoized(() => once != null && _alreadyRevealed(once!));
+    final instant = useReducedMotion() || repeat || perf.motionScale == 0;
     int scaled(int base) => (base * perf.motionScale).round();
     final controller = useAnimationController(duration: Duration(milliseconds: scaled(duration ?? 300)), initialValue: instant ? 1 : 0);
     useEffect(() {
@@ -74,9 +92,13 @@ class Reveal extends HookConsumerWidget {
       return timer.cancel;
     }, [controller, delay, instant]);
 
-    final t = useAnimation(CurvedAnimation(parent: controller, curve: fluidCurve));
-    // End state: no Opacity/Transform layers at all (saveLayer is the expensive part on a 2 GB phone).
-    if (instant || t >= 1) return child;
+    final t = useCurved(controller, fluidCurve);
+    // End state: no Opacity/Transform layers at all (an OpacityLayer stays composited even at 1.0). The child
+    // is re-parented through a GlobalKey when the wrappers drop, so its subtree keeps its State (hooks,
+    // fetches, scroll offsets) instead of being torn down and rebuilt at the end of every entrance.
+    final keep = useMemoized(GlobalKey.new);
+    final kept = KeyedSubtree(key: keep, child: child);
+    if (instant || t >= 1) return kept;
     final scale = scaleFrom < 1 ? scaleFrom + (1 - scaleFrom) * t : 1.0;
     final offset = switch (direction) {
       RevealDirection.up => Offset(0, from * (1 - t)),
@@ -89,7 +111,7 @@ class Reveal extends HookConsumerWidget {
       opacity: t.clamp(0, 1),
       child: Transform.translate(
         offset: offset,
-        child: Transform.scale(scale: scale, child: child),
+        child: Transform.scale(scale: scale, child: kept),
       ),
     );
   }
@@ -164,7 +186,7 @@ class Tap extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final perf = ref.watch(perfProvider);
+    final perf = ref.watch(perfProvider.select((p) => (motionScale: p.motionScale, ripples: p.ripples, haptics: p.haptics)));
     final reduced = useReducedMotion() || perf.motionScale == 0;
     final pressed = useState(false);
     final active = enabled && onTap != null;
@@ -218,6 +240,15 @@ class Tap extends HookConsumerWidget {
   }
 }
 
+/// One CurvedAnimation per controller. `useAnimation(CurvedAnimation(...))` written inline hands the hook a
+/// new listenable identity every build, so it unsubscribed and re-subscribed on every frame of the animation
+/// and never disposed the previous curve.
+double useCurved(AnimationController controller, Curve curve) {
+  final curved = useMemoized(() => CurvedAnimation(parent: controller, curve: curve), [controller, curve]);
+  useEffect(() => curved.dispose, [curved]);
+  return useAnimation(curved);
+}
+
 /// Subtle breathing pulse animation (ideal for live alerts, online dots, badge indicators).
 /// Static (no ticker at all) when the budget has no decorative motion or the OS asks for reduced motion.
 class Pulse extends HookConsumerWidget {
@@ -237,8 +268,8 @@ class Pulse extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final perf = ref.watch(perfProvider);
-    if (useReducedMotion() || !perf.decorativeMotion) return child;
+    final decorativeMotion = ref.watch(perfProvider.select((p) => p.decorativeMotion));
+    if (useReducedMotion() || !decorativeMotion) return child;
     return _PulseLoop(minScale: minScale, maxScale: maxScale, minOpacity: minOpacity, maxOpacity: maxOpacity, duration: duration, child: child);
   }
 }
@@ -256,7 +287,7 @@ class _PulseLoop extends HookWidget {
       controller.repeat(reverse: true);
       return controller.stop;
     }, [controller, duration]);
-    final t = useAnimation(CurvedAnimation(parent: controller, curve: Curves.easeInOut));
+    final t = useCurved(controller, Curves.easeInOut);
     return Transform.scale(
       scale: minScale + (maxScale - minScale) * t,
       child: Opacity(opacity: minOpacity + (maxOpacity - minOpacity) * t, child: child),
@@ -280,6 +311,6 @@ num useCountUp(num target, {int duration = 650}) {
     }
     return null;
   }, [target, duration, skip]);
-  final t = useAnimation(CurvedAnimation(parent: controller, curve: fluidCurve));
+  final t = useCurved(controller, fluidCurve);
   return skip ? target : (t * target).round();
 }

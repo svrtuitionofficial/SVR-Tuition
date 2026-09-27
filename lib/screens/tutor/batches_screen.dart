@@ -62,7 +62,7 @@ class TutorBatchesScreen extends HookConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final c = ref.watch(colorsProvider);
-    final uid = ref.watch(profileProvider)!.id;
+    final uid = ref.watch(profileProvider.select((p) => p!.id));
 
     final q = useAsyncData<List<BatchWithCount>>(
       () async {

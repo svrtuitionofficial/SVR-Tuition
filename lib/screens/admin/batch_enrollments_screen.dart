@@ -61,18 +61,13 @@ Future<_Data> _load(String batchId) async {
   final batchRow = res[0] as _Row?;
   if (batchRow == null) throw Exception(_notFound);
   final batchesRows = res[1] as List<_Row>;
-  List<_Row> enrRows;
-  List<_Row> profRows;
-  try {
-    enrRows = await supabase.from('enrollments').select('id, enrolled_at, student_id, is_active').eq('batch_id', batchId).eq('is_active', true);
-  } catch (_) {
-    throw Exception('Failed to load enrollments');
-  }
-  try {
-    profRows = await supabase.from('profiles').select('id, full_name, email, is_active').eq('role', 'student');
-  } catch (_) {
-    throw Exception('Failed to load available students');
-  }
+  // Roster and student directory are independent: one parallel round, same error messages.
+  final (enrRes, profRes) = await (
+    supabase.from('enrollments').select('id, enrolled_at, student_id, is_active').eq('batch_id', batchId).eq('is_active', true).then<List<_Row>?>((r) => r, onError: (_) => null),
+    supabase.from('profiles').select('id, full_name, email, is_active').eq('role', 'student').then<List<_Row>?>((r) => r, onError: (_) => null),
+  ).wait;
+  final enrRows = enrRes ?? (throw Exception('Failed to load enrollments'));
+  final profRows = profRes ?? (throw Exception('Failed to load available students'));
   final profiles = profRows.map(Profile.fromJson).toList();
   final map = {for (final p in profiles) p.id: p};
   final enrolled = <_Enrolled>[];

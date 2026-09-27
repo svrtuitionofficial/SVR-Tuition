@@ -9,6 +9,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../auth/auth_provider.dart';
 import '../../components/students/student_quick_sheet.dart';
+import '../../hooks/use_windowed.dart';
 import '../../core/api.dart';
 import '../../core/supabase.dart';
 import '../../hooks/use_async_data.dart';
@@ -26,6 +27,8 @@ import '../../models/payment.dart';
 import '../../shell/role_shell.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
+import '../../lib/my_batches.dart';
+import '../admin/payments/proof_preview_sheet.dart' show showProofPreviewSheet;
 
 typedef _Row = Map<String, dynamic>;
 
@@ -66,9 +69,12 @@ class _Data {
 
 String _pad2(int n) => n.toString().padLeft(2, '0');
 
-enum _Method { cash, gpay }
+enum _Method { cash, gpay, upi }
 
-const _editWindow = Duration(hours: 24);
+String _status(Payment p) => (p.raw['status'] as String?) ?? p.status.name;
+
+/// A student's UPI/GPay submission with a UTR or screenshot, waiting for a tutor or admin to approve it.
+bool _awaitingApproval(Payment p) => isPendingPaymentStatus(_status(p)) && ((p.proofUrl ?? '').isNotEmpty || (p.transactionId ?? '').isNotEmpty);
 
 /// Port of `src/screens/tutor/FeesScreen.tsx`.
 class TutorFeesScreen extends HookConsumerWidget {
@@ -80,24 +86,24 @@ class TutorFeesScreen extends HookConsumerWidget {
     final c = ref.watch(colorsProvider);
     final isDark = ref.watch(isDarkProvider);
     final toast = ref.read(toastProvider);
-    final uid = ref.watch(profileProvider)!.id;
+    final uid = ref.watch(profileProvider.select((p) => p!.id));
     final search = useState('');
     final openedFor = useRef<String?>(null);
 
     final q = useAsyncData<_Data>(
       () async {
-        final links = await supabase.from('batch_tutors').select('batch_id').eq('tutor_id', uid);
+        final links = await tutorBatchLinkRows(uid);
         if (links.isEmpty) return const _Data(students: [], payments: []);
         final enrollments = await supabase.from('enrollments').select('student_id').inFilter('batch_id', links.map((l) => (l['batch_id'] ?? '').toString()).toList()).eq('is_active', true);
         final ids = enrollments.map((e) => (e['student_id'] ?? '').toString()).toSet().toList();
         if (ids.isEmpty) return const _Data(students: [], payments: []);
-        final year = getISTDateParts(DateTime.now()).year;
         var paymentsOk = true;
         final results = await Future.wait<List<_Row>>([
           supabase.from('profiles').select('id, full_name, email, phone, father_phone, mother_phone').inFilter('id', ids).eq('is_active', true).order('full_name'),
           // ponytail: payments SELECT needs the tutor RLS policy; until applied, the list still works, but it
           // must say so rather than showing every student as unpaid.
-          supabase.from('payments').select().inFilter('student_id', ids).gte('year', year - 1).order('created_at', ascending: false).limit(300).catchError((e, st) {
+          // All years: tutors correct older entries too (the ledger below pages through them).
+          supabase.from('payments').select().inFilter('student_id', ids).order('created_at', ascending: false).limit(500).catchError((e, st) {
             captureException(e, stack: st);
             paymentsOk = false;
             return <_Row>[];
@@ -117,10 +123,50 @@ class TutorFeesScreen extends HookConsumerWidget {
     final curMonth = now.month, curYear = now.year;
     final paidThisMonth = useMemoized(() => (data?.payments ?? const <Payment>[]).where((p) => isPaidLikePaymentStatus(p.status.name) && p.month == curMonth && p.year == curYear).map((p) => p.studentId).toSet(), [data, curMonth, curYear]);
     final studentMap = useMemoized(() => {for (final s in data?.students ?? const <_StudentLite>[]) s.id: s}, [data]);
-    final myRecent = useMemoized(() => (data?.payments ?? const <Payment>[]).where((p) => p.paidBy == uid).take(10).toList(), [data, uid]);
-    bool canEdit(Payment p) {
-      final created = DateTime.tryParse(p.createdAt ?? '');
-      return p.paidBy == uid && p.verifiedBy == null && created != null && DateTime.now().difference(created) < _editWindow;
+    final approvals = useMemoized(() => (data?.payments ?? const <Payment>[]).where(_awaitingApproval).toList(), [data]);
+    // Every entry of the tutor's students, any age, narrowed by the search box.
+    final ledger = useMemoized(() {
+      final s = search.value.toLowerCase().trim();
+      return (data?.payments ?? const <Payment>[]).where((p) {
+        if (_awaitingApproval(p)) return false;
+        if (s.isEmpty) return true;
+        final st = studentMap[p.studentId];
+        return st != null && ((st.fullName ?? '').toLowerCase().contains(s) || st.email.toLowerCase().contains(s));
+      }).toList();
+    }, [data, search.value, studentMap]);
+    final ledgerRows = useWindowed(ledger);
+    // Tutors edit any paid/pending entry of their own batch students (the backend enforces the same scope).
+    // Deleting, and marking settled entries failed/refunded, stay with admin.
+    bool canEdit(Payment p) => studentMap.containsKey(p.studentId) && (isPaidLikePaymentStatus(_status(p)) || isPendingPaymentStatus(_status(p)));
+
+    final deciding = useState<String?>(null);
+    Future<bool> decide(Payment p, String status) async {
+      deciding.value = p.id;
+      try {
+        await api<Object?>('/api/payments/record', method: 'PATCH', body: {'paymentId': p.id, 'status': status});
+        haptics.successPattern();
+        toast.success(status == 'paid' ? 'Payment approved · marked paid' : 'Payment rejected');
+        await q.refetch();
+        return true;
+      } catch (err) {
+        haptics.errorPattern();
+        toast.error(err is ApiError && err.message.isNotEmpty ? err.message : 'Could not update the payment');
+        return false;
+      } finally {
+        if (context.mounted) deciding.value = null;
+      }
+    }
+
+    Future<void> review(Payment p) async {
+      final name = studentMap[p.studentId]?.displayName ?? 'Student';
+      if ((p.proofUrl ?? '').isNotEmpty) {
+        await showProofPreviewSheet(context, url: p.proofUrl!, studentName: name, amount: p.amount, payment: p, verify: decide);
+        return;
+      }
+      final utr = (p.transactionId ?? '').isNotEmpty ? ' (UTR ${p.transactionId})' : '';
+      if (await confirm(context, '$name paid ${formatRupees(p.amount)} by ${paymentMethodLabel(p.paymentMethod)}$utr. Mark it as paid?', title: 'Approve payment?', confirmLabel: 'Approve')) {
+        await decide(p, 'paid');
+      }
     }
 
     final filtered = useMemoized(() {
@@ -161,18 +207,6 @@ class TutorFeesScreen extends HookConsumerWidget {
       }
       return null;
     }, [studentId, studentMap]);
-
-    Future<void> undo(Payment p) async {
-      final who = studentMap[p.studentId]?.fullName;
-      if (!await confirm(context, 'Remove the ${formatRupees(p.amount)} entry for ${(who ?? '').isNotEmpty ? who : 'this student'}? This cannot be undone.', destructive: true, confirmLabel: 'Remove')) return;
-      try {
-        await api<Object?>('/api/payments/record?paymentId=${Uri.encodeComponent(p.id)}', method: 'DELETE');
-        toast.success('Entry removed');
-        await q.refetch();
-      } catch (err) {
-        toast.error(err is ApiError && err.message.isNotEmpty ? err.message : 'Could not remove entry');
-      }
-    }
 
     Future<void> remind(_StudentLite s) async {
       final ok = await openWhatsApp(s.contactPhone, 'Hi ${s.fullName ?? ''}, gentle reminder from SVR Tuition: the fee for ${monthNames[curMonth - 1]} $curYear is pending. Please pay by cash or GPay at the next class. Thank you!');
@@ -275,24 +309,51 @@ class TutorFeesScreen extends HookConsumerWidget {
       );
     }
 
-    final footer = myRecent.isEmpty
+    final approvalsCard = approvals.isEmpty
+        ? null
+        : AppCard(
+            margin: const EdgeInsets.only(bottom: Spacing.md),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                CardHeader(title: 'Awaiting approval (${approvals.length})', subtitle: 'Online payments count as paid only after you or admin approve them'),
+                for (var i = 0; i < approvals.length; i++)
+                  FeeApprovalRow(
+                    key: ValueKey('approve-${approvals[i].id}'),
+                    payment: approvals[i],
+                    studentName: studentMap[approvals[i].studentId]?.displayName,
+                    busy: deciding.value == approvals[i].id,
+                    last: i == approvals.length - 1,
+                    onReview: () => review(approvals[i]),
+                    onApprove: () => decide(approvals[i], 'paid'),
+                    onReject: () async {
+                      if (await confirm(context, 'The family will see this payment as rejected and the month as due again.', title: 'Reject payment?', confirmLabel: 'Reject', destructive: true)) {
+                        await decide(approvals[i], 'failed');
+                      }
+                    },
+                  ),
+              ],
+            ),
+          );
+
+    final footer = ledger.isEmpty
         ? null
         : AppCard(
             margin: const EdgeInsets.only(top: Spacing.md),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                const CardHeader(title: 'Recently recorded by you', subtitle: 'Edit or undo within 24 hours, until admin verifies'),
-                for (var i = 0; i < myRecent.length; i++)
+                CardHeader(title: 'Fee entries', subtitle: search.value.trim().isEmpty ? 'All years · tap edit to correct an entry' : 'Matching "${search.value.trim()}"'),
+                for (var i = 0; i < ledgerRows.visible.length; i++)
                   FeeLedgerRow(
-                    key: ValueKey(myRecent[i].id),
-                    payment: myRecent[i],
-                    studentName: studentMap[myRecent[i].studentId]?.fullName,
-                    canEdit: canEdit(myRecent[i]),
-                    last: i == myRecent.length - 1,
-                    onEdit: () => openEdit(myRecent[i]),
-                    onUndo: () => undo(myRecent[i]),
+                    key: ValueKey(ledgerRows.visible[i].id),
+                    payment: ledgerRows.visible[i],
+                    studentName: studentMap[ledgerRows.visible[i].studentId]?.fullName,
+                    canEdit: canEdit(ledgerRows.visible[i]),
+                    last: i == ledgerRows.visible.length - 1,
+                    onEdit: () => openEdit(ledgerRows.visible[i]),
                   ),
+                ShowMore(remaining: ledgerRows.remaining, pageSize: ledgerRows.pageSize, onTap: ledgerRows.showMore),
               ],
             ),
           );
@@ -321,7 +382,7 @@ class TutorFeesScreen extends HookConsumerWidget {
             addAutomaticKeepAlives: false,
             itemCount: 1 + (filtered.isEmpty ? 1 : filtered.length) + 1,
             itemBuilder: (context, i) {
-              if (i == 0) return header;
+              if (i == 0) return approvalsCard == null ? header : Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [header, approvalsCard]);
               if (filtered.isEmpty) return i == 1 ? empty : (footer ?? const SizedBox.shrink());
               if (i <= filtered.length) return Padding(padding: const EdgeInsets.only(bottom: Spacing.sm), child: item(filtered[i - 1]));
               return footer ?? const SizedBox.shrink();
@@ -340,8 +401,9 @@ class FeeLedgerRow extends ConsumerWidget {
   final bool canEdit;
   final bool last;
   final VoidCallback onEdit;
-  final VoidCallback onUndo;
-  const FeeLedgerRow({super.key, required this.payment, required this.studentName, required this.canEdit, required this.last, required this.onEdit, required this.onUndo});
+  /// Admin-only removal; tutors correct entries by editing them.
+  final VoidCallback? onUndo;
+  const FeeLedgerRow({super.key, required this.payment, required this.studentName, required this.canEdit, required this.last, required this.onEdit, this.onUndo});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -360,7 +422,7 @@ class FeeLedgerRow extends ConsumerWidget {
               children: [
                 AppText((studentName ?? '').isNotEmpty ? studentName! : 'Student', variant: TextVariant.label, maxLines: 1),
                 AppText(
-                  '${p.month != null && p.month != 0 ? '${monthNames[p.month! - 1]} ${p.year}' : '${p.year}'} · ${p.paymentMethod == 'gpay' ? 'GPay' : 'Cash'}${(p.transactionId ?? '').isNotEmpty ? ' · ${p.transactionId}' : ''}${p.verifiedBy != null ? ' · Verified' : ''}',
+                  '${p.month != null && p.month != 0 ? '${monthNames[p.month! - 1]} ${p.year}' : '${p.year}'} · ${paymentMethodLabel(p.paymentMethod)}${isPaidLikePaymentStatus(_status(p)) ? '' : ' · ${formatPaymentStatusLabel(_status(p))}'}${(p.transactionId ?? '').isNotEmpty ? ' · ${p.transactionId}' : ''}${p.verifiedBy != null ? ' · Verified' : ''}',
                   variant: TextVariant.small,
                   tone: TextTone.muted,
                 ),
@@ -368,10 +430,63 @@ class FeeLedgerRow extends ConsumerWidget {
             ),
           ),
           AppText(formatRupees(p.amount), variant: TextVariant.subheading, color: green),
-          if (canEdit) ...[
-            AppIconButton(label: 'Edit entry', size: 36, onPressed: onEdit, icon: Icon(LucideIcons.pencil, size: 15, color: c.foreground)),
-            AppIconButton(label: 'Undo entry', size: 36, onPressed: onUndo, icon: Icon(LucideIcons.trash2, size: 15, color: c.destructive)),
-          ],
+          if (canEdit) AppIconButton(label: 'Edit entry', size: 36, onPressed: onEdit, icon: Icon(LucideIcons.pencil, size: 15, color: c.foreground)),
+          if (canEdit && onUndo != null) AppIconButton(label: 'Remove entry', size: 36, onPressed: onUndo, icon: Icon(LucideIcons.trash2, size: 15, color: c.destructive)),
+        ],
+      ),
+    );
+  }
+}
+
+/// One pending online payment in the tutor's approval queue.
+class FeeApprovalRow extends ConsumerWidget {
+  final Payment payment;
+  final String? studentName;
+  final bool busy;
+  final bool last;
+  final VoidCallback onReview;
+  final VoidCallback onApprove;
+  final VoidCallback onReject;
+  const FeeApprovalRow({super.key, required this.payment, required this.studentName, required this.busy, required this.last, required this.onReview, required this.onApprove, required this.onReject});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final c = ref.watch(colorsProvider);
+    final p = payment;
+    final hasProof = (p.proofUrl ?? '').isNotEmpty;
+    final period = p.month != null && p.month != 0 ? '${monthNames[p.month! - 1]} ${p.year}' : '${p.year}';
+    final utr = (p.transactionId ?? '').isNotEmpty ? ' · UTR ${p.transactionId}' : '';
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: Spacing.sm),
+      decoration: last ? null : BoxDecoration(border: Border(bottom: BorderSide(color: c.border, width: 1 / MediaQuery.devicePixelRatioOf(context)))),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: Spacing.sm,
+        children: [
+          Row(
+            spacing: Spacing.sm,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    AppText((studentName ?? '').isNotEmpty ? studentName! : 'Student', variant: TextVariant.label, maxLines: 1),
+                    AppText('$period · ${paymentMethodLabel(p.paymentMethod)}$utr', variant: TextVariant.small, tone: TextTone.muted),
+                  ],
+                ),
+              ),
+              AppText(formatRupees(p.amount), variant: TextVariant.subheading),
+            ],
+          ),
+          Wrap(
+            spacing: Spacing.sm,
+            runSpacing: Spacing.xs,
+            children: [
+              AppButton(title: hasProof ? 'View proof' : 'Review', size: ButtonSize.sm, variant: ButtonVariant.outline, disabled: busy, onPressed: onReview, icon: Icon(hasProof ? LucideIcons.image : LucideIcons.eye, size: 14, color: c.foreground)),
+              AppButton(title: 'Reject', size: ButtonSize.sm, variant: ButtonVariant.ghost, disabled: busy, onPressed: onReject),
+              AppButton(title: 'Approve', size: ButtonSize.sm, loading: busy, disabled: busy, onPressed: onApprove, color: Palette.green[600], icon: const Icon(LucideIcons.badgeCheck, size: 14, color: Palette.white)),
+            ],
+          ),
         ],
       ),
     );
@@ -390,7 +505,13 @@ class _RecordFeeSheet extends HookConsumerWidget {
     final toast = ref.read(toastProvider);
     final e = editing;
     final amount = useState(e != null ? '${(e.amount / 100).round()}' : '');
-    final method = useState(e?.paymentMethod == 'gpay' ? _Method.gpay : _Method.cash);
+    // An edited entry keeps its own method: a student's UPI submission must not silently become "Cash".
+    final method = useState(switch ((e?.paymentMethod ?? '').toLowerCase()) {
+      'gpay' => _Method.gpay,
+      'cash' => _Method.cash,
+      _ when e != null => _Method.upi,
+      _ => _Method.cash,
+    });
     final date = useState(e != null ? ((e.paidAt ?? e.createdAt ?? '').length >= 10 ? (e.paidAt ?? e.createdAt!).substring(0, 10) : getTodayIST()) : getTodayIST());
     // The fee period is its own field. Deriving it from the received date filed a September fee collected on
     // 2 Oct as October, and the dashboard kept showing September unpaid.
@@ -433,7 +554,7 @@ class _RecordFeeSheet extends HookConsumerWidget {
         toast.error('Enter a valid amount in rupees');
         return;
       }
-      if (method.value == _Method.gpay && transactionId.value.trim().isEmpty && proof.value == null && (e?.proofUrl ?? '').isEmpty) {
+      if (method.value != _Method.cash && transactionId.value.trim().isEmpty && proof.value == null && (e?.proofUrl ?? '').isEmpty) {
         toast.error('For GPay, enter the transaction ID or attach the screenshot');
         return;
       }
@@ -442,9 +563,9 @@ class _RecordFeeSheet extends HookConsumerWidget {
       saving.value = true;
       try {
         String? proofUrl = e?.proofUrl;
-        if (method.value == _Method.gpay && proof.value != null) proofUrl = (await uploadFile(proof.value!, UploadEntityType.paymentProof, subPath: student.id)).url;
-        if (method.value == _Method.cash) proofUrl = null;
-        final isGpay = method.value == _Method.gpay;
+        final online = method.value != _Method.cash;
+        if (online && proof.value != null) proofUrl = (await uploadFile(proof.value!, UploadEntityType.paymentProof, subPath: student.id)).url;
+        if (!online) proofUrl = null;
         final txn = transactionId.value.trim().toUpperCase();
         final body = {
           'paymentId': e?.id,
@@ -452,12 +573,14 @@ class _RecordFeeSheet extends HookConsumerWidget {
           'amount': rupees * 100,
           'month': m,
           'year': y,
-          'status': 'paid',
+          // New cash/offline collections are paid on entry. Edits leave the status alone: approving a pending
+          // submission is its own action, and re-sending "paid" would read as one.
+          if (e == null) 'status': 'paid',
           'paymentMethod': method.value.name,
           'paidAt': date.value,
           'proofUrl': proofUrl,
-          'transactionId': isGpay ? (txn.isEmpty ? null : txn) : null,
-          'description': note.value.trim().isNotEmpty ? note.value.trim() : 'Fee collected (${isGpay ? 'GPay' : 'Cash'}) for ${m >= 1 && m <= 12 ? monthNames[m - 1] : ''} $y',
+          'transactionId': online ? (txn.isEmpty ? null : txn) : null,
+          'description': note.value.trim().isNotEmpty ? note.value.trim() : 'Fee collected (${paymentMethodLabel(method.value.name)}) for ${m >= 1 && m <= 12 ? monthNames[m - 1] : ''} $y',
         };
         await api<Object?>('/api/payments/record', method: e != null ? 'PATCH' : 'POST', body: body);
         haptics.successPattern();
@@ -482,7 +605,11 @@ class _RecordFeeSheet extends HookConsumerWidget {
           spacing: 6,
           children: [
             const AppText('Payment Method', variant: TextVariant.label),
-            Segmented<_Method>(value: method.value, onChanged: (v) => method.value = v, options: const [SegmentOption(value: _Method.cash, label: 'Cash'), SegmentOption(value: _Method.gpay, label: 'GPay')]),
+            Segmented<_Method>(value: method.value, onChanged: (v) => method.value = v, options: [
+                const SegmentOption(value: _Method.cash, label: 'Cash'),
+                const SegmentOption(value: _Method.gpay, label: 'GPay'),
+                if (method.value == _Method.upi || (e != null && !{'cash', 'gpay'}.contains((e.paymentMethod ?? '').toLowerCase()))) const SegmentOption(value: _Method.upi, label: 'UPI'),
+              ]),
           ],
         ),
         DateField(label: 'Date Received', required: true, value: date.value, onChanged: (v) => date.value = v, maximumDate: DateTime.now()),
@@ -500,7 +627,7 @@ class _RecordFeeSheet extends HookConsumerWidget {
           },
           hint: 'Which month this fee covers, not when it was handed over.',
         ),
-        if (method.value == _Method.gpay) ...[
+        if (method.value != _Method.cash) ...[
           AppInput(label: 'GPay Transaction ID', value: transactionId.value, onChanged: (v) => transactionId.value = v, textCapitalization: TextCapitalization.characters, placeholder: 'UPI ref / UTR', hint: 'Optional if screenshot attached', left: Icon(LucideIcons.smartphone, size: 18, color: c.mutedForeground)),
           Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -543,7 +670,7 @@ class _RecordFeeSheet extends HookConsumerWidget {
             decoration: BoxDecoration(color: c.surface, borderRadius: BorderRadius.circular(Radii.md)),
             child: Row(spacing: Spacing.sm, children: [
               Icon(LucideIcons.banknote, size: 16, color: c.mutedForeground),
-              const Expanded(child: AppText('Cash received in hand. Admin can verify later from Payments.', variant: TextVariant.small, tone: TextTone.muted)),
+              const Expanded(child: AppText('Cash received in hand. It shows as paid (Cash) for the family right away.', variant: TextVariant.small, tone: TextTone.muted)),
             ]),
           ),
         AppInput(label: 'Note', value: note.value, onChanged: (v) => note.value = v, placeholder: 'Optional (e.g. partial fee, late fee)', multiline: true),

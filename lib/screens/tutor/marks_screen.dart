@@ -23,6 +23,7 @@ import '../../lib/upload.dart';
 import '../../models/models.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
+import '../../lib/my_batches.dart';
 
 class MarksheetPhoto {
   final String url;
@@ -193,6 +194,10 @@ class TutorMarksScreen extends HookConsumerWidget {
     batchesRef.value = batches.value;
     bool mounted() => context.mounted;
 
+    // Callbacks read the live `.value`s; they re-create (and their effects re-run) only when the batch *ids*
+    // change. Keyed on list identity, the cache paint + network result each re-ran the exam and roster
+    // queries (up to ~5 roster loads per open, and a duplicate test-paper → exam insert race).
+    final batchKey = batches.value.map((b) => b.id).join(',');
     final batchMap = useMemoized(() => {for (final b in batches.value) b.id: b}, [batches.value]);
 
     final fetchBatches = useCallback(() async {
@@ -210,7 +215,7 @@ class TutorMarksScreen extends HookConsumerWidget {
         if (!await isOnlineNow()) return;
       }
       try {
-        final batchTutors = await supabase.from('batch_tutors').select('batch_id').eq('tutor_id', userId);
+        final batchTutors = await tutorBatchLinkRows(userId);
         if (!mounted()) return;
         if (batchTutors.isNotEmpty) {
           final data = await supabase.from('batches').select('*').inFilter('id', batchTutors.map((bt) => bt['batch_id'] as String).toList()).eq('is_active', true);
@@ -324,7 +329,7 @@ class TutorMarksScreen extends HookConsumerWidget {
       students.value = const [];
       await _writeCache(cacheKey, {'exams': examsJson, 'selectedExam': nextExamId});
       await _writeCache(baseCacheKey, {'batches': batchesJson, 'selectedBatch': selectedBatch.value, 'exams': examsJson, 'selectedExam': nextExamId});
-    }, [batches.value, selectedBatch.value, userId, queryExams]);
+    }, [batchKey, selectedBatch.value, userId, queryExams]);
 
     final fetchStudentsAndMarks = useCallback(() async {
       loading.value = true;
@@ -387,7 +392,7 @@ class TutorMarksScreen extends HookConsumerWidget {
         students.value = const [];
       }
       if (mounted()) loading.value = false;
-    }, [exams.value, selectedExam.value, userId]);
+    }, [selectedExam.value, userId]);
 
     useEffect(() {
       fetchBatches();
@@ -396,7 +401,7 @@ class TutorMarksScreen extends HookConsumerWidget {
     useEffect(() {
       if (batches.value.isNotEmpty) fetchExams();
       return null;
-    }, [selectedBatch.value, batches.value, fetchExams]);
+    }, [selectedBatch.value, batchKey, fetchExams]);
     useEffect(() {
       if (selectedExam.value.isNotEmpty) fetchStudentsAndMarks();
       return null;

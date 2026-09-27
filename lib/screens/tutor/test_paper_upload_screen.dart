@@ -167,7 +167,7 @@ class TutorTestPaperUploadScreen extends HookConsumerWidget {
         // Backend route inserts in-app notifications AND sends push to every recipient.
         var notified = true;
         try {
-          await api<Object?>('/api/notifications/send', body: {'title': 'New Test Assigned', 'message': 'Tutor has assigned a new test: ${title.value}', 'recipients': '${target.value.name}:$targetId', 'type': 'test'});
+          await api<Object?>('/api/notifications/send', body: {'title': 'New Test Assigned', 'message': 'Tutor has assigned a new test: ${title.value}', 'recipients': '${target.value.name}:$targetId', 'type': 'test', 'link': '/student/test-papers'});
         } catch (_) {
           notified = false;
         }

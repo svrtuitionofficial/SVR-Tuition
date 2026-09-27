@@ -35,6 +35,7 @@ Future<void> showLightboxSheet(BuildContext context, ChatMessage m, Map<String, 
                 child: CachedNetworkImage(
                   imageUrl: src.url,
                   httpHeaders: src.headers,
+                  fadeInDuration: imageFade(),
                   fit: BoxFit.contain,
                   memCacheWidth: cacheWidthFor(ctx, MediaQuery.sizeOf(ctx).width),
                   placeholder: (_, _) => Center(child: CircularProgressIndicator(color: c.primary)),

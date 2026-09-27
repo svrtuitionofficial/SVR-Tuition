@@ -16,14 +16,11 @@ class FieldLabel extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final c = ref.watch(colorsProvider);
-    return MediaQuery.withClampedTextScaling(
-      maxScaleFactor: kMaxFontScale,
-      child: Text.rich(TextSpan(
-        text: label,
-        style: textStyleFor(TextVariant.label, c),
-        children: [if (required) TextSpan(text: ' *', style: textStyleFor(TextVariant.body, c, TextTone.destructive))],
-      )),
-    );
+    return Text.rich(TextSpan(
+      text: label,
+      style: textStyleFor(TextVariant.label, c),
+      children: [if (required) TextSpan(text: ' *', style: textStyleFor(TextVariant.body, c, TextTone.destructive))],
+    ));
   }
 }
 
@@ -151,37 +148,34 @@ class AppInput extends HookConsumerWidget {
             children: [
               if (left != null) adorn(left!),
               Expanded(
-                child: MediaQuery.withClampedTextScaling(
-                  maxScaleFactor: kMaxFontScale,
-                  child: TextField(
-                    controller: ctl,
-                    focusNode: node,
-                    onChanged: onChanged,
-                    enabled: enabled,
-                    readOnly: readOnly,
-                    onTap: onTap,
-                    autofocus: autofocus,
-                    obscureText: hidden.value,
-                    keyboardType: keyboardType ?? (multiline ? TextInputType.multiline : null),
-                    textInputAction: textInputAction,
-                    textCapitalization: textCapitalization,
-                    inputFormatters: inputFormatters,
-                    maxLength: maxLength,
-                    autofillHints: autofillHints,
-                    minLines: multiline ? (minLines ?? 3) : null,
-                    maxLines: multiline ? maxLines : 1,
-                    textAlignVertical: multiline ? TextAlignVertical.top : TextAlignVertical.center,
-                    onSubmitted: onSubmitted == null ? null : (_) => onSubmitted!(),
-                    cursorColor: c.primary,
-                    style: TextStyle(fontSize: FontSizes.md, color: c.foreground, height: 22 / 16, leadingDistribution: TextLeadingDistribution.even),
-                    decoration: InputDecoration(
-                      isCollapsed: true,
-                      border: InputBorder.none,
-                      counterText: '',
-                      hintText: placeholder,
-                      hintStyle: TextStyle(fontSize: FontSizes.md, color: c.mutedForeground),
-                      contentPadding: EdgeInsets.symmetric(vertical: vPad),
-                    ),
+                child: TextField(
+                  controller: ctl,
+                  focusNode: node,
+                  onChanged: onChanged,
+                  enabled: enabled,
+                  readOnly: readOnly,
+                  onTap: onTap,
+                  autofocus: autofocus,
+                  obscureText: hidden.value,
+                  keyboardType: keyboardType ?? (multiline ? TextInputType.multiline : null),
+                  textInputAction: textInputAction,
+                  textCapitalization: textCapitalization,
+                  inputFormatters: inputFormatters,
+                  maxLength: maxLength,
+                  autofillHints: autofillHints,
+                  minLines: multiline ? (minLines ?? 3) : null,
+                  maxLines: multiline ? maxLines : 1,
+                  textAlignVertical: multiline ? TextAlignVertical.top : TextAlignVertical.center,
+                  onSubmitted: onSubmitted == null ? null : (_) => onSubmitted!(),
+                  cursorColor: c.primary,
+                  style: TextStyle(fontSize: FontSizes.md, color: c.foreground, height: 22 / 16, leadingDistribution: TextLeadingDistribution.even),
+                  decoration: InputDecoration(
+                    isCollapsed: true,
+                    border: InputBorder.none,
+                    counterText: '',
+                    hintText: placeholder,
+                    hintStyle: TextStyle(fontSize: FontSizes.md, color: c.mutedForeground),
+                    contentPadding: EdgeInsets.symmetric(vertical: vPad),
                   ),
                 ),
               ),

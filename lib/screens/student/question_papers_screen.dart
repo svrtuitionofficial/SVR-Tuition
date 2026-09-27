@@ -28,7 +28,7 @@ class StudentQuestionPapersScreen extends HookConsumerWidget {
     final c = ref.watch(colorsProvider);
     final isDark = ref.watch(isDarkProvider);
     final toast = ref.read(toastProvider);
-    final uid = ref.watch(profileProvider)!.id;
+    final uid = ref.watch(profileProvider.select((p) => p!.id));
 
     final crumbs = useState<List<Crumb>>(const []);
     final search = useState('');

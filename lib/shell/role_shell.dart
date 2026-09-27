@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
@@ -22,70 +23,162 @@ class RoleShell extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final c = ref.watch(colorsProvider);
+    final isDark = ref.watch(isDarkProvider);
     final theme = roleTheme[role]!;
     final tabs = roleTabs[role]!;
     final bottomInset = MediaQuery.paddingOf(context).bottom;
     final inset = bottomInset > (Platform.isAndroid ? 6 : 20) ? bottomInset : (Platform.isAndroid ? 6.0 : 20.0);
-    final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
     final shadows = ref.watch(perfProvider.select((p) => p.shadows));
+    final instant = prefersReducedMotion || perfBudget.motionScale == 0;
+
     return Scaffold(
       backgroundColor: c.background,
       appBar: AppHeader(role: role),
       body: navigationShell,
-      bottomNavigationBar: keyboardOpen
-          ? null
-          // Own layer: tab bounce / pill animation never repaints the page above it.
-          : RepaintBoundary(
-              child: Container(
-                // min, not fixed: at 1.6x text the label row grows instead of overflowing the bar.
-                constraints: BoxConstraints(minHeight: (Platform.isAndroid ? 58 : 56) + inset),
-                padding: EdgeInsets.only(top: 4, bottom: inset, left: 4, right: 4),
-                decoration: BoxDecoration(
-                  color: c.tabBar,
-                  border: Border(top: BorderSide(color: c.border, width: 0.5)),
-                  boxShadow: shadows ? const [BoxShadow(color: Color(0x0a0f172a), blurRadius: 8, offset: Offset(0, -4))] : null,
-                ),
-                child: Row(
-                  children: [
-                    for (var i = 0; i < tabs.length; i++)
-                      Expanded(
-                        child: _AnimatedTabButton(
-                          tab: tabs[i],
-                          selected: navigationShell.currentIndex == i,
-                          pill: theme.soft,
-                          bar: theme.primary,
-                          active: theme.primary,
-                          inactive: c.mutedForeground,
-                          onTap: () {
-                            haptics.lightClick();
-                            navigationShell.goBranch(i, initialLocation: i == navigationShell.currentIndex);
-                          },
+      // Only this wrapper depends on the keyboard inset (it changes every frame of the keyboard animation);
+      // reading it here rebuilt the whole shell and header on each of those frames.
+      bottomNavigationBar: _HideOnKeyboard(
+        // Own layer: tab bounce / pill animation never repaints the page above it.
+        child: RepaintBoundary(
+          child: Container(
+            // min, not fixed: at 1.6x text the label row grows instead of overflowing the bar.
+            constraints: BoxConstraints(minHeight: (Platform.isAndroid ? 62 : 60) + inset),
+            decoration: BoxDecoration(
+              color: c.tabBar,
+              border: Border(top: BorderSide(color: isDark ? c.border.withValues(alpha: 0.5) : c.border.withValues(alpha: 0.8), width: 0.75)),
+              boxShadow: shadows
+                  ? [
+                      BoxShadow(
+                        color: (isDark ? Colors.black : const Color(0xff0f172a)).withValues(alpha: isDark ? 0.38 : 0.06),
+                        blurRadius: 18,
+                        offset: const Offset(0, -4),
+                      ),
+                      BoxShadow(
+                        color: theme.primary.withValues(alpha: isDark ? 0.14 : 0.05),
+                        blurRadius: 24,
+                        offset: const Offset(0, -6),
+                      ),
+                    ]
+                  : null,
+            ),
+            child: Stack(
+              children: [
+                // Top luminous gliding capsule indicator
+                Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  height: 3.5,
+                  child: FractionallySizedBox(
+                    alignment: Alignment.topLeft,
+                    widthFactor: 1.0,
+                    child: AnimatedAlign(
+                      duration: Duration(milliseconds: instant ? 0 : ms(300)),
+                      curve: fluidCurve,
+                      alignment: Alignment(tabs.length <= 1 ? 0.0 : -1.0 + (navigationShell.currentIndex / (tabs.length - 1)) * 2.0, -1.0),
+                      child: FractionallySizedBox(
+                        widthFactor: 1.0 / tabs.length,
+                        child: Center(
+                          child: Container(
+                            width: 34,
+                            height: 3.2,
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(colors: theme.gradient),
+                              borderRadius: BorderRadius.circular(3),
+                              boxShadow: shadows
+                                  ? [
+                                      BoxShadow(
+                                        color: theme.primary.withValues(alpha: isDark ? 0.75 : 0.5),
+                                        blurRadius: 6,
+                                        offset: const Offset(0, 1),
+                                      ),
+                                    ]
+                                  : null,
+                            ),
+                          ),
                         ),
                       ),
-                  ],
+                    ),
+                  ),
                 ),
-              ),
+
+                // Tab buttons row
+                Padding(
+                  padding: EdgeInsets.only(top: 6, bottom: inset, left: 4, right: 4),
+                  child: Row(
+                    children: [
+                      for (var i = 0; i < tabs.length; i++)
+                        Expanded(
+                          child: _AnimatedTabButton(
+                            tab: tabs[i],
+                            selected: navigationShell.currentIndex == i,
+                            theme: theme,
+                            isDark: isDark,
+                            shadows: shadows,
+                            active: theme.primary,
+                            inactive: c.mutedForeground,
+                            onTap: () {
+                              haptics.lightClick();
+                              navigationShell.goBranch(i, initialLocation: i == navigationShell.currentIndex);
+                            },
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
             ),
+          ),
+        ),
+      ),
     );
   }
 }
 
-/// High-performance animated tab button: spring bounce, pill expansion & tactile feedback.
+class _HideOnKeyboard extends StatelessWidget {
+  final Widget child;
+  const _HideOnKeyboard({required this.child});
+
+  @override
+  Widget build(BuildContext context) => MediaQuery.viewInsetsOf(context).bottom > 0 ? const SizedBox.shrink() : child;
+}
+
+/// High-performance animated tab button: spring bounce, luminous pill expansion & tactile feedback.
 class _AnimatedTabButton extends StatefulWidget {
   final RoleTab tab;
   final bool selected;
-  final Color pill, bar, active, inactive;
+  final RoleTheme theme;
+  final Color active, inactive;
+  final bool isDark, shadows;
   final VoidCallback onTap;
-  const _AnimatedTabButton({required this.tab, required this.selected, required this.pill, required this.bar, required this.active, required this.inactive, required this.onTap});
+
+  const _AnimatedTabButton({
+    required this.tab,
+    required this.selected,
+    required this.theme,
+    required this.active,
+    required this.inactive,
+    required this.isDark,
+    required this.shadows,
+    required this.onTap,
+  });
 
   @override
   State<_AnimatedTabButton> createState() => _AnimatedTabButtonState();
 }
 
 class _AnimatedTabButtonState extends State<_AnimatedTabButton> with TickerProviderStateMixin {
-  late final AnimationController _active = AnimationController(vsync: this, duration: Duration(milliseconds: ms(220)), value: widget.selected ? 1 : 0);
-  late final AnimationController _press = AnimationController(vsync: this, duration: const Duration(milliseconds: 120), lowerBound: 0.94, upperBound: 1, value: 1);
-  late final AnimationController _bounce = AnimationController(vsync: this, duration: const Duration(milliseconds: 260), value: 0);
+  late final AnimationController _active = AnimationController(
+    vsync: this,
+    duration: Duration(milliseconds: ms(240)),
+    value: widget.selected ? 1 : 0,
+  );
+  late final AnimationController _press = AnimationController(vsync: this, duration: const Duration(milliseconds: 100), lowerBound: 0.92, upperBound: 1.0, value: 1.0);
+  late final AnimationController _bounce = AnimationController(
+    vsync: this,
+    duration: Duration(milliseconds: ms(340)),
+    value: 0,
+  );
 
   @override
   void didUpdateWidget(covariant _AnimatedTabButton old) {
@@ -95,8 +188,12 @@ class _AnimatedTabButtonState extends State<_AnimatedTabButton> with TickerProvi
         _active.value = widget.selected ? 1 : 0;
         return;
       }
-      widget.selected ? _active.forward() : _active.reverse();
-      if (widget.selected) _bounce.forward(from: 0);
+      if (widget.selected) {
+        _active.forward();
+        _bounce.forward(from: 0);
+      } else {
+        _active.reverse();
+      }
     }
   }
 
@@ -110,7 +207,6 @@ class _AnimatedTabButtonState extends State<_AnimatedTabButton> with TickerProvi
 
   @override
   Widget build(BuildContext context) {
-    final color = widget.selected ? widget.active : widget.inactive;
     return Semantics(
       button: true,
       selected: widget.selected,
@@ -126,42 +222,63 @@ class _AnimatedTabButtonState extends State<_AnimatedTabButton> with TickerProvi
           child: AnimatedBuilder(
             animation: Listenable.merge([_active, _press, _bounce]),
             builder: (context, _) {
-              final a = Curves.easeOut.transform(_active.value);
-              final bounce = 1 + 0.12 * (1 - (2 * _bounce.value - 1).abs()); // 1 → 1.12 → 1
+              final a = Curves.easeOutCubic.transform(_active.value);
+              final t = _bounce.value;
+              final bounce = widget.selected ? (1.0 + 0.18 * math.sin(t * math.pi) * (1.0 - 0.4 * t)) : 1.0;
+              final activeColor = widget.active;
+              final inactiveColor = widget.inactive;
+              final currentColor = Color.lerp(inactiveColor, activeColor, a)!;
+
               return Transform.scale(
                 scale: _press.value,
-                child: Stack(
-                  alignment: Alignment.center,
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    Positioned.fill(
-                      child: Opacity(
-                        opacity: a,
-                        child: Transform.scale(
-                          scale: 0.88 + 0.12 * a,
-                          child: DecoratedBox(decoration: BoxDecoration(color: widget.pill, borderRadius: BorderRadius.circular(16))),
+                    // Glowing pill capsule around icon
+                    Container(
+                      width: 48,
+                      height: 32,
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: [
+                            widget.theme.primary.withValues(alpha: widget.isDark ? 0.22 * a : 0.12 * a),
+                            widget.theme.gradient.last.withValues(alpha: widget.isDark ? 0.14 * a : 0.06 * a),
+                          ],
+                        ),
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(color: widget.theme.primary.withValues(alpha: widget.isDark ? 0.28 * a : 0.16 * a), width: 1),
+                        boxShadow: (widget.shadows && a > 0.05)
+                            ? [
+                                BoxShadow(
+                                  color: widget.theme.primary.withValues(alpha: widget.isDark ? 0.25 * a : 0.12 * a),
+                                  blurRadius: 8,
+                                  offset: const Offset(0, 2),
+                                ),
+                              ]
+                            : null,
+                      ),
+                      child: Center(
+                        child: Transform.translate(
+                          offset: Offset(0, -1.0 * a),
+                          child: Transform.scale(
+                            scale: bounce,
+                            child: Icon(widget.tab.icon, size: 22, color: currentColor),
+                          ),
                         ),
                       ),
                     ),
-                    Positioned(
-                      top: 0,
-                      child: Opacity(
-                        opacity: a,
-                        child: Transform.scale(
-                          scaleX: a,
-                          child: Container(width: 32, height: 2.5, decoration: BoxDecoration(color: widget.bar, borderRadius: BorderRadius.circular(2))),
-                        ),
+                    // Label with subtle elevation & font weight transition
+                    Padding(
+                      padding: EdgeInsets.only(top: 3, bottom: Platform.isAndroid ? 3 : 0),
+                      child: Text(
+                        widget.tab.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 11, fontWeight: a > 0.5 ? FontWeight.w700 : FontWeight.w500, color: currentColor, letterSpacing: -0.15),
                       ),
-                    ),
-                    Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Transform.scale(scale: widget.selected ? bounce : 1, child: Icon(widget.tab.icon, size: 24, color: color)),
-                        Padding(
-                          padding: EdgeInsets.only(top: 2, bottom: Platform.isAndroid ? 4 : 0),
-                          child: Text(widget.tab.label, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: color)),
-                        ),
-                      ],
                     ),
                   ],
                 ),
@@ -178,7 +295,10 @@ class _AnimatedTabButtonState extends State<_AnimatedTabButton> with TickerProvi
 PreferredSizeWidget stackAppBar(BuildContext context, WidgetRef ref, String title, {List<Widget>? actions, Widget? bottom, bool centerTitle = false}) {
   final c = ref.watch(colorsProvider);
   return AppBar(
-    title: Text(title, style: TextStyle(fontWeight: FontWeight.w700, fontSize: 17, color: c.foreground)),
+    title: Text(
+      title,
+      style: TextStyle(fontWeight: FontWeight.w700, fontSize: 17, color: c.foreground),
+    ),
     backgroundColor: c.card,
     surfaceTintColor: Colors.transparent,
     elevation: 0,

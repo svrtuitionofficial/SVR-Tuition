@@ -212,7 +212,8 @@ class StudentQuizAttemptScreen extends HookConsumerWidget {
         if (context.canPop()) {
           context.pop();
         } else {
-          context.go('/student/quizzes');
+          // Quizzes is a stacked screen, not a tab: going to it directly would leave it without tabs or back.
+          context.go('/student');
         }
       }
     }

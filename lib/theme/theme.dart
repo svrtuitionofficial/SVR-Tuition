@@ -75,7 +75,7 @@ final colorsProvider = Provider<ThemeColors>((ref) => ref.watch(themeProvider).c
 final isDarkProvider = Provider<bool>((ref) => ref.watch(themeProvider).isDark);
 
 /// Material theme derived from our palette, so stock widgets (dialogs, pickers, text fields) match.
-ThemeData buildMaterialTheme(ThemeColors c, bool isDark) {
+ThemeData buildMaterialTheme(ThemeColors c, bool isDark, {bool liteMotion = false}) {
   final scheme = ColorScheme(
     brightness: isDark ? Brightness.dark : Brightness.light,
     primary: c.primary,
@@ -111,9 +111,11 @@ ThemeData buildMaterialTheme(ThemeColors c, bool isDark) {
     dialogTheme: DialogThemeData(backgroundColor: c.card, surfaceTintColor: Colors.transparent),
     snackBarTheme: SnackBarThemeData(backgroundColor: c.surfaceElevated, contentTextStyle: TextStyle(color: c.foreground)),
     textTheme: Typography.material2021(platform: TargetPlatform.android).black.apply(bodyColor: c.foreground, displayColor: c.foreground),
-    pageTransitionsTheme: const PageTransitionsTheme(builders: {
-      TargetPlatform.android: CupertinoPageTransitionsBuilder(),
-      TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
+    // lite: the Cupertino builder animates a full-height edge-shadow gradient plus the outgoing page's
+    // parallax for ~400 ms; the fade-upwards builder is one opacity + one translate for 300 ms.
+    pageTransitionsTheme: PageTransitionsTheme(builders: {
+      TargetPlatform.android: liteMotion ? const FadeUpwardsPageTransitionsBuilder() : const CupertinoPageTransitionsBuilder(),
+      TargetPlatform.iOS: const CupertinoPageTransitionsBuilder(),
     }),
   );
 }

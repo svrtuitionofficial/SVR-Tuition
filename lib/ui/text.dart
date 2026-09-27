@@ -39,17 +39,21 @@ Color toneColor(TextTone tone, ThemeColors c) => switch (tone) {
 
 /// Variant style for use in RichText / TextSpan. `height` is a ratio, so a caller overriding fontSize keeps
 /// the variant's line-box ratio (RN Text does the same to avoid clipping under font scaling).
-TextStyle textStyleFor(TextVariant variant, ThemeColors c, [TextTone tone = TextTone.defaultTone]) {
-  final v = _variants[variant]!;
-  return TextStyle(
-    fontSize: v.size,
-    fontWeight: v.weight,
-    letterSpacing: v.letterSpacing,
-    height: v.lineHeight / v.size,
-    leadingDistribution: TextLeadingDistribution.even,
-    color: toneColor(tone, c),
-  );
-}
+TextStyle textStyleFor(TextVariant variant, ThemeColors c, [TextTone tone = TextTone.defaultTone]) => _styles.putIfAbsent((variant, tone, c), () {
+      final v = _variants[variant]!;
+      return TextStyle(
+        fontSize: v.size,
+        fontWeight: v.weight,
+        letterSpacing: v.letterSpacing,
+        height: v.lineHeight / v.size,
+        leadingDistribution: TextLeadingDistribution.even,
+        color: toneColor(tone, c),
+      );
+    });
+
+// Every AppText in every list row allocated its TextStyle per build. ThemeColors is one of two palette
+// singletons, so this is bounded at variants × tones × 2.
+final _styles = <(TextVariant, TextTone, ThemeColors), TextStyle>{};
 
 class AppText extends ConsumerWidget {
   final String text;
@@ -85,15 +89,14 @@ class AppText extends ConsumerWidget {
       s = s.copyWith(color: color, fontWeight: fontWeight, fontSize: fontSize);
     }
     if (style != null) s = s.merge(style);
-    return MediaQuery.withClampedTextScaling(
-      maxScaleFactor: kMaxFontScale,
-      child: Text(
-        text,
-        style: s,
-        textAlign: textAlign,
-        maxLines: maxLines,
-        overflow: overflow ?? (maxLines != null ? TextOverflow.ellipsis : null),
-      ),
+    // No per-text MediaQuery.withClampedTextScaling: it depends on the whole MediaQuery, so every AppText
+    // rebuilt on each frame of the keyboard animation. The app root clamps the entire tree once (app.dart).
+    return Text(
+      text,
+      style: s,
+      textAlign: textAlign,
+      maxLines: maxLines,
+      overflow: overflow ?? (maxLines != null ? TextOverflow.ellipsis : null),
     );
   }
 }

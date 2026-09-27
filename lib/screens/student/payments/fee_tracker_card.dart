@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import '../../../lib/payment_status.dart' show paymentMethodLabel;
 import '../../../lib/tuition_dues.dart';
 import '../../../theme/theme.dart';
 import '../../../ui/ui.dart';
@@ -106,6 +107,9 @@ class FeeTrackerCard extends ConsumerWidget {
           children: [
             AppText(state.shortMonthName, variant: TextVariant.caption, color: titleColor, fontWeight: FontWeight.w800, fontSize: 12, style: const TextStyle(letterSpacing: 0.5)),
             statusBadge,
+            // How it was settled: a tutor's cash/offline entry reads "Cash" here, an approved UPI payment "UPI".
+            if (state.status == MonthStatus.paid && state.paymentRecord != null)
+              AppText(paymentMethodLabel(state.paymentRecord!['payment_method']), variant: TextVariant.caption, tone: TextTone.muted, fontSize: 9.5, maxLines: 1),
           ],
         ),
       );

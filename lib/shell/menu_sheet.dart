@@ -12,6 +12,7 @@ import '../lib/haptics.dart';
 import '../models/profile.dart';
 import '../navigation/role_nav.dart';
 import '../navigation/router.dart';
+import '../lib/images.dart';
 import '../theme/theme.dart';
 import '../ui/ui.dart';
 
@@ -129,7 +130,7 @@ class _MenuHeader extends ConsumerWidget {
                   border: Border.all(color: isDark ? const Color.fromRGBO(255, 255, 255, 0.12) : const Color.fromRGBO(0, 0, 0, 0.08)),
                 ),
                 clipBehavior: Clip.antiAlias,
-                child: Image.asset('assets/svr-logo.jpeg', fit: BoxFit.contain),
+                child: Image.asset('assets/svr-logo.jpeg', fit: BoxFit.contain, cacheWidth: cacheWidthFor(context, 24)),
               ),
               Column(
                 crossAxisAlignment: CrossAxisAlignment.start,

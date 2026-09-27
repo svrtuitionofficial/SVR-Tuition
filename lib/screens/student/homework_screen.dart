@@ -17,6 +17,7 @@ import '../../lib/offline_queue.dart';
 import '../../lib/upload.dart';
 import '../../models/models.dart' hide FileEntityType;
 import '../../theme/theme.dart';
+import '../../lib/my_batches.dart';
 import '../../ui/ui.dart' hide formatDateISO;
 import 'homework/hero_illustration.dart';
 import 'homework/homework_card.dart';
@@ -33,7 +34,7 @@ class _LocalSub {
 }
 
 Future<List<HomeworkItem>> _loadHomework(String uid) async {
-  final enr = await supabase.from('enrollments').select('batch_id').eq('student_id', uid).eq('is_active', true);
+  final enr = await studentEnrollmentRows(uid);
   final batchIds = enr.map((e) => e['batch_id'] as String).toList();
   if (batchIds.isEmpty) return [];
   final results = await Future.wait<List<Map<String, dynamic>>>([
@@ -73,7 +74,7 @@ class StudentHomeworkScreen extends HookConsumerWidget {
     final isDark = ref.watch(isDarkProvider);
     final toast = ref.read(toastProvider);
     final perf = ref.watch(perfProvider);
-    final uid = ref.watch(profileProvider)!.id;
+    final uid = ref.watch(profileProvider.select((p) => p!.id));
     final data = useAsyncData<List<HomeworkItem>>(
       () => _loadHomework(uid),
       cacheKey: 'student-homework:$uid',

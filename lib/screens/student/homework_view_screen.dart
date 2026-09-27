@@ -69,6 +69,10 @@ Future<_HomeworkViewData> _loadHomeworkView(String id, String uid) async {
     if (enr == null) throw const _ViewError('You are not authorized to view this assignment.');
   }
 
+  // The material link resolves alongside the batch/submission reads instead of after them.
+  final materialF = homework.fileUrl != null && homework.fileUrl!.isNotEmpty
+      ? resolveFileUrl('/api/student/homework/$id/material').then<String?>((u) => u, onError: (_) => null)
+      : Future<String?>.value(null);
   final results = await Future.wait<Map<String, dynamic>?>([
     supabase.from('batches').select('id, name, subject').eq('id', homework.batchId).maybeSingle().then((r) => r, onError: (_) => null),
     supabase
@@ -81,14 +85,7 @@ Future<_HomeworkViewData> _loadHomeworkView(String id, String uid) async {
         .then((r) => r, onError: (_) => null),
   ]);
 
-  String? materialUrl;
-  if (homework.fileUrl != null && homework.fileUrl!.isNotEmpty) {
-    try {
-      materialUrl = await resolveFileUrl('/api/student/homework/$id/material');
-    } catch (_) {
-      // Fallback
-    }
-  }
+  final materialUrl = await materialF;
 
   return _HomeworkViewData(
     homework: homework,
@@ -107,7 +104,7 @@ class StudentHomeworkViewScreen extends HookConsumerWidget {
     final c = ref.watch(colorsProvider);
     final isDark = ref.watch(isDarkProvider);
     final toast = ref.read(toastProvider);
-    final uid = ref.watch(profileProvider)!.id;
+    final uid = ref.watch(profileProvider.select((p) => p!.id));
     final insets = MediaQuery.paddingOf(context);
     final topPad = math.max(insets.top, 12.0);
 
@@ -278,7 +275,7 @@ class StudentHomeworkViewScreen extends HookConsumerWidget {
                     minScale: 1,
                     maxScale: 4,
                     // Decode at most at screen width × dpr; a 12 MP photo would otherwise take ~50 MB of a 2 GB phone's heap.
-                    child: CachedNetworkImage(imageUrl: materialUrl, fit: BoxFit.contain, memCacheWidth: cacheWidthFor(context, MediaQuery.sizeOf(context).width)),
+                    child: CachedNetworkImage(imageUrl: materialUrl, cacheKey: 'hw-material-$id', fadeInDuration: imageFade(), fit: BoxFit.contain, memCacheWidth: cacheWidthFor(context, MediaQuery.sizeOf(context).width)),
                   ),
                 ),
               )
@@ -544,7 +541,7 @@ class StudentHomeworkViewScreen extends HookConsumerWidget {
                                           onTap: openLightbox,
                                           child: ClipRRect(
                                             borderRadius: BorderRadius.circular(Radii.lg),
-                                            child: CachedNetworkImage(imageUrl: materialUrl, width: double.infinity, height: 340, fit: BoxFit.contain, memCacheWidth: cacheWidthFor(context, MediaQuery.sizeOf(context).width)),
+                                            child: CachedNetworkImage(imageUrl: materialUrl, cacheKey: 'hw-material-$id', fadeInDuration: imageFade(), width: double.infinity, height: 340, fit: BoxFit.contain, memCacheWidth: cacheWidthFor(context, MediaQuery.sizeOf(context).width)),
                                           ),
                                         ),
                                       ),

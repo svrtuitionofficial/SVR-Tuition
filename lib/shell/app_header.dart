@@ -5,6 +5,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../lib/device_profile.dart';
 import '../lib/haptics.dart';
 import '../models/profile.dart';
+import '../lib/images.dart';
 import '../theme/theme.dart';
 import '../ui/motion.dart';
 import '../ui/text.dart';
@@ -102,7 +103,7 @@ class _Brand extends StatelessWidget {
                   border: Border.all(color: isDark ? const Color.fromRGBO(255, 255, 255, 0.12) : const Color.fromRGBO(0, 0, 0, 0.08)),
                 ),
                 clipBehavior: Clip.antiAlias,
-                child: Image.asset('assets/svr-logo.jpeg', fit: BoxFit.contain),
+                child: Image.asset('assets/svr-logo.jpeg', fit: BoxFit.contain, cacheWidth: cacheWidthFor(context, 26)),
               ),
             ),
             // 320 dp phones: logo only — the wordmark would collide with the header buttons.

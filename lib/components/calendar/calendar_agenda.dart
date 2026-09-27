@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import '../../hooks/use_windowed.dart';
 import '../../lib/calendar_events.dart';
+import '../../lib/device_tier.dart' show listPageSize;
 import '../../lib/date_utils.dart';
 import '../../lib/files.dart';
 import '../../theme/theme.dart';
@@ -12,10 +15,12 @@ import '../../ui/ui.dart';
 DateTime _local(String iso) => (DateTime.tryParse(iso) ?? DateTime.now()).toLocal();
 
 /// `toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true })`.
-String _time(String iso) => DateFormat('hh:mm a').format(_local(iso)).toLowerCase();
+final _hm = DateFormat('hh:mm a');
+final _headingFmt = DateFormat('EEEE, d MMMM y');
+String _time(String iso) => _hm.format(_local(iso)).toLowerCase();
 
 /// `new Date('YYYY-MM-DD')` = UTC midnight, then `en-IN` long date in local time.
-String _groupHeading(String ymd) => DateFormat('EEEE, d MMMM y').format((DateTime.tryParse('${ymd}T00:00:00.000Z') ?? DateTime.now()).toLocal());
+String _groupHeading(String ymd) => _headingFmt.format((DateTime.tryParse('${ymd}T00:00:00.000Z') ?? DateTime.now()).toLocal());
 
 int _ms(String s) => (DateTime.tryParse(s) ?? DateTime.tryParse('${s}T00:00:00.000Z'))?.millisecondsSinceEpoch ?? 0;
 
@@ -26,7 +31,7 @@ class _Group {
 }
 
 /// Agenda list grouped by IST day, with .ics export and Google Calendar links per event.
-class CalendarAgenda extends ConsumerWidget {
+class CalendarAgenda extends HookConsumerWidget {
   final String title;
   final String? subtitle;
   final List<CalendarEventItem> events;
@@ -38,21 +43,24 @@ class CalendarAgenda extends ConsumerWidget {
   const CalendarAgenda({super.key, required this.title, this.subtitle, required this.events, required this.fileName, this.loading = false, this.error, this.onRetry});
 
   List<_Group> _grouped() {
-    final groups = <String, List<CalendarEventItem>>{};
+    final groups = <String, List<({int at, CalendarEventItem e})>>{};
     for (final e in events) {
-      (groups[formatDateIST(e.start)] ??= []).add(e);
+      (groups[formatDateIST(e.start)] ??= []).add((at: _ms(e.start), e: e));
     }
-    final out = groups.entries.map((en) {
-      final items = [...en.value]..sort((a, b) => _ms(a.start).compareTo(_ms(b.start)));
-      return _Group(en.key, items);
-    }).toList()
-      ..sort((a, b) => _ms(a.date).compareTo(_ms(b.date)));
-    return out;
+    final out = [
+      for (final en in groups.entries) (at: _ms(en.key), g: _Group(en.key, [for (final x in en.value..sort((a, b) => a.at.compareTo(b.at))) x.e])),
+    ]..sort((a, b) => a.at.compareTo(b.at));
+    return [for (final x in out) x.g];
   }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final c = ref.watch(colorsProvider);
+    // Grouped once per event list (dates parsed once, not inside comparators on every build); ~45 days of
+    // generated class events render a page of days at a time instead of a few hundred cards at once.
+    final groups = useMemoized(_grouped, [events]);
+    // Days per page follow the device budget: 5 on lite phones, up to 15 on flagships.
+    final window = useWindowed(groups, pageSize: (listPageSize ~/ 4).clamp(5, 15));
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       spacing: Spacing.md,
@@ -78,7 +86,7 @@ class CalendarAgenda extends ConsumerWidget {
         else if (events.isEmpty)
           EmptyState(title: 'No upcoming events to display', icon: Icon(LucideIcons.calendar, size: 26, color: c.mutedForeground))
         else
-          for (final g in _grouped())
+          for (final g in window.visible)
             AppCard(
               key: ValueKey(g.date),
               child: Column(
@@ -121,6 +129,7 @@ class CalendarAgenda extends ConsumerWidget {
                 ],
               ),
             ),
+        if (events.isNotEmpty) ShowMore(remaining: window.remaining, pageSize: window.pageSize, onTap: window.showMore),
       ],
     );
   }

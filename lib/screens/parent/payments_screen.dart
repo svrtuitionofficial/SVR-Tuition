@@ -366,7 +366,7 @@ class ParentPaymentsScreen extends HookConsumerWidget {
                           children: [
                             AppText(_titleOf(p), variant: TextVariant.label),
                             if (p.paidAt != null && p.paidAt!.isNotEmpty)
-                              _Meta(icon: Icon(LucideIcons.calendar, size: 14, color: c.mutedForeground), child: AppText('Paid on ${_dmy(p.paidAt!)}', variant: TextVariant.small, tone: TextTone.muted)),
+                              _Meta(icon: Icon(LucideIcons.calendar, size: 14, color: c.mutedForeground), child: AppText('Paid on ${_dmy(p.paidAt!)} · ${paymentMethodLabel(p.paymentMethod)}', variant: TextVariant.small, tone: TextTone.muted)),
                           ],
                         ),
                       ),
@@ -467,7 +467,7 @@ class ParentPaymentsScreen extends HookConsumerWidget {
                     : curStatus == MonthStatus.verifying
                         ? 'Review'
                         : formatRupees(dues.currentMonthDuePaise != 0 ? dues.currentMonthDuePaise : dues.monthlyFeePaise),
-                sub: curPaid ? 'Current month clear' : 'Current month fee',
+                sub: curPaid ? 'Paid by ${paymentMethodLabel(dues.currentMonthState?.paymentRecord?['payment_method'])}' : 'Current month fee',
                 color: curPaid ? Palette.green[500] : Palette.indigo[500],
                 icon: Icon(LucideIcons.calendar, size: 20, color: curPaid ? Palette.green[500] : Palette.indigo[500]),
               ),

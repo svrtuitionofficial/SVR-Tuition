@@ -45,7 +45,9 @@ Future<_Dashboard> _load() async {
     // `payments.status` is the `payment_status` enum (pending|paid|failed|refunded) — there is no legacy
     // 'confirmed' value to filter on, and sending one would fail the whole query with a 22P02. The
     // paid-like normalisation below runs on the fetched rows and is defensive only.
-    supabase.from('payments').select('amount, month, year, paid_at, created_at, status').eq('status', 'paid'),
+    // Same predicate the loop below applies, pushed to Postgres: the whole paid ledger (10k+ rows after a
+    // few years) was downloaded on the admin's first screen to sum one month.
+    supabase.from('payments').select('amount, month, year, paid_at, created_at, status').eq('status', 'paid').or('and(month.eq.$month,year.eq.$year),and(paid_at.gte.$monthStart,paid_at.lt.$nextMonthStart)'),
     supabase.from('tuition_timings').select().eq('date', getTodayIST()).isFilter('batch_id', null).maybeSingle(),
   ]);
   final payments = results[3] as List<Map<String, dynamic>>;

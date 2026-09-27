@@ -55,11 +55,10 @@ class _SheetBody extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final c = ref.watch(colorsProvider);
-    final mq = MediaQuery.of(context);
     final body = Padding(padding: const EdgeInsets.symmetric(horizontal: Spacing.lg, vertical: Spacing.sm), child: child);
     final sheet = Container(
-      constraints: BoxConstraints(maxHeight: mq.size.height * maxHeightFraction - mq.viewInsets.bottom),
-      padding: EdgeInsets.only(top: Spacing.sm, bottom: mq.padding.bottom + Spacing.md),
+      constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * maxHeightFraction - MediaQuery.viewInsetsOf(context).bottom),
+      padding: EdgeInsets.only(top: Spacing.sm, bottom: MediaQuery.paddingOf(context).bottom + Spacing.md),
       decoration: BoxDecoration(
         color: c.card,
         borderRadius: const BorderRadius.vertical(top: Radius.circular(Radii.xxl)),
@@ -109,7 +108,7 @@ class _SheetBody extends ConsumerWidget {
       ),
     );
     return Padding(
-      padding: EdgeInsets.only(bottom: mq.viewInsets.bottom),
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
       child: Align(alignment: Alignment.bottomCenter, child: sheet),
     );
   }

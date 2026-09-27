@@ -15,7 +15,7 @@ class TutorTimingsScreen extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final uid = ref.watch(profileProvider)!.id;
+    final uid = ref.watch(profileProvider.select((p) => p!.id));
     final q = useAsyncData<List<BatchOption>>(
       () async {
         final data = await supabase.from('batch_tutors').select('batch_id, batches:batch_id(id, name, subject, is_active)').eq('tutor_id', uid);

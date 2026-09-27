@@ -2,7 +2,6 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 
 import '../lib/avatar_gender.dart';
-import '../lib/device_profile.dart';
 import '../lib/images.dart';
 import '../theme/theme.dart';
 
@@ -47,9 +46,9 @@ class Avatar extends StatelessWidget {
                 width: size,
                 height: size,
                 fit: BoxFit.cover,
+                // Width only: forcing both would decode a non-square photo into a squashed square.
                 memCacheWidth: px,
-                memCacheHeight: px,
-                fadeInDuration: Duration(milliseconds: perfBudget.motionScale == 0 || perfBudget.level == PerfLevel.lite ? 0 : 150),
+                fadeInDuration: imageFade(),
                 placeholder: (_, _) => Image(image: fallback, fit: BoxFit.cover),
                 errorWidget: (_, _, _) => Image(image: fallback, fit: BoxFit.cover),
               )

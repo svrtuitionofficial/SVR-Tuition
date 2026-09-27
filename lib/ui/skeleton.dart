@@ -18,22 +18,25 @@ class Skeleton extends HookConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final c = ref.watch(colorsProvider);
     // Low-end phones and reduce-motion users get a static placeholder instead of a perpetual loop.
-    final static = !ref.watch(perfProvider).decorativeMotion || useReducedMotion();
+    final static = !ref.watch(perfProvider.select((p) => p.decorativeMotion)) || useReducedMotion();
     final controller = useAnimationController(duration: const Duration(milliseconds: 800));
     useEffect(() {
       if (static) return null;
       controller.repeat(reverse: true);
       return controller.stop;
     }, [controller, static]);
-    final t = useAnimation(CurvedAnimation(parent: controller, curve: Curves.easeInOut));
-    final box = Opacity(
-      opacity: static ? 0.45 : 0.45 + 0.45 * t,
-      child: Container(
-        width: width ?? (widthFactor == null ? double.infinity : null),
-        height: height,
-        decoration: BoxDecoration(color: c.muted, borderRadius: BorderRadius.circular(radius)),
-      ),
+    final curved = useMemoized(() => CurvedAnimation(parent: controller, curve: Curves.easeInOut), [controller]);
+    useEffect(() => curved.dispose, [curved]);
+    final block = Container(
+      width: width ?? (widthFactor == null ? double.infinity : null),
+      height: height,
+      decoration: BoxDecoration(color: c.muted, borderRadius: BorderRadius.circular(radius)),
     );
+    // AnimatedBuilder + child: a SkeletonList(6 × 3 lines) is 18 tickers; only the Opacity rebuilds per tick,
+    // not 18 Containers and their theme lookups.
+    final box = static
+        ? Opacity(opacity: 0.45, child: block)
+        : AnimatedBuilder(animation: curved, child: block, builder: (_, child) => Opacity(opacity: 0.45 + 0.45 * curved.value, child: child));
     if (widthFactor == null) return box;
     return Align(alignment: Alignment.centerLeft, child: FractionallySizedBox(widthFactor: widthFactor, child: box));
   }

@@ -42,7 +42,7 @@ class StudentTestPapersScreen extends HookConsumerWidget {
     final toast = ref.read(toastProvider);
     final perf = ref.watch(perfProvider);
     final layout = useLayout();
-    final uid = ref.watch(profileProvider)!.id;
+    final uid = ref.watch(profileProvider.select((p) => p!.id));
 
     final d = useAsyncData<PapersData>(
       () => loadPapers(uid),

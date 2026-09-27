@@ -1,3 +1,4 @@
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -94,14 +95,17 @@ class _ProofSheet extends HookConsumerWidget {
             child: src.value?.uri != null
                 ? ClipRRect(
                     borderRadius: BorderRadius.circular(Radii.md),
-                    child: Image.network(
-                      src.value!.uri!,
+                    child: CachedNetworkImage(
+                      imageUrl: src.value!.uri!,
+                      // Signed URL differs on every open; the object path is the stable disk-cache key.
+                      cacheKey: url,
                       width: double.infinity,
                       // Keep the preview inside a 320×568 sheet; decode at display size, not the upload's 12 MP.
                       height: MediaQuery.sizeOf(context).height * 0.5 < 380 ? MediaQuery.sizeOf(context).height * 0.5 : 380,
-                      cacheWidth: cacheWidthFor(context, MediaQuery.sizeOf(context).width),
+                      memCacheWidth: cacheWidthFor(context, MediaQuery.sizeOf(context).width),
+                      fadeInDuration: imageFade(),
                       fit: BoxFit.contain,
-                      errorBuilder: (_, _, _) => const AppText('Could not load screenshot', variant: TextVariant.small, tone: TextTone.destructive),
+                      errorWidget: (_, _, _) => const AppText('Could not load screenshot', variant: TextVariant.small, tone: TextTone.destructive),
                     ),
                   )
                 : src.value?.error != null

@@ -123,6 +123,7 @@ class ResultCard extends ConsumerWidget {
     final passColor = pass ? Palette.emerald[isDark ? 400 : 700]! : Palette.rose[isDark ? 400 : 700]!;
 
     return Reveal(
+      once: 'result-${r.id}',
       // List row with its own decoration: own raster layer, shadow only within the device budget.
       child: RepaintBoundary(
       child: Container(

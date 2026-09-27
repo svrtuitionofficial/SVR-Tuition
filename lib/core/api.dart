@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import '../lib/isolates.dart';
 import 'env.dart';
 import 'retry.dart';
 import 'supabase.dart';
@@ -53,7 +54,8 @@ Future<T> api<T>(
     }
     Object? json;
     try {
-      json = text.isEmpty ? null : jsonDecode(text);
+      // Large responses (admin rosters, reports) decode off the UI isolate.
+      json = text.isEmpty ? null : await decodeJson(text);
     } catch (_) {
       json = text;
     }

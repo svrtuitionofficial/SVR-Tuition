@@ -115,6 +115,24 @@ void main() {
       expect(find.textContaining('GPay'), findsOneWidget);
     });
 
+    testWidgets('fee approval row fits ${v.size.width}dp @${v.scale}x', (tester) async {
+      await _pump(
+        tester,
+        const FeeApprovalRow(
+          payment: Payment(id: 'p2', studentId: 's1', amount: 150000, status: PaymentStatus.pending, paymentMethod: 'upi', transactionId: '412345678901', proofUrl: 'payment-proofs/s1/x.jpg', month: 9, year: 2026),
+          studentName: _long,
+          busy: false,
+          last: true,
+          onReview: _noop,
+          onApprove: _noop,
+          onReject: _noop,
+        ),
+        v,
+      );
+      expect(find.text('Approve'), findsOneWidget);
+      expect(find.textContaining('UPI'), findsOneWidget);
+    });
+
     testWidgets('batch card fits ${v.size.width}dp @${v.scale}x', (tester) async {
       await _pump(
         tester,

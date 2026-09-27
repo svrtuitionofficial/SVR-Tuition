@@ -40,6 +40,16 @@ bool isPaidLikePaymentStatus(Object? status) => normalizePaymentStatus(status) =
 
 bool isPendingPaymentStatus(Object? status) => normalizePaymentStatus(status) == 'pending';
 
+/// How a fee was paid, as families and staff read it ("Cash" / "GPay" / "UPI" / "Offline"). Missing = UPI, the
+/// default the backend writes for student/parent submissions.
+String paymentMethodLabel(Object? method) => switch (method is String ? method.trim().toLowerCase() : '') {
+      'gpay' => 'GPay',
+      'cash' => 'Cash',
+      'upi' || '' => 'UPI',
+      'offline' => 'Offline',
+      final m => m[0].toUpperCase() + m.substring(1),
+    };
+
 String formatPaymentStatusLabel(Object? status) {
   final normalized = normalizePaymentStatus(status);
   if (normalized == null) {

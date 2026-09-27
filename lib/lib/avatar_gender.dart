@@ -8,7 +8,9 @@ const girlAvatar = AssetImage('assets/avatars/girl.profile.jpeg');
 /// AsyncStorage key for the user's explicit avatar gender choice (ProfileScreen). Must stay `user_gender_<id>`.
 String userGenderKey(String userId) => 'user_gender_$userId';
 
-ImageProvider getDefaultAvatar(CharacterGender gender) => gender == CharacterGender.female ? girlAvatar : boyAvatar;
+/// ResizeImage: the sources are 1254 px (6.3 MB decoded each); the largest render is 96 dp. One 256 px entry
+/// serves every avatar size instead of two full bitmaps that alone fill half the lite image cache.
+ImageProvider getDefaultAvatar(CharacterGender gender) => ResizeImage(gender == CharacterGender.female ? girlAvatar : boyAvatar, width: 256);
 
 // Common female prefixes
 const _femalePrefixes = ['mrs', 'mrs.', 'miss', 'ms', 'ms.', 'smt', 'smt.', 'sister'];
@@ -84,10 +86,23 @@ const _maleSuffixes = [
 
 const _femininePhoneticEndings = ['ee', 'ya', 'tha', 'na', 'la', 'ka', 'in', 'ie'];
 
+final _nonLetters = RegExp('[^a-z]');
+final _spaces = RegExp(r'\s+');
+
+// Every Avatar build resolves its gender (100-row rosters, every incoming chat bubble): memoise per name.
+final _genderMemo = <String, CharacterGender>{};
+
 CharacterGender detectGenderFromName(String? nameOrEmail) {
   if (nameOrEmail == null || nameOrEmail.isEmpty) return CharacterGender.male;
+  final hit = _genderMemo[nameOrEmail];
+  if (hit != null) return hit;
+  // ponytail: cleared wholesale at 512 names; an LRU only matters past a few thousand distinct users.
+  if (_genderMemo.length >= 512) _genderMemo.clear();
+  return _genderMemo[nameOrEmail] = _detect(nameOrEmail);
+}
 
-  final tokens = nameOrEmail.trim().toLowerCase().replaceAll(RegExp('[^a-z]'), ' ').split(RegExp(r'\s+')).where((t) => t.isNotEmpty).toList();
+CharacterGender _detect(String nameOrEmail) {
+  final tokens = nameOrEmail.trim().toLowerCase().replaceAll(_nonLetters, ' ').split(_spaces).where((t) => t.isNotEmpty).toList();
   if (tokens.isEmpty) return CharacterGender.male;
 
   // Check prefix first

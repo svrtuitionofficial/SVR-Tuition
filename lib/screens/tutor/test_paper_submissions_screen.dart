@@ -162,7 +162,7 @@ class TutorTestPaperSubmissionsScreen extends HookConsumerWidget {
     } else if (data.error != null && d == null) {
       body = AppScreen(child: ErrorState(error: data.error, onRetry: data.refetch));
     } else if (d?.paper == null) {
-      body = AppScreen(child: EmptyState(title: 'Test paper not found', action: () => context.pop(), actionLabel: 'Go Back'));
+      body = AppScreen(child: EmptyState(title: 'Test paper not found', action: () => context.canPop() ? context.pop() : context.go('/tutor/test-papers'), actionLabel: 'Go Back'));
     } else {
       final paper = d!.paper!;
       body = AppScreen(

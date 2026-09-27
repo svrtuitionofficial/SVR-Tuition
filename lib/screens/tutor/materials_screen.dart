@@ -48,7 +48,7 @@ class TutorMaterialsScreen extends HookConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final c = ref.watch(colorsProvider);
     final toast = ref.read(toastProvider);
-    final uid = ref.watch(profileProvider)!.id;
+    final uid = ref.watch(profileProvider.select((p) => p!.id));
     final batchFilter = useState((batchId ?? '').isNotEmpty ? batchId! : 'all');
 
     final q = useAsyncData<_Data>(
@@ -264,6 +264,7 @@ class _UploadSheet extends HookConsumerWidget {
           'message': '${title.value.trim()} (${batchMap[batchId.value]?.name ?? 'your batch'})',
           'recipients': 'batch:${batchId.value}',
           'type': 'announcement',
+          'link': '/student/materials',
         }).catchError((_) {
           toast.info('Uploaded, but students were not notified.');
           return null;

@@ -14,12 +14,14 @@ import '../../hooks/use_async_data.dart';
 import '../../hooks/use_windowed.dart';
 import '../../lib/date_utils.dart';
 import '../../lib/file_validation.dart';
+import '../../lib/images.dart';
 import '../../lib/upload.dart';
 import '../../models/models.dart';
 import '../../navigation/router.dart';
 import '../../shell/role_shell.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
+import '../../lib/my_batches.dart';
 
 enum _Filter { open, resolved, all }
 
@@ -79,7 +81,7 @@ class DoubtsScreen extends HookConsumerWidget {
         final studentIds = rows.map((d) => d.studentId).toSet().toList();
         var myBatches = <_BatchLite>[];
         if (isStudent) {
-          final enr = await supabase.from('enrollments').select('batch_id').eq('student_id', uid).eq('is_active', true);
+          final enr = await studentEnrollmentRows(uid);
           final ids = enr.map((e) => e['batch_id'] as String).toList();
           if (ids.isNotEmpty) {
             final b = await supabase.from('batches').select('id, name, subject').inFilter('id', ids);
@@ -359,7 +361,7 @@ class _AskDoubtSheet extends HookConsumerWidget {
               spacing: Spacing.sm,
               children: [
                 if (file.value!.mimeType?.startsWith('image/') ?? false)
-                  ClipRRect(borderRadius: BorderRadius.circular(Radii.sm), child: Image.file(File(file.value!.uri), width: 56, height: 56, fit: BoxFit.cover)),
+                  ClipRRect(borderRadius: BorderRadius.circular(Radii.sm), child: Image.file(File(file.value!.uri), width: 56, height: 56, fit: BoxFit.cover, cacheWidth: cacheWidthFor(context, 56))),
                 Expanded(child: AppText(file.value!.name, variant: TextVariant.small, maxLines: 2)),
                 AppIconButton(label: 'Remove attachment', onPressed: () => file.value = null, size: 36, icon: Icon(LucideIcons.x, size: 16, color: c.foreground)),
               ],

@@ -106,6 +106,12 @@ class TutorDashboardScreen extends HookConsumerWidget {
 
     final q = useAsyncData<_Dashboard>(
       () async {
+        final todayIso = getTodayIST();
+        // Independent of the batch lookups: in flight now, awaited at the end (they were three extra sequential
+        // round trips behind the batch → roster → digest chain).
+        final centreTimingF = _or<_Row?>(supabase.from('tuition_timings').select().eq('date', todayIso).isFilter('batch_id', null).maybeSingle(), null);
+        // RLS scopes doubts to this tutor's batches; a missing table (migration not applied) just reads as 0.
+        final openDoubtsF = _or<int>(supabase.from('doubts').count(CountOption.exact).eq('status', 'open'), 0);
         final linksRaw = await supabase.from('batch_tutors').select('batch_id, is_primary, batches:batch_id(id, name, subject, schedule, is_active)').eq('tutor_id', uid);
         final links = linksRaw.map((l) {
           final raw = l['batches'];
@@ -171,8 +177,7 @@ class TutorDashboardScreen extends HookConsumerWidget {
         }
         // Centre-wide row first; a tutor whose centre has no general row but whose batch has its own
         // schedule was shown "Not Scheduled (Default)".
-        final todayIso = getTodayIST();
-        var todayRaw = await _or<_Row?>(supabase.from('tuition_timings').select().eq('date', todayIso).isFilter('batch_id', null).maybeSingle(), null);
+        var todayRaw = await centreTimingF;
         if (todayRaw == null && batchIds.isNotEmpty) {
           final own = await _or<List<_Row>>(supabase.from('tuition_timings').select().eq('date', todayIso).inFilter('batch_id', batchIds).limit(1), const []);
           todayRaw = own.firstOrNull;
@@ -189,8 +194,7 @@ class TutorDashboardScreen extends HookConsumerWidget {
           final time = schedule['time'];
           todayBatches.add(_TodayBatch(id: b.id, name: b.name, subject: b.subject, scheduleTime: time is String && time.isNotEmpty ? time : 'Time TBD', batchId: l.batchId));
         }
-        // RLS scopes doubts to this tutor's batches; a missing table (migration not applied) just reads as 0.
-        final openDoubts = await _or<int>(supabase.from('doubts').count(CountOption.exact).eq('status', 'open'), 0);
+        final openDoubts = await openDoubtsF;
         return _Dashboard(
           activeBatches: activeLinks.map((l) => l.batch!).toList(),
           totalStudents: totalStudents,

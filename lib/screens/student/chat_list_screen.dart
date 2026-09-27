@@ -17,6 +17,7 @@ import '../../lib/device_profile.dart';
 import '../../lib/device_tier.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
+import '../../lib/my_batches.dart';
 import 'account_notice.dart';
 import 'homework/homework_shared.dart' show AmbientOrb;
 
@@ -114,7 +115,7 @@ Future<List<_Tutor>> _loadStudentTutors(String uid) async {
 
   if (rawTutors.isEmpty) {
     try {
-      final enr = await supabase.from('enrollments').select('batch_id').eq('student_id', uid).eq('is_active', true);
+      final enr = await studentEnrollmentRows(uid);
       final batchIds = enr.map((e) => e['batch_id']).whereType<String>().where((s) => s.isNotEmpty).toList();
       if (batchIds.isNotEmpty) {
         final bt = await supabase.from('batch_tutors').select('tutor_id, is_primary, batch:batches(name, subject)').inFilter('batch_id', batchIds);

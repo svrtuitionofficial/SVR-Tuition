@@ -123,24 +123,33 @@ Color _rateColor(double r) => r >= 80 ? Palette.green[600]! : r >= 60 ? Palette.
 int _pct(int a, int b) => b > 0 ? (a / b * 100).round() : 0;
 
 Future<_Data> _loadAnalytics() async {
-  final counts = await Future.wait<int>([
-    supabase.from('profiles').count(CountOption.exact).eq('role', 'student'),
-    supabase.from('profiles').count(CountOption.exact).eq('role', 'student').eq('is_active', true),
-    supabase.from('profiles').count(CountOption.exact).eq('role', 'tutor'),
-    supabase.from('profiles').count(CountOption.exact).eq('role', 'tutor').eq('is_active', true),
-    supabase.from('batches').count(CountOption.exact),
-    supabase.from('batches').count(CountOption.exact).eq('is_active', true),
-  ]);
-  final pend = await supabase.from('payments').select('amount').eq('status', 'pending');
-  final att = await supabase.from('attendance').select('status').eq('date', getTodayIST());
+  final weekAgo = DateTime.now().toUtc().subtract(const Duration(days: 7)).toIso8601String();
+  // All independent: one parallel round instead of five sequential ones. eagerError keeps the first failure's
+  // own type (a network error still reaches useAsyncData's offline fallback).
+  final r = await Future.wait<Object>([
+    Future.wait<int>([
+      supabase.from('profiles').count(CountOption.exact).eq('role', 'student'),
+      supabase.from('profiles').count(CountOption.exact).eq('role', 'student').eq('is_active', true),
+      supabase.from('profiles').count(CountOption.exact).eq('role', 'tutor'),
+      supabase.from('profiles').count(CountOption.exact).eq('role', 'tutor').eq('is_active', true),
+      supabase.from('batches').count(CountOption.exact),
+      supabase.from('batches').count(CountOption.exact).eq('is_active', true),
+    ]),
+    supabase.from('payments').select('amount').eq('status', 'pending'),
+    supabase.from('attendance').select('status').eq('date', getTodayIST()),
+    Future.wait<int>([
+      supabase.from('enrollments').count(CountOption.exact).gte('enrolled_at', weekAgo),
+      supabase.from('homework_submissions').count(CountOption.exact).gte('submitted_at', weekAgo),
+    ]),
+    supabase.from('analytics_daily').select('date, active_students, attendance_rate, payments_collected, new_enrollments, messages_sent').order('date', ascending: false).limit(30),
+  ], eagerError: true);
+  final counts = r[0] as List<int>;
+  final pend = r[1] as List<Map<String, dynamic>>;
+  final att = r[2] as List<Map<String, dynamic>>;
+  final recent = r[3] as List<int>;
+  final trend = r[4] as List<Map<String, dynamic>>;
   final total = att.length;
   final present = att.where((a) => a['status'] == 'present').length;
-  final weekAgo = DateTime.now().toUtc().subtract(const Duration(days: 7)).toIso8601String();
-  final recent = await Future.wait<int>([
-    supabase.from('enrollments').count(CountOption.exact).gte('enrolled_at', weekAgo),
-    supabase.from('homework_submissions').count(CountOption.exact).gte('submitted_at', weekAgo),
-  ]);
-  final trend = await supabase.from('analytics_daily').select('date, active_students, attendance_rate, payments_collected, new_enrollments, messages_sent').order('date', ascending: false).limit(30);
   // Counting `messages` directly runs under a policy that only exposes the admin's own messages, so the
   // tile always read near zero. analytics_daily is institution-wide and is already fetched here.
   final weekAgoDate = weekAgo.substring(0, 10);
@@ -168,8 +177,10 @@ Future<_Risk> _loadRisk() async {
   final risks = await loadChurnRisk();
   final ids = risks.map((r) => r.studentId).toList();
   final names = <String, String>{};
-  for (var i = 0; i < ids.length; i += 200) {
-    final rows = await supabase.from('profiles').select('id, full_name, email').inFilter('id', ids.sublist(i, i + 200 > ids.length ? ids.length : i + 200));
+  final chunks = await Future.wait([
+    for (var i = 0; i < ids.length; i += 200) supabase.from('profiles').select('id, full_name, email').inFilter('id', ids.sublist(i, i + 200 > ids.length ? ids.length : i + 200)),
+  ]);
+  for (final rows in chunks) {
     for (final p in rows) {
       final name = p['full_name'] as String?;
       names[p['id'] as String] = name != null && name.isNotEmpty ? name : (p['email'] as String? ?? '');

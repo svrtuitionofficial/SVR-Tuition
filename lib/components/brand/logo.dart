@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+import '../../lib/images.dart';
 import '../../theme/theme.dart';
 
 enum LogoSize { sm, md, lg }
@@ -34,7 +35,7 @@ class Logo extends ConsumerWidget {
           border: Border.all(color: isDark ? const Color.fromRGBO(255, 255, 255, 0.1) : const Color.fromRGBO(255, 255, 255, 0.3)),
         ),
         clipBehavior: Clip.antiAlias,
-        child: Image.asset('assets/svr-logo.jpeg', fit: BoxFit.cover),
+        child: Image.asset('assets/svr-logo.jpeg', fit: BoxFit.cover, cacheWidth: cacheWidthFor(context, s.icon)),
       ),
     );
     final text = showText

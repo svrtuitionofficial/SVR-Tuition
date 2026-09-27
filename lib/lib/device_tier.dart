@@ -1,7 +1,3 @@
-import 'dart:io';
-
-import 'package:device_info_plus/device_info_plus.dart';
-
 import 'device_profile.dart';
 
 /// Capability bucket from RAM (primary). One source of truth for every "how much can this phone take"
@@ -14,23 +10,8 @@ enum DeviceTier { high, mid, low }
 
 DeviceTier deviceTier = DeviceTier.mid;
 
-/// Call once at startup (before runApp) so the derived constants are correct for the whole session.
-Future<void> initDeviceTier() async {
-  try {
-    if (Platform.isAndroid) {
-      final info = await DeviceInfoPlugin().androidInfo.timeout(const Duration(milliseconds: 600));
-      final gb = info.physicalRamSize / 1024; // MB → GB
-      deviceTier = gb >= 6 ? DeviceTier.high : gb >= 3 ? DeviceTier.mid : DeviceTier.low;
-      if (info.isLowRamDevice) deviceTier = DeviceTier.low;
-    } else if (Platform.isIOS) {
-      final info = await DeviceInfoPlugin().iosInfo.timeout(const Duration(milliseconds: 600));
-      final gb = info.physicalRamSize / 1024;
-      deviceTier = gb >= 6 ? DeviceTier.high : gb >= 3 ? DeviceTier.mid : DeviceTier.low;
-    }
-  } catch (_) {
-    deviceTier = DeviceTier.mid;
-  }
-}
+/// Set by [initDeviceProfile] (one device_info round trip serves both).
+DeviceTier tierFor({required double ramGb, required bool lowRam}) => lowRam || ramGb < 3 ? DeviceTier.low : ramGb >= 6 ? DeviceTier.high : DeviceTier.mid;
 
 bool get isLowEnd => deviceTier == DeviceTier.low;
 

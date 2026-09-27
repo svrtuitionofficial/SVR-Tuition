@@ -47,6 +47,12 @@ class _MsgRow extends _Row {
   const _MsgRow(super.id, this.msg);
 }
 
+/// Top of the loaded history: a spinner while the next older page loads, or the start-of-thread marker.
+class _EdgeRow extends _Row {
+  final bool loading;
+  const _EdgeRow(this.loading) : super('edge');
+}
+
 /// Master-grade, clean chat conversation UI matching SVR PWA aesthetic fidelity. Presentational: the
 /// screen owns loading, realtime and sending (same props as the RN component). Renders its own header
 /// (no navigator AppBar); the host screen wraps it in a `Scaffold`.
@@ -75,6 +81,10 @@ class ConversationView extends HookConsumerWidget {
   /// prompts go inert and [restrictionReason] is shown in the input instead of the message hint.
   final bool canSend;
   final String? restrictionReason;
+  /// Older history paging (infinite scroll towards the top of the thread).
+  final bool hasMore;
+  final bool loadingOlder;
+  final VoidCallback? onLoadOlder;
 
   const ConversationView({
     super.key,
@@ -97,6 +107,9 @@ class ConversationView extends HookConsumerWidget {
     this.onDeleteForEveryone,
     this.canSend = true,
     this.restrictionReason,
+    this.hasMore = false,
+    this.loadingOlder = false,
+    this.onLoadOlder,
   });
 
   @override
@@ -133,17 +146,47 @@ class ConversationView extends HookConsumerWidget {
         out.add(_MsgRow(m.id, m));
       }
       // Newest first for the inverted list: it opens at the bottom without laying out the whole history first.
-      return out.reversed.toList();
-    }, [messages]);
+      final reversed = out.reversed.toList();
+      if (loadingOlder || (!hasMore && messages.isNotEmpty)) reversed.add(_EdgeRow(loadingOlder));
+      return reversed;
+    }, [messages, loadingOlder, hasMore]);
 
+    // Scroll position lives in a notifier: only the jump-to-latest button listens, never the thread.
+    final awayFromLatest = useMemoized(() => ValueNotifier(false));
+    useEffect(() => awayFromLatest.dispose, [awayFromLatest]);
+    final loadOlderRef = useRef(onLoadOlder);
+    loadOlderRef.value = hasMore && !loadingOlder ? onLoadOlder : null;
     useEffect(() {
-      if (rows.isEmpty) return null;
-      // Post-frame: on the first non-empty build the ListView has not attached yet.
+      void onScroll() {
+        final p = listController.position;
+        awayFromLatest.value = p.pixels > 600;
+        // Inverted list: older history is towards maxScrollExtent. Fetch a page before the user reaches it.
+        if (p.extentAfter < p.viewportDimension) loadOlderRef.value?.call();
+      }
+
+      listController.addListener(onScroll);
+      return () => listController.removeListener(onScroll);
+    }, [listController]);
+
+    void jumpToLatest() {
+      if (!listController.hasClients) return;
+      final p = listController.position;
+      // A long way up: jump most of it so the animation is short and does not build every row in between.
+      if (p.pixels > 3000) listController.jumpTo(1200);
+      listController.animateTo(0, duration: Duration(milliseconds: (320 * perf.motionScale).round().clamp(1, 400)), curve: Curves.easeOutCubic);
+    }
+
+    // Follow the conversation only when a new newest message lands (not when older pages load above), and
+    // only if the reader is already at the bottom or sent it — never yank someone reading history.
+    final newest = messages.isEmpty ? null : messages.last;
+    useEffect(() {
+      if (newest == null) return null;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (listController.hasClients) listController.animateTo(0, duration: const Duration(milliseconds: 250), curve: Curves.easeOut);
+        if (!listController.hasClients) return;
+        if (listController.position.pixels < 240 || newest.senderId == myId) jumpToLatest();
       });
       return null;
-    }, [rows.length]);
+    }, [newest?.id]);
 
     Future<void> send(String value) async {
       final t = value.trim();
@@ -346,6 +389,12 @@ class ConversationView extends HookConsumerWidget {
             padding: const EdgeInsets.symmetric(vertical: 1),
             child: switch (row) {
               _DayRow(:final label) => DayChip(label: label),
+              _EdgeRow(:final loading) => loading
+                  ? const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 10),
+                      child: Center(child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2.2, color: kChatAccent))),
+                    )
+                  : const DayChip(label: 'Start of conversation'),
               _MsgRow(:final msg) => MessageBubble(
                   key: ValueKey(msg.id),
                   message: msg,
@@ -383,6 +432,34 @@ class ConversationView extends HookConsumerWidget {
                   if (orbs) Positioned(top: -40, right: -30, child: orb(const Color(0xff6366F1), 0.05)),
                   if (orbs) Positioned(bottom: -40, left: -30, child: orb(const Color(0xff10B981), 0.04)),
                   Positioned.fill(child: canvas),
+                  Positioned(
+                    right: 14,
+                    bottom: 12,
+                    child: ValueListenableBuilder<bool>(
+                      valueListenable: awayFromLatest,
+                      builder: (_, away, child) => AnimatedScale(
+                        scale: away ? 1 : 0,
+                        duration: Duration(milliseconds: (180 * perf.motionScale).round()),
+                        curve: Curves.easeOutBack,
+                        child: child,
+                      ),
+                      child: Tap(
+                        onTap: jumpToLatest,
+                        semanticsLabel: 'Jump to latest message',
+                        child: Container(
+                          width: 40,
+                          height: 40,
+                          decoration: BoxDecoration(
+                            color: c.card,
+                            shape: BoxShape.circle,
+                            border: Border.all(color: c.cardBorder),
+                            boxShadow: perf.shadows ? const [BoxShadow(color: Color(0x1a0f172a), blurRadius: 8, offset: Offset(0, 2))] : null,
+                          ),
+                          child: Icon(LucideIcons.chevronsDown, size: 18, color: c.foreground),
+                        ),
+                      ),
+                    ),
+                  ),
                 ],
               ),
             ),

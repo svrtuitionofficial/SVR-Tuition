@@ -45,7 +45,7 @@ class LinkedStudents {
 
 /// Linked children + the persisted "currently viewed child" shared by every parent screen.
 LinkedStudents useLinkedStudents(WidgetRef ref) {
-  final uid = ref.watch(profileProvider)!.id;
+  final uid = ref.watch(profileProvider.select((p) => p!.id));
   final q = useAsyncData<List<Profile>>(
     () => fetchLinkedStudents(uid),
     cacheKey: 'parent-students:$uid',

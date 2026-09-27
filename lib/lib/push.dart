@@ -245,6 +245,7 @@ void _emitOpened(String? url, {String? id}) {
   if (_opened.hasListener) {
     _opened.add(url);
   } else {
+    if (_pending.length >= 20) _pending.removeAt(0);
     _pending.add(url);
   }
 }

@@ -90,7 +90,10 @@ final pendingPathProvider = NotifierProvider<PendingPath, String?>(PendingPath.n
 /// go_router refresh bridge for Riverpod auth state.
 class _AuthListenable extends ChangeNotifier {
   _AuthListenable(Ref ref) {
-    ref.listen<AuthState>(authProvider, (_, _) => notifyListeners());
+    // Only what redirect() reads. A whole-state listen fired 5-7 times per cold start (session, each auth
+    // event, cached + network profile, initializing) and on every token refresh, each one rebuilding every
+    // matched route builder - the whole live shell.
+    ref.listen(authProvider.select((s) => (s.initializing, s.session != null, s.role, s.needsProfileCompletion, s.passwordRecovery)), (_, _) => notifyListeners());
     ref.listen<String?>(pendingPathProvider, (_, _) => notifyListeners());
   }
 }
@@ -120,7 +123,7 @@ final routerProvider = Provider<GoRouter>((ref) {
         if (loc == '/splash') return '/';
         if (_authPaths.contains(loc)) return null;
         // Remember a role deep link so it continues after sign-in.
-        if (RegExp(r'^/(student|tutor|parent|admin)').hasMatch(loc)) {
+        if (rolePathRe.hasMatch(loc)) {
           Future.microtask(() => ref.read(pendingPathProvider.notifier).set(full));
         }
         return '/';
@@ -133,16 +136,21 @@ final routerProvider = Provider<GoRouter>((ref) {
       final pending = ref.read(pendingPathProvider);
       if (pending != null) {
         final target = roleTarget(pending, role);
+        final isTab = target != null && roleTabs[role]!.any((t) => t.path == Uri.parse(target).path);
+        // Non-tab screens are top-level GoRoutes: replacing the location with one leaves it alone on the
+        // stack (no back button, hardware back exits). Land on the role root first; go_router re-runs this
+        // redirect on the returned location in the same pass, so the push is scheduled only on that second
+        // pass (scheduling it on both stacked the screen twice).
+        if (target != null && target != full && !isTab && !loc.startsWith(root)) return root;
         Future.microtask(() => ref.read(pendingPathProvider.notifier).set(null));
         if (target != null && target != full) {
-          final isTab = roleTabs[role]!.any((t) => t.path == Uri.parse(target).path);
           if (isTab) return target;
-          // Non-tab screens are top-level GoRoutes: replacing the location with one leaves it alone on the
-          // stack (no back button, hardware back exits). Land on the role root, then push the target on top.
           WidgetsBinding.instance.addPostFrameCallback((_) => rootNavigatorKey.currentContext?.push(target));
-          return loc.startsWith(root) ? null : root;
+          return null;
         }
       }
+      // Delete Account asks a signed-out user to sign in first (?redirect=/delete-account): return them there.
+      if (loc == '/login' && state.uri.queryParameters['redirect'] == '/delete-account') return '/delete-account';
       // /delete-account is public but also usable while signed in (web parity); other auth pages bounce to the role root.
       if (loc == '/splash' || loc == '/complete-profile' || (_authPaths.contains(loc) && loc != '/delete-account')) return root;
       // Only the caller's own role tree is reachable.
@@ -267,8 +275,8 @@ List<RouteBase> _sharedRoutes(String prefix) => [
 extension RoleNav on BuildContext {
   String get rolePrefix {
     final loc = GoRouterState.of(this).uri.path;
-    final m = RegExp(r'^/(student|tutor|parent|admin)').firstMatch(loc);
-    return m?.group(0) ?? '/student';
+    final m = rolePathRe.firstMatch(loc);
+    return m == null ? '/student' : '/${m.group(1)}';
   }
 
   void pushShared(String name, {Map<String, String>? query}) {

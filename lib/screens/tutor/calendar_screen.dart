@@ -9,6 +9,7 @@ import '../../lib/calendar_events.dart';
 import '../../lib/date_utils.dart' show getTodayIST;
 import '../../shell/role_shell.dart';
 import '../../ui/ui.dart';
+import '../../lib/my_batches.dart';
 import 'homework_screen.dart' show dueDay;
 
 typedef _Row = Map<String, dynamic>;
@@ -38,11 +39,11 @@ class TutorCalendarScreen extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final uid = ref.watch(profileProvider)!.id;
+    final uid = ref.watch(profileProvider.select((p) => p!.id));
     final q = useAsyncData<List<CalendarEventItem>>(
       () async {
         final today = getTodayIST();
-        final links = await supabase.from('batch_tutors').select('batch_id').eq('tutor_id', uid);
+        final links = await tutorBatchLinkRows(uid);
         final batchIds = links.map((r) => (r['batch_id'] ?? '').toString()).toList();
         if (batchIds.isEmpty) return <CalendarEventItem>[];
         final results = await Future.wait<List<_Row>>([

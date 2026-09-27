@@ -9,6 +9,7 @@ import '../lib/biometrics.dart';
 import '../lib/device_profile.dart';
 import '../lib/haptics.dart';
 import '../navigation/router.dart' show rootNavigatorKey;
+import '../lib/images.dart';
 import '../theme/theme.dart';
 import '../ui/ui.dart';
 
@@ -248,7 +249,7 @@ class _LockScreen extends ConsumerWidget {
           children: [
             Column(
               children: [
-                ClipRRect(borderRadius: BorderRadius.circular(22), child: Image.asset('assets/icon.png', width: 88, height: 88, fit: BoxFit.contain)),
+                ClipRRect(borderRadius: BorderRadius.circular(22), child: Image.asset('assets/icon.png', width: 88, height: 88, fit: BoxFit.contain, cacheWidth: cacheWidthFor(context, 88))),
                 const Padding(padding: EdgeInsets.only(top: Spacing.lg), child: AppText('SVR Tuition', variant: TextVariant.title)),
                 const AppText('Locked', variant: TextVariant.caption, tone: TextTone.muted),
               ],

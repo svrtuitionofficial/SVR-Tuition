@@ -352,7 +352,7 @@ class PaymentConfirmationModal extends HookConsumerWidget {
               ),
               child: Stack(
                 children: [
-                  Center(child: FractionallySizedBox(widthFactor: 0.78, child: Image.asset(asset, height: 32, fit: BoxFit.contain))),
+                  Center(child: FractionallySizedBox(widthFactor: 0.78, child: Image.asset(asset, height: 32, fit: BoxFit.contain, cacheWidth: cacheWidthFor(context, 92)))),
                   const Positioned(top: 6, right: 8, child: Icon(LucideIcons.arrowUpRight, size: 15, color: Color(0xff64748b))),
                 ],
               ),
@@ -700,7 +700,7 @@ class PaymentConfirmationModal extends HookConsumerWidget {
                               mainAxisSize: MainAxisSize.min,
                               spacing: 6,
                               children: [
-                                Image.asset('assets/logos/whatsapp.png', width: 16, height: 16, fit: BoxFit.contain),
+                                Image.asset('assets/logos/whatsapp.png', width: 16, height: 16, fit: BoxFit.contain, cacheWidth: cacheWidthFor(context, 16)),
                                 AppText('Share receipt on WhatsApp', variant: TextVariant.caption, color: Palette.emerald[700], fontWeight: FontWeight.w600, fontSize: 11),
                               ],
                             ),

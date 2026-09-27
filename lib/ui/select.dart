@@ -153,6 +153,8 @@ class _SelectSheet<V> extends HookConsumerWidget {
                 ? Padding(padding: const EdgeInsets.all(Spacing.lg), child: AppText('No options', tone: TextTone.muted, textAlign: TextAlign.center))
                 : ListView.builder(
                     shrinkWrap: true,
+                    // Fed unbounded option lists (every student on the linking screen): do not keep scrolled rows alive.
+                    addAutomaticKeepAlives: false,
                     keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
                     scrollCacheExtent: ScrollCacheExtent.pixels(listCacheExtent),
                     itemCount: filtered.length,

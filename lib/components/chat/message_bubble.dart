@@ -115,6 +115,33 @@ class MessageBubble extends ConsumerWidget {
 
     final bubbleText = TextStyle(fontSize: 13.5, height: 19 / 13.5, fontWeight: FontWeight.w400, color: mine ? Palette.white : c.foreground);
 
+    final hasText = (m.text ?? '').trim().isNotEmpty;
+    final attachment = m.attachmentUrl == null ? null : (isImage ? _imagePreview(context, c, isDark) : _fileCard(c, isDark));
+    final meta = Padding(
+      padding: const EdgeInsets.only(top: 1.5),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        spacing: 4,
+        children: [
+          Text(
+            chatTime(m.createdAt),
+            style: TextStyle(fontSize: 10, fontWeight: FontWeight.w500, color: mine ? _white75 : c.mutedForeground),
+          ),
+          if (mine && !deleted)
+            Icon(
+              statusIcon,
+              size: 13,
+              color: m.isFailed
+                  ? const Color(0xfffecdd3)
+                  : m.isRead && readReceipts
+                  ? const Color(0xff38bdf8)
+                  : _white75,
+            ),
+        ],
+      ),
+    );
+    Widget withMeta(Widget content) => Wrap(alignment: WrapAlignment.end, crossAxisAlignment: WrapCrossAlignment.end, spacing: 8, runSpacing: 2, children: [content, meta]);
+
     final bubble = Semantics(
       hint: canDelete ? 'Long press to delete for everyone' : null,
       child: RawGestureDetector(
@@ -147,24 +174,26 @@ class MessageBubble extends ConsumerWidget {
                     borderRadius: const BorderRadius.only(topLeft: Radius.circular(18), topRight: Radius.circular(18), bottomRight: Radius.circular(18), bottomLeft: Radius.circular(4)),
                     boxShadow: shadows ? const [BoxShadow(color: Color(0x0a0f172a), blurRadius: 4, offset: Offset(0, 1))] : null,
                   ),
-            // RN bubble is a stretch column: the meta row spans the bubble so time/ticks sit at its right edge.
-            child: IntrinsicWidth(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                spacing: 3,
-                children: [
-                  // Peer sender label on incoming messages
-                  if (!mine)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 1),
-                      child: Text(
-                        '${peer.name} • ${peer.roleLabel}',
-                        style: const TextStyle(fontSize: 9.5, fontWeight: FontWeight.w800, letterSpacing: 0.2, color: kChatAccent),
-                      ),
+            // Time/ticks ride in a Wrap with the last content block: beside a short message, or on their own
+            // right-aligned line under a long one. The bubble shrink-wraps without an IntrinsicWidth pass
+            // (which laid every bubble's paragraphs out twice).
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              spacing: 3,
+              children: [
+                // Peer sender label on incoming messages
+                if (!mine)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 1),
+                    child: Text(
+                      '${peer.name} • ${peer.roleLabel}',
+                      style: const TextStyle(fontSize: 9.5, fontWeight: FontWeight.w800, letterSpacing: 0.2, color: kChatAccent),
                     ),
+                  ),
 
-                  if (deleted)
+                if (deleted)
+                  withMeta(
                     Padding(
                       padding: const EdgeInsets.symmetric(vertical: 1),
                       child: Row(
@@ -172,82 +201,60 @@ class MessageBubble extends ConsumerWidget {
                         spacing: 5,
                         children: [
                           Icon(LucideIcons.ban, size: 13, color: mine ? _white75 : c.mutedForeground),
-                          Text(
-                            mine ? 'You deleted this message' : 'This message was deleted',
-                            style: bubbleText.copyWith(color: mine ? _white75 : c.mutedForeground, fontStyle: FontStyle.italic, fontSize: 13),
+                          Flexible(
+                            child: Text(
+                              mine ? 'You deleted this message' : 'This message was deleted',
+                              style: bubbleText.copyWith(color: mine ? _white75 : c.mutedForeground, fontStyle: FontStyle.italic, fontSize: 13),
+                            ),
                           ),
                         ],
                       ),
-                    )
-                  else ...[
-                    // Attachment preview
-                    if (m.attachmentUrl != null) isImage ? _imagePreview(context, c, isDark) : Align(alignment: Alignment.centerLeft, child: _fileCard(c, isDark)),
-
-                    // Text message
-                    if ((m.text ?? '').trim().isNotEmpty)
-                      Text(m.text!, style: bubbleText)
-                    else if (m.attachmentUrl == null)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 1),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          spacing: 5,
-                          children: [
-                            Icon(LucideIcons.info, size: 12, color: mine ? _white70 : c.mutedForeground),
-                            Text(
-                              '(Empty message)',
-                              style: bubbleText.copyWith(color: mine ? _white70 : c.mutedForeground, fontStyle: FontStyle.italic, fontSize: 12),
-                            ),
-                          ],
-                        ),
-                      ),
-                  ],
-
-                  // Metadata row: time + read receipts
-                  Padding(
-                    padding: const EdgeInsets.only(top: 1.5),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.end,
-                      spacing: 4,
-                      children: [
-                        Text(
-                          chatTime(m.createdAt),
-                          style: TextStyle(fontSize: 10, fontWeight: FontWeight.w500, color: mine ? _white75 : c.mutedForeground),
-                        ),
-                        if (mine && !deleted)
-                          Icon(
-                            statusIcon,
-                            size: 13,
-                            color: m.isFailed
-                                ? const Color(0xfffecdd3)
-                                : m.isRead && readReceipts
-                                ? const Color(0xff38bdf8)
-                                : _white75,
+                    ),
+                  )
+                else if (hasText) ...[
+                  ?attachment,
+                  withMeta(Text(m.text!, style: bubbleText)),
+                ] else if (attachment != null)
+                  withMeta(attachment)
+                else
+                  withMeta(
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 1),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        spacing: 5,
+                        children: [
+                          Icon(LucideIcons.info, size: 12, color: mine ? _white70 : c.mutedForeground),
+                          Text(
+                            '(Empty message)',
+                            style: bubbleText.copyWith(color: mine ? _white70 : c.mutedForeground, fontStyle: FontStyle.italic, fontSize: 12),
                           ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
 
-                  // Failed message actions
-                  if (m.isFailed && mine)
-                    Container(
-                      margin: const EdgeInsets.only(top: 4),
-                      padding: const EdgeInsets.only(top: 4),
-                      decoration: const BoxDecoration(
-                        border: Border(top: BorderSide(color: Color.fromRGBO(255, 255, 255, 0.25), width: 0.5)),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        spacing: 8,
-                        children: [
-                          _failAction(LucideIcons.refreshCw, Palette.white, 'Retry', () => onRetry(m)),
-                          const Text('•', style: TextStyle(color: Color.fromRGBO(255, 255, 255, 0.5), fontSize: 11)),
-                          _failAction(LucideIcons.trash2, const Color.fromRGBO(255, 255, 255, 0.8), 'Discard', () => onDiscard(m)),
-                        ],
-                      ),
+                // Failed message actions
+                if (m.isFailed && mine)
+                  Container(
+                    margin: const EdgeInsets.only(top: 4),
+                    padding: const EdgeInsets.only(top: 4),
+                    decoration: const BoxDecoration(
+                      border: Border(top: BorderSide(color: Color.fromRGBO(255, 255, 255, 0.25), width: 0.5)),
                     ),
-                ],
-              ),
+                    // Wrap: a short failed message makes a narrow bubble; at large text the actions drop a line.
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 2,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        _failAction(LucideIcons.refreshCw, Palette.white, 'Retry', () => onRetry(m)),
+                        const Text('•', style: TextStyle(color: Color.fromRGBO(255, 255, 255, 0.5), fontSize: 11)),
+                        _failAction(LucideIcons.trash2, const Color.fromRGBO(255, 255, 255, 0.8), 'Discard', () => onDiscard(m)),
+                      ],
+                    ),
+                  ),
+              ],
             ),
           ),
         ),
@@ -324,7 +331,7 @@ class MessageBubble extends ConsumerWidget {
                 fit: BoxFit.cover,
                 // Decode at thumbnail size: a 12 MP camera shot must not become a 12 MP bitmap per bubble.
                 memCacheWidth: cacheWidthFor(context, 210),
-                fadeInDuration: Duration(milliseconds: perfBudget.motionScale == 0 ? 0 : 200),
+                fadeInDuration: imageFade(200),
                 placeholder: (_, _) => Container(width: 210, height: 140, color: isDark ? c.surface : Palette.slate[100]),
                 errorWidget: (_, _, _) => Container(
                   width: 210,

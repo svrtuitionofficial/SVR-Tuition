@@ -7,10 +7,10 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../auth/auth_provider.dart';
 import '../../auth/roles.dart';
 import '../../components/chat/conversation_view.dart';
+import '../../components/chat/use_chat_thread.dart';
 import '../../core/api.dart';
 import '../../core/supabase.dart';
 import '../../lib/device_profile.dart';
-import '../../lib/monitoring.dart';
 import '../../lib/offline_queue.dart';
 import '../../lib/upload.dart';
 import '../../navigation/role_nav.dart';
@@ -38,8 +38,6 @@ class StudentChatScreen extends HookConsumerWidget {
     final profile = ref.watch(profileProvider);
     final me = profile!.id;
     final toast = ref.read(toastProvider);
-    final messages = useState<List<ChatMessage>>(const []);
-    final loading = useState(true);
     final sending = useState(false);
 
     // Privacy (WhatsApp rules): blue ticks / online only when both sides allow it.
@@ -48,8 +46,9 @@ class StudentChatScreen extends HookConsumerWidget {
     final myOnline = profile.showOnlineStatus;
     // Lite phones listen for the tutor's presence but skip their own heartbeat.
     final broadcast = ref.watch(perfProvider.select((p) => p.presenceBroadcast));
-    final online = usePresence(me, myOnline && broadcast);
-    final peerOnline = myOnline && peerPrivacy.onlineStatus ? online.contains(tutorId) : null;
+    // Single-peer presence: the thread rebuilds only when this tutor comes online or leaves.
+    final tutorOnline = usePeerOnline(me, tutorId, myOnline && broadcast);
+    final peerOnline = myOnline && peerPrivacy.onlineStatus ? tutorOnline : null;
 
     // Delivered (double grey tick) is stamped safely if column exists
     final markDelivered = useCallback(() {
@@ -66,37 +65,22 @@ class StudentChatScreen extends HookConsumerWidget {
       supabase.from('messages').update({'is_read': true}).eq('sender_id', tutorId).eq('receiver_id', me).eq('is_read', false).then((_) {}, onError: (_) {});
     }, [tutorId, me]);
 
-    final load = useCallback(() async {
-      List<Map<String, dynamic>> data;
-      try {
-        data = await supabase
-            .from('messages')
-            // '*' so deleted_at (tutor "delete for everyone") is picked up when present without failing where it is absent.
-            .select('*')
-            .or('and(sender_id.eq.$me,receiver_id.eq.$tutorId),and(sender_id.eq.$tutorId,receiver_id.eq.$me)')
-            // ponytail: newest 200 only; add "load older" paging if students need deeper history.
-            .order('created_at', ascending: false)
-            .limit(200);
-      } catch (e) {
-        captureException(e);
-        toast.error('Failed to load messages');
-        if (context.mounted) loading.value = false;
-        return;
-      }
-      if (!context.mounted) return;
-      messages.value = [...data.reversed.map(ChatMessage.fromJson), ...messages.value.where((m) => m.isPending || m.isFailed)];
-      loading.value = false;
-      markDelivered();
-      markRead();
-    }, [me, tutorId, markDelivered, markRead]);
+    // Cached thread paints instantly; the newest page merges in behind it. Two blind UPDATEs per load replicate
+    // back through the bell + notifications channels, so they only go out when the page holds an
+    // undelivered / unread message from the tutor.
+    final thread = useChatThread(
+      me,
+      tutorId,
+      onPage: (page) {
+        final fromTutor = page.where((m) => m.senderId == tutorId);
+        if (fromTutor.any((m) => m.deliveredAt == null || m.deliveredAt!.isEmpty)) markDelivered();
+        if (fromTutor.any((m) => !m.isRead)) markRead();
+      },
+      onError: () => toast.error('Failed to load messages'),
+    );
 
     useEffect(() {
-      load();
-      return null;
-    }, [load]);
-
-    useEffect(() {
-      void update(ChatMessage x, Map<String, dynamic> m) => messages.value = messages.value.map((y) => y.id == x.id ? applyMessageUpdate(y, m) : y).toList();
+      void update(ChatMessage x, Map<String, dynamic> m) => thread.messages = thread.messages.map((y) => y.id == x.id ? applyMessageUpdate(y, m) : y).toList();
       final channel = supabase
           .channel('chat_${me}_$tutorId')
           .onPostgresChanges(
@@ -107,7 +91,7 @@ class StudentChatScreen extends HookConsumerWidget {
             callback: (payload) {
               final m = ChatMessage.fromJson(payload.newRecord);
               if (m.senderId != tutorId) return;
-              if (!messages.value.any((x) => x.id == m.id)) messages.value = [...messages.value, m];
+              if (!thread.messages.any((x) => x.id == m.id)) thread.messages = [...thread.messages, m];
               markDelivered();
               markRead();
             },
@@ -121,7 +105,7 @@ class StudentChatScreen extends HookConsumerWidget {
             callback: (payload) {
               final m = payload.newRecord;
               final id = (m['id'] ?? '').toString();
-              messages.value = messages.value.map((x) => x.id == id ? applyMessageUpdate(x, m) : x).toList();
+              thread.messages = thread.messages.map((x) => x.id == id ? applyMessageUpdate(x, m) : x).toList();
             },
           )
           // Tutor deleted one of their own messages for everyone.
@@ -134,7 +118,7 @@ class StudentChatScreen extends HookConsumerWidget {
               final m = payload.newRecord;
               if (m['deleted_at'] == null) return;
               final id = (m['id'] ?? '').toString();
-              final x = messages.value.where((y) => y.id == id).firstOrNull;
+              final x = thread.messages.where((y) => y.id == id).firstOrNull;
               if (x != null) update(x, m);
             },
           )
@@ -149,9 +133,9 @@ class StudentChatScreen extends HookConsumerWidget {
         final id = entry.meta.clientId;
         if (event == QueueEvent.flushed) {
           final row = result is Map && result['data'] is Map ? ChatMessage.fromJson(Map<String, dynamic>.from(result['data'] as Map)) : null;
-          messages.value = messages.value.map((m) => m.id == id ? (row ?? m.copyWith(isPending: false)) : m).toList();
+          thread.messages = thread.messages.map((m) => m.id == id ? (row ?? m.copyWith(isPending: false)) : m).toList();
         } else {
-          messages.value = messages.value.map((m) => m.id == id ? m.copyWith(isPending: false, isFailed: true) : m).toList();
+          thread.messages = thread.messages.map((m) => m.id == id ? m.copyWith(isPending: false, isFailed: true) : m).toList();
         }
       }),
       const [],
@@ -177,7 +161,7 @@ class StudentChatScreen extends HookConsumerWidget {
         createdAt: DateTime.now().toUtc().toIso8601String(),
         isPending: true,
       );
-      messages.value = existingId != null ? messages.value.map((m) => m.id == existingId ? optimistic : m).toList() : [...messages.value, optimistic];
+      thread.messages = existingId != null ? thread.messages.map((m) => m.id == existingId ? optimistic : m).toList() : [...thread.messages, optimistic];
       sending.value = true;
       final body = <String, dynamic>{'receiver_id': tutorId, 'text': ?text, 'attachment_url': ?attachmentUrl, 'attachment_name': ?attachmentName};
       try {
@@ -192,7 +176,7 @@ class StudentChatScreen extends HookConsumerWidget {
           final data = res.result?['data'];
           if (!res.queued && data is Map) {
             final row = ChatMessage.fromJson(Map<String, dynamic>.from(data));
-            messages.value = messages.value.map((m) => m.id == tempId ? row : m).toList();
+            thread.messages = thread.messages.map((m) => m.id == tempId ? row : m).toList();
           }
         } catch (apiErr) {
           // Fallback exists for an unreachable/missing route only. A 4xx is the server enforcing chat discipline or
@@ -210,10 +194,10 @@ class StudentChatScreen extends HookConsumerWidget {
           }
           if (!context.mounted) return;
           final row = ChatMessage.fromJson(directMsg);
-          messages.value = messages.value.map((m) => m.id == tempId ? row : m).toList();
+          thread.messages = thread.messages.map((m) => m.id == tempId ? row : m).toList();
         }
       } catch (e) {
-        if (context.mounted) messages.value = messages.value.map((m) => m.id == tempId ? m.copyWith(isPending: false, isFailed: true) : m).toList();
+        if (context.mounted) thread.messages = thread.messages.map((m) => m.id == tempId ? m.copyWith(isPending: false, isFailed: true) : m).toList();
         toast.error(e is ApiError ? e.message : 'Failed to send message');
       } finally {
         if (context.mounted) sending.value = false;
@@ -263,8 +247,11 @@ class StudentChatScreen extends HookConsumerWidget {
           restrictionReason: chatRestriction(profile),
           myId: me,
           peer: ConversationPeer(id: tutorId, name: tutorName ?? 'Academic Tutor', email: tutorEmail, roleLabel: 'Faculty', profileChip: 'Senior Faculty Tutor'),
-          messages: messages.value,
-          loading: loading.value,
+          messages: thread.messages,
+          loading: thread.loading,
+          hasMore: thread.hasMore,
+          loadingOlder: thread.loadingOlder,
+          onLoadOlder: thread.loadOlder,
           sending: sending.value,
           quickPrompts: studentQuickPrompts,
           accent: roleTheme[UserRole.student]!.primary,
@@ -272,8 +259,8 @@ class StudentChatScreen extends HookConsumerWidget {
           onSendText: (text) => send(text: text),
           onPickAttachment: pickFile,
           onRetry: (m) => send(text: m.text, attachmentUrl: m.attachmentUrl, attachmentName: m.attachmentName, existingId: m.id),
-          onDiscard: (m) => messages.value = messages.value.where((x) => x.id != m.id).toList(),
-          onRefresh: () => load(),
+          onDiscard: (m) => thread.messages = thread.messages.where((x) => x.id != m.id).toList(),
+          onRefresh: thread.reload,
           // Cold-start deep link (`/student/chat/<id>` from a push): nothing to pop, so fall back to the tab.
           onBack: () => context.canPop() ? context.pop() : context.go('/student/chat'),
           peerOnline: peerOnline,

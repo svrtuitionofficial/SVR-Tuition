@@ -18,7 +18,7 @@ class LoadingState extends HookConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final c = ref.watch(colorsProvider);
     final isDark = ref.watch(isDarkProvider);
-    final perf = ref.watch(perfProvider);
+    final perf = ref.watch(perfProvider.select((p) => (decorativeMotion: p.decorativeMotion, shadows: p.shadows)));
     // The breathing halo is decorative: static frame on lite / reduce-motion (no ticker running).
     final reduced = useReducedMotion() || !perf.decorativeMotion;
     final controller = useAnimationController(duration: const Duration(milliseconds: 900));
@@ -27,7 +27,7 @@ class LoadingState extends HookConsumerWidget {
       controller.repeat(reverse: true);
       return controller.stop;
     }, [controller, reduced]);
-    final t = useAnimation(CurvedAnimation(parent: controller, curve: Curves.easeInOut));
+    final t = useCurved(controller, Curves.easeInOut);
 
     return Semantics(
       label: label,
