@@ -1,6 +1,6 @@
 # SVR Tuition — Unified Monorepo
 
-Welcome to the official repository for **SVR Tuition**. This monorepo houses both the web application & backend API and the cross-platform React Native mobile application.
+Welcome to the official repository for **SVR Tuition**. This monorepo houses the web application & backend API, the cross-platform React Native mobile application, and the Flutter mobile application.
 
 ---
 
@@ -28,6 +28,13 @@ SVR/
 │   ├── app.json             # Expo configuration
 │   └── package.json
 │
+├── SVR Flutter/             # Flutter Mobile Application
+│   ├── lib/                 # Core Flutter application, screens, widgets, state
+│   ├── android/             # Native Android configuration
+│   ├── ios/                 # Native iOS configuration
+│   ├── test/                # Unit, widget, and layout tests
+│   └── pubspec.yaml
+│
 └── README.md
 ```
 
@@ -54,7 +61,14 @@ Run on an Android device/emulator:
 npx expo run:android
 ```
 
+### 3. Flutter Mobile App (`SVR Flutter`)
+```bash
+cd "SVR Flutter"
+flutter pub get
+flutter run
+```
+
 ---
 
 ## 🔒 Security Notice
-Environment files containing secrets (`.env`, `.env.local`, `final.env`) are strictly excluded from version control. Configure local environment variables using the respective `.env.example` templates.
+Environment files containing secrets (`.env`, `.env.local`, `final.env`, `env.json`) are strictly excluded from version control. Configure local environment variables using the respective `.env.example` templates.

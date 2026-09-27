@@ -24,13 +24,30 @@ web-build/
 **/web-build/
 expo-env.d.ts
 
-# Android / iOS Native Builds
+# Android / iOS / Flutter Native Builds
 **/android/build/
 **/android/app/build/
 **/android/.gradle/
 **/.kotlin/
 **/ios/build/
 **/ios/Pods/
+.dart_tool/
+**/.dart_tool/
+.flutter-plugins-dependencies
+**/.flutter-plugins-dependencies
+build/
+**/build/
+**/ios/Flutter/.last_build_id
+.pub-cache/
+**/.pub-cache/
+.pub/
+**/.pub/
+local.properties
+**/local.properties
+env.json
+**/env.json
+!env.example.json
+!**/env.example.json
 
 # Keystores & Credentials
 *.jks
@@ -70,6 +87,7 @@ Thumbs.db
 **/.git_backup_*
 svr-tuition-mobile/.git/
 SVR-TUITION/.git/
+SVR Flutter/.git/
 
 # Agent Skills & IDE Local Customizations
 .agents/
@@ -85,6 +103,5 @@ skills-lock.json
 graphify-out/
 **/graphify-out/
 
-# Standalone Repositories & Local Builds
-SVR Flutter/
+# Local Builds
 APP/
