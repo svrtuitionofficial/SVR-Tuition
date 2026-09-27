@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:svr_tuition/lib/churn_risk.dart';
+import 'package:svr_tuition/lib/fee_summary.dart';
 import 'package:svr_tuition/models/batch.dart';
 import 'package:svr_tuition/models/enums.dart';
 import 'package:svr_tuition/models/payment.dart';
@@ -113,6 +114,21 @@ void main() {
         v,
       );
       expect(find.textContaining('GPay'), findsOneWidget);
+    });
+
+    testWidgets('fee month summary fits ${v.size.width}dp @${v.scale}x', (tester) async {
+      await _pump(
+        tester,
+        FeeMonthSummaryCard(
+          label: 'September 2026',
+          summary: const FeeMonthSummary(collectedPaise: 12345600, collectedCount: 82, awaitingPaise: 450000, awaitingCount: 3, dueStudents: 17),
+          canGoForward: false,
+          onPrev: _noop,
+          onNext: _noop,
+        ),
+        v,
+      );
+      expect(find.text('Still due'), findsOneWidget);
     });
 
     testWidgets('fee approval row fits ${v.size.width}dp @${v.scale}x', (tester) async {

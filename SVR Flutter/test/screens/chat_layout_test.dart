@@ -9,7 +9,8 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:svr_tuition/components/chat/chat_message.dart';
 import 'package:svr_tuition/components/chat/message_bubble.dart';
 
-const _sizes = [(Size(320, 568), 1.6), (Size(360, 780), 1.0), (Size(800, 1280), 1.0)];
+// + 1280×800: tablets and unfolded foldables now rotate to landscape.
+const _sizes = [(Size(320, 568), 1.6), (Size(360, 780), 1.0), (Size(800, 1280), 1.0), (Size(1280, 800), 1.0)];
 const _peer = ConversationPeer(id: 'p', name: 'Lakshmi Narayanan Subramaniam', roleLabel: 'Faculty');
 
 ChatMessage _msg(String id, {String? text, String? file, bool mine = false, bool failed = false, String? deletedAt}) => ChatMessage(

@@ -18,7 +18,8 @@ import 'package:svr_tuition/screens/student/results/results_data.dart';
 import 'package:svr_tuition/screens/student/test_papers/paper_card.dart';
 import 'package:svr_tuition/screens/student/test_papers/papers_data.dart';
 
-const _sizes = [(Size(320, 568), 1.6), (Size(360, 780), 1.0), (Size(800, 1280), 1.0)];
+// + 1280×800: tablets and unfolded foldables now rotate to landscape.
+const _sizes = [(Size(320, 568), 1.6), (Size(360, 780), 1.0), (Size(800, 1280), 1.0), (Size(1280, 800), 1.0)];
 
 final _year = DateTime.now().year;
 String _iso(int daysFromNow) => DateTime.now().add(Duration(days: daysFromNow)).toIso8601String().substring(0, 10);

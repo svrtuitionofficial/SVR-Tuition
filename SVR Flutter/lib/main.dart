@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import 'app.dart';
@@ -11,12 +10,13 @@ import 'core/supabase.dart';
 import 'lib/background_sync.dart';
 import 'lib/device_profile.dart';
 import 'lib/monitoring.dart';
+import 'lib/orientation.dart';
 import 'lib/push.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  // Portrait is already fixed in AndroidManifest / Info.plist; the channel call only has to be sent, not awaited.
-  unawaited(SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]));
+  // Phones portrait, tablets/unfolded foldables free rotation (re-checked on fold/unfold).
+  initOrientationPolicy();
   await Storage.init();
   // Fast parallel startup with timeouts so native platform checks or slow network never freeze the cold start
   await Future.wait([

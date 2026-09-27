@@ -118,6 +118,9 @@ Future<PickedFile?> pickDocument([List<String>? accept]) async {
 
 enum ImageSourceKind { library, camera }
 
+/// Longest edge of a picked photo after the platform resize.
+const double kUploadImageMaxEdge = 1600;
+
 /// Pick an image from the gallery or camera (used for answer-sheet scans and marksheet photos).
 /// With a [context], a blocked permission shows the "Open Settings" alert (RN `ensurePermission`);
 /// without one, image_picker runs the OS prompt itself.
@@ -125,7 +128,9 @@ Future<PickedFile?> pickImage([ImageSourceKind source = ImageSourceKind.library,
   if (context != null && !await ensurePermission(context, source == ImageSourceKind.camera ? PermissionKind.camera : PermissionKind.photos)) return null;
   final XFile? a;
   try {
-    a = await ImagePicker().pickImage(source: source == ImageSourceKind.camera ? ImageSource.camera : ImageSource.gallery, imageQuality: 70);
+    // The platform resizer caps the long edge at 1600 px (answer-sheet text stays legible): a 12 MP camera
+    // shot drops from ~4-6 MB to ~300 KB, so uploads finish on 2G/3G and use a fraction of the data.
+    a = await ImagePicker().pickImage(source: source == ImageSourceKind.camera ? ImageSource.camera : ImageSource.gallery, imageQuality: 70, maxWidth: kUploadImageMaxEdge, maxHeight: kUploadImageMaxEdge);
   } catch (_) {
     return null;
   }

@@ -27,7 +27,11 @@ import '../../models/payment.dart';
 import '../../shell/role_shell.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
+import '../../lib/fee_summary.dart';
+import '../../lib/isolates.dart' show runHeavy;
 import '../../lib/my_batches.dart';
+import '../../lib/pool.dart';
+import '../../lib/share.dart' show shareTextFile;
 import '../admin/payments/proof_preview_sheet.dart' show showProofPreviewSheet;
 
 typedef _Row = Map<String, dynamic>;
@@ -71,10 +75,6 @@ String _pad2(int n) => n.toString().padLeft(2, '0');
 
 enum _Method { cash, gpay, upi }
 
-String _status(Payment p) => (p.raw['status'] as String?) ?? p.status.name;
-
-/// A student's UPI/GPay submission with a UTR or screenshot, waiting for a tutor or admin to approve it.
-bool _awaitingApproval(Payment p) => isPendingPaymentStatus(_status(p)) && ((p.proofUrl ?? '').isNotEmpty || (p.transactionId ?? '').isNotEmpty);
 
 /// Port of `src/screens/tutor/FeesScreen.tsx`.
 class TutorFeesScreen extends HookConsumerWidget {
@@ -123,12 +123,12 @@ class TutorFeesScreen extends HookConsumerWidget {
     final curMonth = now.month, curYear = now.year;
     final paidThisMonth = useMemoized(() => (data?.payments ?? const <Payment>[]).where((p) => isPaidLikePaymentStatus(p.status.name) && p.month == curMonth && p.year == curYear).map((p) => p.studentId).toSet(), [data, curMonth, curYear]);
     final studentMap = useMemoized(() => {for (final s in data?.students ?? const <_StudentLite>[]) s.id: s}, [data]);
-    final approvals = useMemoized(() => (data?.payments ?? const <Payment>[]).where(_awaitingApproval).toList(), [data]);
+    final approvals = useMemoized(() => (data?.payments ?? const <Payment>[]).where(isAwaitingApproval).toList(), [data]);
     // Every entry of the tutor's students, any age, narrowed by the search box.
     final ledger = useMemoized(() {
       final s = search.value.toLowerCase().trim();
       return (data?.payments ?? const <Payment>[]).where((p) {
-        if (_awaitingApproval(p)) return false;
+        if (isAwaitingApproval(p)) return false;
         if (s.isEmpty) return true;
         final st = studentMap[p.studentId];
         return st != null && ((st.fullName ?? '').toLowerCase().contains(s) || st.email.toLowerCase().contains(s));
@@ -137,7 +137,7 @@ class TutorFeesScreen extends HookConsumerWidget {
     final ledgerRows = useWindowed(ledger);
     // Tutors edit any paid/pending entry of their own batch students (the backend enforces the same scope).
     // Deleting, and marking settled entries failed/refunded, stay with admin.
-    bool canEdit(Payment p) => studentMap.containsKey(p.studentId) && (isPaidLikePaymentStatus(_status(p)) || isPendingPaymentStatus(_status(p)));
+    bool canEdit(Payment p) => studentMap.containsKey(p.studentId) && (isPaidLikePaymentStatus(paymentStatusOf(p)) || isPendingPaymentStatus(paymentStatusOf(p)));
 
     final deciding = useState<String?>(null);
     Future<bool> decide(Payment p, String status) async {
@@ -154,6 +154,66 @@ class TutorFeesScreen extends HookConsumerWidget {
         return false;
       } finally {
         if (context.mounted) deciding.value = null;
+      }
+    }
+
+    // Monthly summary: from the payments already loaded, stepping month by month.
+    final summaryMonth = useState((year: curYear, month: curMonth));
+    final summary = useMemoized(
+      () => summarizeFeeMonth(data?.payments ?? const <Payment>[], studentMap.keys, summaryMonth.value.month, summaryMonth.value.year),
+      [data, studentMap, summaryMonth.value],
+    );
+    void stepMonth(int delta) {
+      final v = summaryMonth.value;
+      final idx = v.year * 12 + (v.month - 1) + delta;
+      if (idx > curYear * 12 + (curMonth - 1)) return;
+      haptics.selection();
+      summaryMonth.value = (year: idx ~/ 12, month: idx % 12 + 1);
+    }
+
+    // Approve all: one confirmation, at most 4 requests in flight, failures stay in the queue.
+    final bulkBusy = useState(false);
+    Future<void> approveAll() async {
+      final batch = [...approvals];
+      if (batch.isEmpty || bulkBusy.value) return;
+      final total = batch.fold<int>(0, (sum, p) => sum + p.amount);
+      if (!await confirm(context, 'Approve ${batch.length} payment${batch.length == 1 ? '' : 's'} (${formatRupees(total)}) and mark ${batch.length == 1 ? 'it' : 'them'} paid? Check the proofs first if you have not.', title: 'Approve all?', confirmLabel: 'Approve all')) return;
+      bulkBusy.value = true;
+      final results = await runPool(batch, 4, (p, _) => api<Object?>('/api/payments/record', method: 'PATCH', body: {'paymentId': p.id, 'status': 'paid'}));
+      final failed = results.whereType<Rejected<Object?>>().length;
+      if (!context.mounted) return;
+      bulkBusy.value = false;
+      if (failed == 0) {
+        haptics.successPattern();
+        toast.success('${batch.length} payment${batch.length == 1 ? '' : 's'} approved');
+      } else {
+        haptics.errorPattern();
+        toast.error('${batch.length - failed} approved · $failed failed', 'The failed ones are still in the list. Try them one by one.');
+      }
+      await q.refetch();
+    }
+
+    // Export: the full history (not just the loaded window), fetched in pages, scoped by RLS to this tutor's students.
+    final exporting = useState(false);
+    Future<void> exportCsv() async {
+      final students = data?.students ?? const <_StudentLite>[];
+      if (students.isEmpty || exporting.value) return;
+      exporting.value = true;
+      try {
+        const page = 1000;
+        final ids = students.map((s) => s.id).toList();
+        final rows = <Payment>[];
+        for (var from = 0;; from += page) {
+          final chunk = await supabase.from('payments').select().inFilter('student_id', ids).order('created_at', ascending: false).range(from, from + page - 1);
+          rows.addAll(chunk.map(Payment.fromJson));
+          if (chunk.length < page) break;
+        }
+        final csv = await runHeavy(() => feeLedgerCsv(rows, {for (final s in students) s.id: (name: s.displayName, email: s.email)}), size: rows.length * 120);
+        await shareTextFile(csv, 'fee_ledger_${getTodayIST()}.csv', 'text/csv');
+      } catch (err) {
+        toast.error(errorMessage(err, 'Could not export the fee ledger'));
+      } finally {
+        if (context.mounted) exporting.value = false;
       }
     }
 
@@ -317,6 +377,19 @@ class TutorFeesScreen extends HookConsumerWidget {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 CardHeader(title: 'Awaiting approval (${approvals.length})', subtitle: 'Online payments count as paid only after you or admin approve them'),
+                if (approvals.length > 1)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: Spacing.xs),
+                    child: AppButton(
+                      title: 'Approve all (${approvals.length})',
+                      size: ButtonSize.sm,
+                      variant: ButtonVariant.outline,
+                      loading: bulkBusy.value,
+                      disabled: bulkBusy.value || deciding.value != null,
+                      onPressed: approveAll,
+                      icon: Icon(LucideIcons.checkCheck, size: 14, color: c.foreground),
+                    ),
+                  ),
                 for (var i = 0; i < approvals.length; i++)
                   FeeApprovalRow(
                     key: ValueKey('approve-${approvals[i].id}'),
@@ -366,7 +439,12 @@ class TutorFeesScreen extends HookConsumerWidget {
 
     final safeBottom = MediaQuery.paddingOf(context).bottom;
     return Scaffold(
-      appBar: stackAppBar(context, ref, 'Fee Collection'),
+      appBar: stackAppBar(context, ref, 'Fee Collection', actions: [
+        if ((data?.students ?? const []).isNotEmpty)
+          exporting.value
+              ? const Padding(padding: EdgeInsets.all(Spacing.md), child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2.2)))
+              : IconButton(tooltip: 'Export fee ledger (CSV)', onPressed: exportCsv, icon: Icon(LucideIcons.download, size: 20, color: c.foreground)),
+      ]),
       body: AppScreen(
         scroll: false,
         padded: false,
@@ -382,7 +460,20 @@ class TutorFeesScreen extends HookConsumerWidget {
             addAutomaticKeepAlives: false,
             itemCount: 1 + (filtered.isEmpty ? 1 : filtered.length) + 1,
             itemBuilder: (context, i) {
-              if (i == 0) return approvalsCard == null ? header : Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [header, approvalsCard]);
+              if (i == 0) {
+                return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                  header,
+                  if (paymentsOk && data != null)
+                    FeeMonthSummaryCard(
+                      label: '${monthNames[summaryMonth.value.month - 1]} ${summaryMonth.value.year}',
+                      summary: summary,
+                      canGoForward: summaryMonth.value.year * 12 + summaryMonth.value.month < curYear * 12 + curMonth,
+                      onPrev: () => stepMonth(-1),
+                      onNext: () => stepMonth(1),
+                    ),
+                  ?approvalsCard,
+                ]);
+              }
               if (filtered.isEmpty) return i == 1 ? empty : (footer ?? const SizedBox.shrink());
               if (i <= filtered.length) return Padding(padding: const EdgeInsets.only(bottom: Spacing.sm), child: item(filtered[i - 1]));
               return footer ?? const SizedBox.shrink();
@@ -422,7 +513,7 @@ class FeeLedgerRow extends ConsumerWidget {
               children: [
                 AppText((studentName ?? '').isNotEmpty ? studentName! : 'Student', variant: TextVariant.label, maxLines: 1),
                 AppText(
-                  '${p.month != null && p.month != 0 ? '${monthNames[p.month! - 1]} ${p.year}' : '${p.year}'} · ${paymentMethodLabel(p.paymentMethod)}${isPaidLikePaymentStatus(_status(p)) ? '' : ' · ${formatPaymentStatusLabel(_status(p))}'}${(p.transactionId ?? '').isNotEmpty ? ' · ${p.transactionId}' : ''}${p.verifiedBy != null ? ' · Verified' : ''}',
+                  '${p.month != null && p.month != 0 ? '${monthNames[p.month! - 1]} ${p.year}' : '${p.year}'} · ${paymentMethodLabel(p.paymentMethod)}${isPaidLikePaymentStatus(paymentStatusOf(p)) ? '' : ' · ${formatPaymentStatusLabel(paymentStatusOf(p))}'}${(p.transactionId ?? '').isNotEmpty ? ' · ${p.transactionId}' : ''}${p.verifiedBy != null ? ' · Verified' : ''}',
                   variant: TextVariant.small,
                   tone: TextTone.muted,
                 ),
@@ -432,6 +523,50 @@ class FeeLedgerRow extends ConsumerWidget {
           AppText(formatRupees(p.amount), variant: TextVariant.subheading, color: green),
           if (canEdit) AppIconButton(label: 'Edit entry', size: 36, onPressed: onEdit, icon: Icon(LucideIcons.pencil, size: 15, color: c.foreground)),
           if (canEdit && onUndo != null) AppIconButton(label: 'Remove entry', size: 36, onPressed: onUndo, icon: Icon(LucideIcons.trash2, size: 15, color: c.destructive)),
+        ],
+      ),
+    );
+  }
+}
+
+/// Month-by-month collection summary: collected, awaiting approval, students still due.
+class FeeMonthSummaryCard extends ConsumerWidget {
+  final String label;
+  final FeeMonthSummary summary;
+  final bool canGoForward;
+  final VoidCallback onPrev;
+  final VoidCallback onNext;
+  const FeeMonthSummaryCard({super.key, required this.label, required this.summary, required this.canGoForward, required this.onPrev, required this.onNext});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final c = ref.watch(colorsProvider);
+    final isDark = ref.watch(isDarkProvider);
+    final green = isDark ? Palette.green[400]! : Palette.green[600]!;
+    final amber = isDark ? Palette.amber[400]! : Palette.amber[600]!;
+    final red = isDark ? Palette.red[400]! : Palette.red[500]!;
+    final s = summary;
+    return AppCard(
+      margin: const EdgeInsets.only(bottom: Spacing.md),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: Spacing.sm,
+        children: [
+          Row(
+            children: [
+              AppIconButton(label: 'Previous month', size: 36, onPressed: onPrev, icon: Icon(LucideIcons.chevronLeft, size: 18, color: c.foreground)),
+              Expanded(child: AppText(label, variant: TextVariant.label, fontWeight: FontWeight.w800, textAlign: TextAlign.center, maxLines: 1)),
+              AppIconButton(label: 'Next month', size: 36, onPressed: canGoForward ? onNext : null, icon: Icon(LucideIcons.chevronRight, size: 18, color: canGoForward ? c.foreground : c.mutedForeground)),
+            ],
+          ),
+          StatGrid(
+            gap: Spacing.sm,
+            children: [
+              StatTile(label: 'Collected', value: formatRupees(s.collectedPaise), sub: '${s.collectedCount} payment${s.collectedCount == 1 ? '' : 's'}', color: green, icon: Icon(LucideIcons.circleCheck, size: 18, color: green)),
+              StatTile(label: 'Awaiting approval', value: formatRupees(s.awaitingPaise), sub: '${s.awaitingCount} to review', color: amber, icon: Icon(LucideIcons.clock, size: 18, color: amber)),
+              StatTile(label: 'Still due', value: '${s.dueStudents}', sub: 'student${s.dueStudents == 1 ? '' : 's'}', color: red, icon: Icon(LucideIcons.circleAlert, size: 18, color: red)),
+            ],
+          ),
         ],
       ),
     );
