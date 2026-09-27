@@ -1,3 +1,4 @@
+import { confirm } from '../../../lib/confirm'
 import React, { useMemo, useState } from 'react'
 import { StyleSheet, View } from 'react-native'
 import { Key, Pencil, Plus, Search, Trash2, UserCheck, UserX } from 'lucide-react-native'
@@ -116,6 +117,8 @@ export function UserManager({ role }: { role: Role }) {
   }
 
   const toggleActive = async (u: Profile) => {
+    // Deactivating force-signs the user out on their next foreground; not a toggle to hit by accident next to Edit.
+    if (u.is_active && !(await confirm(`Deactivate ${u.full_name || u.email}? They will be signed out and cannot log in until reactivated.`, { title: 'Deactivate account', confirmLabel: 'Deactivate', destructive: true }))) return
     setTogglingId(u.id)
     try {
       await api('/api/admin/users', { method: 'PATCH', body: { id: u.id, is_active: !u.is_active } })
@@ -178,7 +181,7 @@ export function UserManager({ role }: { role: Role }) {
             <View key={u.id} style={[styles.row, i < rows.visible.length - 1 && { borderBottomWidth: StyleSheet.hairlineWidth, borderColor: colors.border }]}>
               <View style={styles.rowTop}>
                 <View style={{ flex: 1 }}>
-                  <Text variant="subheading">{u.full_name || '-'}</Text>
+                  <Text variant="subheading" numberOfLines={1}>{u.full_name || '-'}</Text>
                   <Text variant="caption" tone="muted">{u.email}</Text>
                   <Text variant="small" tone="muted">Phone: {u.phone || '-'}</Text>
                 </View>

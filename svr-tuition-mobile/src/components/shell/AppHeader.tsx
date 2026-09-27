@@ -18,6 +18,9 @@ export function AppHeader({ role, title }: { role: UserRole; title?: string }) {
   const { colors, isDark, preference, setPreference } = useTheme()
   const insets = useSafeAreaInsets()
   const [menuOpen, setMenuOpen] = useState(false)
+  // ~600-line menu tree per tab header: build it on first open, keep it mounted after so the close animation survives.
+  const [menuMounted, setMenuMounted] = useState(false)
+  const openMenu = () => { setMenuMounted(true); openMenu() }
   const toggleTheme = () => {
     haptics.lightClick()
     setPreference(isDark ? 'light' : 'dark')
@@ -28,7 +31,7 @@ export function AppHeader({ role, title }: { role: UserRole; title?: string }) {
         <Tap
           accessibilityRole="button"
           accessibilityLabel="Open menu"
-          onPress={() => setMenuOpen(true)}
+          onPress={() => openMenu()}
           style={[styles.iconBtn, { backgroundColor: colors.muted, borderColor: colors.border }]}
         >
           <Menu size={18} color={colors.foreground} />
@@ -66,7 +69,7 @@ export function AppHeader({ role, title }: { role: UserRole; title?: string }) {
           <NotificationBell />
         </View>
       </View>
-      <MenuSheet role={role} visible={menuOpen} onClose={() => setMenuOpen(false)} themePreference={preference} />
+      {menuMounted ? <MenuSheet role={role} visible={menuOpen} onClose={() => setMenuOpen(false)} themePreference={preference} /> : null}
     </View>
   )
 }

@@ -1,3 +1,4 @@
+import { listPerf } from '../../lib/device-tier'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
@@ -202,7 +203,9 @@ export function ConversationView({
     return () => {
       alive = false
     }
-  }, [messages])
+    // Token once per thread: re-running per message gave every image a new source object and re-downloaded the whole thread.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   const imageSource = (url: string) => {
     const uri = absoluteApiUrl(url)
@@ -690,6 +693,7 @@ export function ConversationView({
             contentContainerStyle={styles.listContent}
             keyboardShouldPersistTaps="handled"
             inverted
+            {...listPerf}
           />
         )}
       </View>

@@ -636,6 +636,7 @@ export default function PaymentsScreen(_props: AdminTabProps<'AdminPayments'>) {
     }
     const m = parseInt(monthStr, 10)
     const y = parseInt(yearStr, 10)
+    if (!(await confirm(`Waive the fee for ${m}/${y}? A zero-amount paid record is created and the month no longer shows as due.`, { title: 'Waive month', confirmLabel: 'Waive' }))) return
     setSaving(true)
     try {
       const adminUid = (await supabase.auth.getUser()).data.user?.id
@@ -910,7 +911,7 @@ export default function PaymentsScreen(_props: AdminTabProps<'AdminPayments'>) {
                       <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm }}>
                         <Avatar name={s.full_name || s.email} size={40} />
                         <View style={{ flex: 1 }}>
-                          <Text variant="label" style={{ fontWeight: '800' }}>{s.full_name || s.email}</Text>
+                          <Text variant="label" style={{ fontWeight: '800' }} numberOfLines={1}>{s.full_name || s.email}</Text>
                           <Text variant="caption" tone="muted">
                             {familyPhone(s) || s.email} • Joined {new Date(s.created_at).toLocaleDateString('en-IN', { month: 'short', year: 'numeric' })}
                           </Text>
@@ -1077,7 +1078,7 @@ export default function PaymentsScreen(_props: AdminTabProps<'AdminPayments'>) {
                   <View key={p.id} style={[styles.record, i < records.visible.length - 1 && { borderBottomWidth: StyleSheet.hairlineWidth, borderColor: colors.border }]}>
                     <View style={styles.rowBetween}>
                       <View style={{ flex: 1 }}>
-                        <Text variant="subheading" style={{ fontWeight: '700' }}>{s?.full_name || 'Unknown Student'}</Text>
+                        <Text variant="subheading" style={{ fontWeight: '700' }} numberOfLines={1}>{s?.full_name || 'Unknown Student'}</Text>
                         <Text variant="small" tone="muted">{s?.email || 'No email'}</Text>
                       </View>
                       <IconButton label="Edit payment record" onPress={() => openEdit(p)} size={38}>

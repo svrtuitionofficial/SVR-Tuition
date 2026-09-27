@@ -162,7 +162,7 @@ export default function TestPaperUploadScreen({ navigation }: TutorScreenProps<'
           </View>
           <Input label="Test Title" placeholder="e.g. Mathematics Chapter 1 Test" value={title} onChangeText={setTitle} required />
           <Input label="Description" placeholder="Optional instructions" value={description} onChangeText={setDescription} multiline />
-          <DateField label="Test Date" value={testDate} onChange={setTestDate} />
+          <DateField label="Test Date" value={testDate} onChange={setTestDate} minimumDate={new Date()} />
           <Select label="Test Type" value={testType} options={[{ value: 'hometest', label: 'Home Test (student submits answer)' }, { value: 'tuition', label: 'Tuition Test (in-class, no submit)' }]} onChange={setTestType} />
           <Button title="Next Step" onPress={() => setStep(3)} disabled={!title} style={{ backgroundColor: palette.cyan[600] }} />
           <Button title="Back to Target Selection" variant="ghost" onPress={() => setStep(1)} />

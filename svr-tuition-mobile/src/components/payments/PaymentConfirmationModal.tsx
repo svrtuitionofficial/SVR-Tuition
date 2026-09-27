@@ -257,6 +257,7 @@ export function PaymentConfirmationModal({
       if (monthsList && monthsList.length > 0 && studentId) {
         // Multi-month or bulk dues payment: submit each month with the same transaction & proof
         let submittedAny = false
+        const failedMonths: string[] = []
         for (const item of monthsList) {
           try {
             // supabase.rpc resolves with { error } instead of throwing: check it, or failures count as success.
@@ -274,10 +275,15 @@ export function PaymentConfirmationModal({
             submittedAny = true
           } catch (itemErr) {
             console.warn(`[PaymentModal] submit failed for ${item.month}/${item.year}:`, itemErr)
+            failedMonths.push(`${item.month}/${item.year}`)
           }
         }
         if (!submittedAny) {
           throw new Error('Failed to record fee submission')
+        }
+        if (failedMonths.length) {
+          // Some months are recorded, some are not: say exactly which, instead of "Payment submitted!" for all.
+          throw new Error(`Recorded ${monthsList.length - failedMonths.length} of ${monthsList.length} months. Not recorded: ${failedMonths.join(', ')}. Please submit those months again.`)
         }
       } else if (paymentId) {
         let apiSuccess = false

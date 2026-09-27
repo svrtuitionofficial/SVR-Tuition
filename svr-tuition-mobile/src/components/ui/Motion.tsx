@@ -1,7 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { AccessibilityInfo, Animated, Easing, Pressable, StyleSheet, type PressableProps, type StyleProp, type ViewStyle } from 'react-native'
 import { haptics } from '../../lib/haptics'
-import { motionScale } from '../../lib/device-tier'
+import { isLowEnd, motionScale, staggerLimit } from '../../lib/device-tier'
 
 // Honour the OS "reduce motion" setting: animations collapse to their end state.
 let reduceMotion = false
@@ -104,16 +104,21 @@ export function Stagger({
   const arr = React.Children.toArray(children)
   return (
     <>
-      {arr.map((child, idx) => (
-        <Reveal
-          key={idx}
-          delay={initialDelay + idx * staggerMs}
-          from={from}
-          scaleFrom={scaleFrom}
-        >
-          {child}
-        </Reveal>
-      ))}
+      {arr.map((child, idx) =>
+        // Past the tier's budget items mount plainly: a 40-row stagger is 40 native animation nodes on a 2 GB phone.
+        idx < staggerLimit ? (
+          <Reveal
+            key={idx}
+            delay={initialDelay + idx * staggerMs}
+            from={from}
+            scaleFrom={scaleFrom}
+          >
+            {child}
+          </Reveal>
+        ) : (
+          <React.Fragment key={idx}>{child}</React.Fragment>
+        ),
+      )}
     </>
   )
 }
@@ -159,10 +164,10 @@ export function Tap({
   })
 
   // If containerStyle is not explicitly provided, pass through flex layout properties to Pressable so it doesn't collapse
-  const flattened = StyleSheet.flatten(style)
-  const resolvedContainerStyle =
-    containerStyle ??
-    (flattened && (flattened.flex !== undefined || flattened.flexGrow !== undefined || flattened.width !== undefined)
+  const resolvedContainerStyle = useMemo(() => {
+    if (containerStyle) return containerStyle
+    const flattened = StyleSheet.flatten(style)
+    return flattened && (flattened.flex !== undefined || flattened.flexGrow !== undefined || flattened.width !== undefined)
       ? {
           flex: flattened.flex,
           flexGrow: flattened.flexGrow,
@@ -170,7 +175,8 @@ export function Tap({
           flexBasis: flattened.flexBasis,
           width: flattened.width,
         }
-      : undefined)
+      : undefined
+  }, [containerStyle, style])
 
   return (
     <Pressable
@@ -263,9 +269,11 @@ export function Pulse({
 
 /** Animates 0 → target once on mount / whenever target changes (dashboard stat numbers). */
 export function useCountUp(target: number, duration = 650): number {
-  const [n, setN] = useState(reduceMotion ? target : 0)
+  // The only JS-thread animation in the app (setState per frame x every stat tile): low tier shows the number directly.
+  const skip = reduceMotion || isLowEnd
+  const [n, setN] = useState(skip ? target : 0)
   useEffect(() => {
-    if (reduceMotion) {
+    if (skip) {
       setN(target)
       return
     }
@@ -278,7 +286,7 @@ export function useCountUp(target: number, duration = 650): number {
       useNativeDriver: false,
     }).start()
     return () => a.removeListener(id)
-  }, [target, duration])
+  }, [target, duration, skip])
   return n
 }
 

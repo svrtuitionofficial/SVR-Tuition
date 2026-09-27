@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react'
 import { StyleSheet, View } from 'react-native'
 import { BookOpen, Calendar, Pencil, Plus, School, Trash2 } from 'lucide-react-native'
-import { Badge, Button, Card, DateField, EmptyState, ErrorState, IconButton, Input, LoadingState, Screen, Segmented, Select, Sheet, Text, useToast } from '../../components/ui'
+import { Badge, Button, Card, DateField, EmptyState, ErrorState, IconButton, Input, LoadingState, Screen, Segmented, Select, Sheet, Text, useToast, ShowMore } from '../../components/ui'
 import { useAsyncData } from '../../hooks/useAsyncData'
 import { confirm } from '../../lib/confirm'
 import { getTodayIST } from '../../lib/date-utils'
@@ -9,6 +9,7 @@ import { supabase } from '../../lib/supabase'
 import type { AdminScreenProps } from '../../navigation/types'
 import { palette, radius, spacing, useTheme } from '../../theme'
 import type { Batch, Exam, ExamCategory } from '../../types/database'
+import { useWindowed } from '../../hooks/useWindowed'
 
 type ExamWithBatch = Exam & { batch?: Batch }
 type Filter = 'all' | ExamCategory
@@ -42,6 +43,7 @@ export default function ExamsScreen(_props: AdminScreenProps<'AdminExams'>) {
     for (const e of list) map.set(e.exam_date, [...(map.get(e.exam_date) || []), e])
     return [...map.entries()].sort(([a], [b]) => a.localeCompare(b))
   }, [data, filter])
+  const groupRows = useWindowed(groups, 15)
 
   const openAdd = () => { setEditing(null); setForm(emptyForm()); setOpen(true) }
   const openEdit = (e: Exam) => {
@@ -88,7 +90,7 @@ export default function ExamsScreen(_props: AdminScreenProps<'AdminExams'>) {
 
       {loading && !data ? <LoadingState label="Loading exams..." /> : error && !data ? <ErrorState error={error} onRetry={refetch} /> : groups.length === 0 ? (
         <EmptyState title="No exams scheduled" icon={<Calendar size={26} color={colors.mutedForeground} />} action={openAdd} actionLabel="Schedule First Exam" />
-      ) : groups.map(([date, exams]) => (
+      ) : groupRows.visible.map(([date, exams]) => (
         <Card key={date}>
           <View style={[styles.groupHead, { borderColor: colors.border }]}>
             <Calendar size={16} color={indigo} />
@@ -102,7 +104,7 @@ export default function ExamsScreen(_props: AdminScreenProps<'AdminExams'>) {
                   {school ? <School size={18} color={green} /> : <BookOpen size={18} color={indigo} />}
                 </View>
                 <View style={{ flex: 1 }}>
-                  <Text variant="subheading">{e.name}</Text>
+                  <Text variant="subheading" numberOfLines={2}>{e.name}</Text>
                   <Text variant="small" tone="muted">{e.start_time} - {e.end_time} · {e.total_marks} marks · <Text variant="small" style={{ color: indigo }}>{e.batch?.name || 'Unknown batch'}</Text></Text>
                   <Badge label={school ? 'School' : 'Tuition'} tone={school ? 'success' : 'violet'} style={{ marginTop: 4 }} />
                 </View>
@@ -113,6 +115,7 @@ export default function ExamsScreen(_props: AdminScreenProps<'AdminExams'>) {
           })}
         </Card>
       ))}
+      <ShowMore remaining={groupRows.remaining} pageSize={groupRows.pageSize} onPress={groupRows.showMore} />
 
       <Sheet visible={open} onClose={close} title={editing ? 'Edit Exam' : 'Add New Exam'}
         footer={<><Button title="Cancel" variant="outline" onPress={close} style={{ flex: 1 }} disabled={saving} /><Button title={editing ? 'Update Exam' : 'Create Exam'} onPress={submit} loading={saving} style={{ flex: 1 }} /></>}>

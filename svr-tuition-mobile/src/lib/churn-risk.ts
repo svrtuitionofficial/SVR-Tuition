@@ -63,7 +63,19 @@ export async function loadChurnRisk(studentIds?: string[]): Promise<StudentRisk[
 
   const batchesOf = new Map<string, Set<string>>()
   for (const e of enrollments) batchesOf.set(e.student_id, (batchesOf.get(e.student_id) || new Set()).add(e.batch_id))
-  const byStudent = <T extends { student_id: string }>(rows: T[]) => rows.reduce((m, r) => m.set(r.student_id, [...(m.get(r.student_id) || []), r]), new Map<string, T[]>())
+  const byStudent = <T extends { student_id: string }>(rows: T[]) => {
+    const m = new Map<string, T[]>()
+    for (const r of rows) { const list = m.get(r.student_id); if (list) list.push(r); else m.set(r.student_id, [r]) }
+    return m
+  }
+  // Index homework once instead of filtering the full list per student (O(students x homework) on a 3-year dataset).
+  const hwByStudent = new Map<string, typeof homework>()
+  const hwByBatch = new Map<string, typeof homework>()
+  for (const h of homework) {
+    const key = h.student_id ? hwByStudent : hwByBatch
+    const id = h.student_id ?? h.batch_id
+    const list = key.get(id); if (list) list.push(h); else key.set(id, [h])
+  }
   const attBy = byStudent(attendance)
   const marksBy = byStudent(marks)
   const payBy = byStudent(payments)
@@ -85,7 +97,7 @@ export async function loadChurnRisk(studentIds?: string[]): Promise<StudentRisk[
     }
 
     const batches = batchesOf.get(id) || new Set<string>()
-    const due = homework.filter((h) => (h.student_id ? h.student_id === id : batches.has(h.batch_id))).sort((a, b) => b.due_date.localeCompare(a.due_date))
+    const due = [...(hwByStudent.get(id) || []), ...[...batches].flatMap((b) => hwByBatch.get(b) || [])].sort((a, b) => b.due_date.localeCompare(a.due_date))
     let missed = 0
     for (const h of due) { if (submitted.has(`${h.id}:${id}`)) break; missed++ }
     if (missed >= 2) { flags.push('homework'); reasons.push(`${missed} homework missed in a row`) }

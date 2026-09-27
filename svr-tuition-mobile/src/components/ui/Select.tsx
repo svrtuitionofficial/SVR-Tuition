@@ -1,3 +1,5 @@
+import { useWindowDimensions } from 'react-native'
+import { listPerf } from '../../lib/device-tier'
 import React, { useMemo, useState } from 'react'
 import { FlatList, Pressable, ScrollView, StyleSheet, View } from 'react-native'
 import { Check, ChevronDown, Search } from 'lucide-react-native'
@@ -24,6 +26,7 @@ type Props<V extends string> = {
 /** Native replacement for Radix Select: opens a bottom sheet list. */
 export function Select<V extends string = string>({ label, placeholder = 'Select…', value, options, onChange, error, required, searchable, disabled, hint }: Props<V>) {
   const { colors } = useTheme()
+  const { height } = useWindowDimensions()
   const [open, setOpen] = useState(false)
   const [q, setQ] = useState('')
   const selected = options.find((o) => o.value === value)
@@ -48,7 +51,8 @@ export function Select<V extends string = string>({ label, placeholder = 'Select
           data={filtered}
           keyExtractor={(o) => o.value}
           keyboardShouldPersistTaps="handled"
-          style={{ maxHeight: 420 }}
+          style={{ maxHeight: Math.round(height * 0.55) }}
+          {...listPerf}
           ListEmptyComponent={<Text tone="muted" style={{ textAlign: 'center', padding: spacing.lg }}>No options</Text>}
           renderItem={({ item }) => {
             const active = item.value === value

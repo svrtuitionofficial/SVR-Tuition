@@ -84,3 +84,7 @@ skills-lock.json
 **/.codegraph/
 graphify-out/
 **/graphify-out/
+
+# Standalone Repositories & Local Builds
+SVR Flutter/
+APP/

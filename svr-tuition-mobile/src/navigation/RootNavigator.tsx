@@ -8,10 +8,13 @@ import { useAuth } from '../auth/AuthProvider'
 import { useTheme } from '../theme'
 import { supabase } from '../lib/supabase'
 import { flushOfflineQueue } from '../lib/offline-queue'
+import { storage, KEYS } from '../lib/storage'
 import { hasPendingUpi } from '../lib/upi-payment'
-import { ROLE_ROOT, screenForWebPath } from './roleNav'
+import { registerBackgroundSync } from '../lib/background-sync'
+import { useOtaUpdates } from '../lib/updates'
+import { useToast } from '../components/ui/Toast'
+import { ROLE_ROOT, roleTarget } from './roleNav'
 import type { AuthStackParamList, RootStackParamList } from './types'
-import type { UserRole } from '../types/database'
 import { AdminNavigator, ParentNavigator, StudentNavigator, TutorNavigator } from './navigators'
 import SplashScreen from '../screens/shared/SplashScreen'
 import LandingScreen from '../screens/auth/LandingScreen'
@@ -24,6 +27,13 @@ import ContactScreen from '../screens/auth/ContactScreen'
 import PrivacyScreen from '../screens/auth/PrivacyScreen'
 import TermsScreen from '../screens/auth/TermsScreen'
 import DeleteAccountScreen from '../screens/auth/DeleteAccountScreen'
+
+const CACHE_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000
+
+/** Channels Android left `closed`/`errored` while the socket was frozen in the background never rejoin on their own. */
+function rejoinRealtime() {
+  for (const ch of supabase.getChannels()) if (ch.state === 'closed' || ch.state === 'errored') ch.subscribe()
+}
 
 const Root = createNativeStackNavigator<RootStackParamList>()
 const Auth = createNativeStackNavigator<AuthStackParamList>()
@@ -46,18 +56,6 @@ function AuthNavigator() {
 }
 
 const ROLE_PATH = /^\/(student|tutor|parent|admin)(?:[/?]|$)/
-
-/**
- * Resolve a web-style role path (notification `url`, svrtuition://student/homework, ...) for the signed-in role.
- * Only the caller's own role tree is reachable; parents get the /parent twin of /student links.
- */
-function roleTarget(path: string, role: UserRole | null) {
-  const m = path.match(ROLE_PATH)
-  if (!m || !role) return null
-  if (m[1] === role) return screenForWebPath(path)
-  if (role === 'parent' && m[1] === 'student') return screenForWebPath(path.replace(/^\/student/, '/parent'))
-  return null
-}
 
 const prefix = Linking.createURL('/')
 const linkingBase: LinkingOptions<RootStackParamList> = {
@@ -90,6 +88,14 @@ export function RootNavigator() {
   refreshProfileRef.current = refreshProfile
   const { colors, isDark } = useTheme()
   const navRef = useRef<NavigationContainerRef<RootStackParamList>>(null)
+  const toast = useToast()
+
+  // OTA: downloaded silently on foreground; one toast tells the user a restart applies it (or it applies on next launch).
+  const ota = useOtaUpdates()
+  useEffect(() => { if (ota.ready) toast.info('Update ready', 'Restart the app to get the latest improvements.') }, [ota.ready, toast])
+
+  // Background queue flush only while signed in (unregistered in signOut).
+  useEffect(() => { if (session) registerBackgroundSync() }, [session])
 
   const navTheme = useMemo(() => ({
     ...(isDark ? DarkTheme : DefaultTheme),
@@ -108,8 +114,10 @@ export function RootNavigator() {
       // Pick up admin changes (deactivation, suspension, payment lock) made while the app was backgrounded.
       refreshProfileRef.current().catch(() => {})
       flushOfflineQueue().catch(() => {})
+      rejoinRealtime()
     })
     flushOfflineQueue().catch(() => {})
+    storage.pruneCache(KEYS.cachePrefix, CACHE_MAX_AGE_MS).catch(() => {})
     return () => sub.remove()
   }, [])
 

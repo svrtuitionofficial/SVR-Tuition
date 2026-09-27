@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { FlatList, Pressable, StyleSheet, View } from 'react-native'
+import { listPerf } from '../../lib/device-tier'
 import { Image } from 'expo-image'
 import { Banknote, Camera, CheckCircle2, IndianRupee, MessageCircle, Pencil, Search, Smartphone, Trash2, Users, X } from 'lucide-react-native'
 import { Avatar, Badge, Button, Card, CardHeader, DateField, EmptyState, ErrorState, IconButton, Input, ListRow, Screen, Segmented, Sheet, SkeletonList, Text, useToast } from '../../components/ui'
@@ -153,6 +154,7 @@ export default function FeesScreen({ navigation, route }: TutorScreenProps<'Tuto
         data={filtered}
         keyExtractor={(s) => s.id}
         contentContainerStyle={{ padding: spacing.lg, gap: spacing.sm }}
+        {...listPerf}
         refreshing={pull.refreshing}
         onRefresh={pull.onRefresh}
         keyboardShouldPersistTaps="handled"

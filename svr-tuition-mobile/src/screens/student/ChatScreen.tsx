@@ -137,6 +137,9 @@ export default function ChatScreen({ navigation, route }: StudentScreenProps<'St
         const res = await sendOrQueue<{ data: ChatMessage }>('/api/chat', { receiver_id: tutorId, ...body }, { kind: 'chat-message', clientId: tempId, label: `Chat Message: To ${tutorName || 'Tutor'} · ${snippet}` })
         if (!res.queued && res.result?.data) setMessages((prev) => prev.map((m) => (m.id === tempId ? res.result!.data : m)))
       } catch (apiErr) {
+        // Fallback exists for an unreachable/missing route only. A 4xx is the server enforcing chat discipline or
+        // validation; bypassing it with a direct insert would defeat the rule.
+        if (apiErr instanceof ApiError && apiErr.status >= 400 && apiErr.status < 500 && apiErr.status !== 404) throw apiErr
         const { data: directMsg, error: dErr } = await supabase
           .from('messages')
           .insert({

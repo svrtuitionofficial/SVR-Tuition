@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { StyleSheet, View } from 'react-native'
 import { AlertTriangle, BookOpen, Calendar, CheckCircle2, Clock, Edit, Eye, FileText, FileUp, Plus, Search, Trash2, UserPlus, Users } from 'lucide-react-native'
-import { Badge, Button, Card, DateField, EmptyState, ErrorState, IconButton, Input, Screen, Segmented, Select, Sheet, SkeletonList, Text, useToast } from '../../components/ui'
+import { Badge, Button, Card, DateField, EmptyState, ErrorState, IconButton, Input, Screen, Segmented, Select, Sheet, SkeletonList, Text, useToast, ShowMore } from '../../components/ui'
 import { useAuth } from '../../auth/AuthProvider'
 import { useAsyncData } from '../../hooks/useAsyncData'
 import { supabase } from '../../lib/supabase'
@@ -14,6 +14,7 @@ import { formatDateIST, getTodayIST } from '../../lib/date-utils'
 import type { TutorTabProps } from '../../navigation/types'
 import { palette, radius, spacing, useTheme } from '../../theme'
 import type { Batch, Homework, Profile } from '../../types/database'
+import { useWindowed } from '../../hooks/useWindowed'
 
 type StudentOption = Pick<Profile, 'id' | 'full_name' | 'email'>
 type HomeworkRow = Homework & { batch?: Batch; submission_count?: number }
@@ -167,6 +168,7 @@ export default function HomeworkScreen({ navigation }: TutorTabProps<'TutorHomew
       return matchesBatch && matchesQuery && matchesDue
     })
   }, [homework, selectedBatch, searchQuery, dueFilter, today])
+  const hwRows = useWindowed(filteredHomework)
 
   const view = (path: string) => openFile(path).catch((e) => toast.error(e?.message || 'Unable to open file'))
 
@@ -201,7 +203,7 @@ export default function HomeworkScreen({ navigation }: TutorTabProps<'TutorHomew
 
               {filteredHomework.length === 0 ? (
                 <EmptyState title="No assignments match your current filters." icon={<BookOpen size={26} color={colors.mutedForeground} />} action={openAddModal} actionLabel="Create First Assignment" />
-              ) : filteredHomework.map((hw) => {
+              ) : hwRows.visible.map((hw) => {
                 const isOverdue = Boolean(hw.due_date && hw.due_date < today)
                 const isDueSoon = Boolean(hw.due_date && !isOverdue && new Date(hw.due_date as string).getTime() - Date.now() < 2 * 24 * 60 * 60 * 1000)
                 const isDueToday = hw.due_date === today
@@ -233,6 +235,7 @@ export default function HomeworkScreen({ navigation }: TutorTabProps<'TutorHomew
                   </Card>
                 )
               })}
+              <ShowMore remaining={hwRows.remaining} pageSize={hwRows.pageSize} onPress={hwRows.showMore} />
             </>
           )}
         </>

@@ -6,6 +6,9 @@ import { supabase } from '../lib/supabase'
 import { api, isNetworkError } from '../lib/api'
 import { ENV } from '../lib/env'
 import { storage, KEYS } from '../lib/storage'
+import { clearMemoryCache } from '../hooks/useAsyncData'
+import { setMonitoringUser } from '../lib/monitoring'
+import { unregisterBackgroundSync } from '../lib/background-sync'
 import { disablePushOnServer } from '../lib/push'
 import type { Profile, UserRole } from '../types/database'
 import { isProfileComplete, validateStudentDetails } from './roles'
@@ -258,11 +261,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       await disablePushOnServer()
     } catch {}
-    if (session?.user?.id) {
-      await storage.remove(KEYS.cachePrefix + 'profile:' + session.user.id)
-    }
+    // Whole read cache, not just the profile: a shared phone must not show the next user this account's data.
+    await storage.removeByPrefix(KEYS.cachePrefix)
+    // Drafts and device records keyed outside the cache prefix would otherwise surface for the next account.
+    for (const prefix of ['svr-quiz-attempt:', 'svr-quiz-builder-draft', 'absent-alerts:', 'svr:parent:', 'svr:pending-upi', 'user_gender_']) await storage.removeByPrefix(prefix)
+    clearMemoryCache()
     await storage.remove(KEYS.offlineQueue)
+    await unregisterBackgroundSync()
     await supabase.auth.signOut({ scope: 'local' }).catch(() => {})
+    setMonitoringUser(null)
     setProfile(null)
     setSession(null)
     setPasswordRecovery(false)
@@ -294,6 +301,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return { error: isNetworkError(e) ? NETWORK_MSG : e?.message || 'Failed to delete account.' }
     }
   }, [session, signOut])
+
+  // Crash reports carry id + role only (no name/email); cleared on sign-out.
+  useEffect(() => {
+    if (session && profile) setMonitoringUser({ id: session.user.id, role: String(profile.role ?? 'unknown') })
+  }, [session, profile])
 
   const value = useMemo<AuthCtx>(() => ({
     initializing, session, profile,

@@ -4,12 +4,65 @@
  * Supports GPay, PhonePe, Paytm, and generic UPI apps
  */
 
-// SVR Tuition UPI Details
+// SVR Tuition UPI details. Fallback only — loadUpiConfig() overwrites these from the
+// admin-managed chat_settings row that the mobile apps already read.
 export const UPI_CONFIG = {
   merchantId: '9344628724@ybl', // UPI ID format: phone@ybl (PhonePe), phone@gpay, etc.
   merchantPhone: '9344628724',
   merchantName: 'SVR Tuition',
   currency: 'INR',
+}
+
+/** chat_settings.setting_key holding `{ accounts: [{ upiId, merchantName, phone, isDefault }] }`. */
+export const UPI_CONFIG_SETTING_KEY = 'payment_upi_config'
+
+export interface UpiAccount {
+  id?: string
+  label?: string
+  upiId: string
+  phone?: string
+  merchantName?: string
+  isDefault?: boolean
+}
+
+let upiConfigPromise: Promise<typeof UPI_CONFIG> | null = null
+
+/**
+ * Load the admin-managed UPI account into UPI_CONFIG so the web shows the same VPA as the apps.
+ * Fetched once per page load; every link builder below reads UPI_CONFIG at call time.
+ */
+export function loadUpiConfig(): Promise<typeof UPI_CONFIG> {
+  upiConfigPromise ??= (async () => {
+    try {
+      const { createClient } = await import('@/lib/supabase/client')
+      const { data } = await createClient()
+        .from('chat_settings')
+        .select('setting_value')
+        .eq('setting_key', UPI_CONFIG_SETTING_KEY)
+        .maybeSingle()
+
+      const accounts = (data?.setting_value as { accounts?: UpiAccount[] } | null)?.accounts
+      const account = accounts?.find((a) => a.isDefault) ?? accounts?.[0]
+
+      if (account?.upiId) {
+        UPI_CONFIG.merchantId = account.upiId
+        UPI_CONFIG.merchantPhone = account.phone || UPI_CONFIG.merchantPhone
+        UPI_CONFIG.merchantName = account.merchantName || UPI_CONFIG.merchantName
+      }
+    } catch {
+      // keep the hard-coded fallback
+    }
+    return UPI_CONFIG
+  })()
+
+  return upiConfigPromise
+}
+
+// ponytail: kicked off on first import in the browser so deep links built from a click also pick up
+// the admin VPA. A click within ~100ms of page load still uses the fallback above; move this into a
+// layout-level await if that ever matters.
+if (typeof window !== 'undefined') {
+  void loadUpiConfig()
 }
 
 export interface PaymentDetails {

@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react'
 import { FlatList, StyleSheet, View } from 'react-native'
+import { listPerf } from '../../lib/device-tier'
 import { Info, MessageSquare, Search, Users, X } from 'lucide-react-native'
 import { Avatar, Badge, EmptyState, ErrorState, IconButton, Input, ListRow, Screen, SkeletonList, Text } from '../../components/ui'
 import { StudentQuickSheet, type QuickStudent } from '../../components/students/StudentQuickSheet'
@@ -45,6 +46,7 @@ export default function ChatListScreen({ navigation }: TutorTabProps<'TutorMessa
         data={filtered}
         keyExtractor={(s) => s.id}
         contentContainerStyle={{ padding: spacing.lg, gap: spacing.sm }}
+        {...listPerf}
         refreshing={pull.refreshing}
         onRefresh={pull.onRefresh}
         keyboardShouldPersistTaps="handled"

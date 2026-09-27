@@ -1,3 +1,4 @@
+import { imagePerf } from '../../lib/device-tier'
 import React, { useState } from 'react'
 import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native'
 import { Image } from 'expo-image'
@@ -48,7 +49,9 @@ export function Avatar({
         source={source}
         style={{ width: size, height: size, borderRadius }}
         contentFit="cover"
-        transition={150}
+        transition={imagePerf.transition}
+        cachePolicy={imagePerf.cachePolicy}
+        recyclingKey={hasCustomUri ? uri : undefined}
         onError={() => setLoadError(true)}
       />
     </View>

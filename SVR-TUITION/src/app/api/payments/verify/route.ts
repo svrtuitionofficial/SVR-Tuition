@@ -6,10 +6,12 @@ import { logPaymentTransactionEvent } from '@/lib/google-events';
 import { runSync } from '@/lib/sheets-sync';
 import { isGoogleConfigured } from '@/lib/google-auth';
 import { formatPaymentStatusLabel, normalizePaymentStatus, normalizeVerificationStatus } from '@/lib/payment-status';
+import { createAdminClient } from '@/lib/supabase/admin';
+import { tutorManagesStudent } from '@/lib/tutor-scope';
 
 /**
- * Payment verification endpoint (Admin only)
- * Allows admins to verify/confirm pending UPI payments
+ * Payment verification endpoint (admin, or a tutor for students in their own batches).
+ * A fee counts as paid only once one of them approves the pending submission here (or via record PATCH).
  */
 export async function POST(request: NextRequest) {
   try {
@@ -51,16 +53,16 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Verify admin role
     const { data: profile } = await supabase
       .from('profiles')
       .select('role')
       .eq('id', user.id)
       .single();
 
-    if (profile?.role !== 'admin') {
+    const role = profile?.role;
+    if (role !== 'admin' && role !== 'tutor') {
       return NextResponse.json(
-        { error: 'Admin access required' },
+        { error: 'Admin or tutor access required' },
         { status: 403 }
       );
     }
@@ -109,6 +111,17 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    if (role === 'tutor' && !(await tutorManagesStudent(supabase, user.id, payment.student_id))) {
+      return NextResponse.json(
+        { error: 'Student is not enrolled in one of your batches' },
+        { status: 403 }
+      );
+    }
+
+    // fee_status / admin_actions have admin-only write policies: after the role + scope checks above,
+    // write them with the service client so a tutor approval updates them too.
+    const privileged = (createAdminClient() as typeof supabase | null) ?? supabase;
+
     const sanitizedTransactionId = transactionId ? sanitizeInput(transactionId) : payment.transaction_id;
     const sanitizedNotes = notes ? sanitizeInput(notes) : null;
     const verifiedAt = new Date().toISOString();
@@ -135,7 +148,7 @@ export async function POST(request: NextRequest) {
 
     // If paid, update student's fee status
     if (normalizedStatus === 'paid') {
-      await supabase
+      await privileged
         .from('fee_status')
         .upsert({
           student_id: payment.student_id,
@@ -150,7 +163,7 @@ export async function POST(request: NextRequest) {
     }
 
     // Log the verification action
-    await supabase.from('admin_actions').insert({
+    await privileged.from('admin_actions').insert({
       admin_id: user.id,
       action: `payment_${normalizedStatus}`,
       target_type: 'payment',
@@ -168,7 +181,7 @@ export async function POST(request: NextRequest) {
 
     await logPaymentTransactionEvent({
       event: 'payment_verified',
-      source: 'api_verify',
+      source: role === 'tutor' ? 'tutor_verify' : 'api_verify',
       paymentId,
       studentId: payment.student_id,
       paidBy: payment.paid_by,
@@ -231,16 +244,16 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    // Verify admin role
     const { data: profile } = await supabase
       .from('profiles')
       .select('role')
       .eq('id', user.id)
       .single();
 
-    if (profile?.role !== 'admin') {
+    // Tutors: RLS ("Tutors can view batch student payments") already scopes the rows to their batches.
+    if (profile?.role !== 'admin' && profile?.role !== 'tutor') {
       return NextResponse.json(
-        { error: 'Admin access required' },
+        { error: 'Admin or tutor access required' },
         { status: 403 }
       );
     }

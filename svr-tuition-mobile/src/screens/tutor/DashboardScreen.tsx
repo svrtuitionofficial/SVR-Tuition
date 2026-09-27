@@ -163,7 +163,7 @@ export default function DashboardScreen({ navigation }: TutorTabProps<'TutorDash
                 {todayBatches.map((b) => (
                   <View key={b.id} style={[styles.classTile, { backgroundColor: colors.card, borderColor: colors.cardBorder }]}>
                     <View style={{ flex: 1 }}>
-                      <Text variant="subheading">{b.name}</Text>
+                      <Text variant="subheading" numberOfLines={1}>{b.name}</Text>
                       <Text variant="caption" tone="muted">{b.subject}</Text>
                       <Text variant="small" style={{ color: palette.indigo[600], marginTop: 2 }}>{b.scheduleTime}</Text>
                     </View>

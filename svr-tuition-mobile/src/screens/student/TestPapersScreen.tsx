@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react'
 import { Pressable, SectionList, StyleSheet, View } from 'react-native'
+import { listPerf } from '../../lib/device-tier'
 import Svg, { Circle, Defs, LinearGradient, Path, Rect, Stop } from 'react-native-svg'
 import {
   ArrowLeft,
@@ -488,6 +489,7 @@ export default function TestPapersScreen({ navigation }: StudentScreenProps<'Stu
         sections={sections}
         keyExtractor={(p) => p.id}
         renderItem={renderPaper}
+        {...listPerf}
         stickySectionHeadersEnabled={false}
         contentContainerStyle={{ padding: spacing.lg, gap: spacing.md }}
         keyboardShouldPersistTaps="handled"

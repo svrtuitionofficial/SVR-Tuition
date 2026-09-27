@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react'
 import { Pressable, SectionList, StyleSheet, View } from 'react-native'
+import { listPerf } from '../../lib/device-tier'
 import Svg, { Circle } from 'react-native-svg'
 import { Check, Clock, Search, X } from 'lucide-react-native'
 import { EmptyState, ErrorState, Input, Reveal, Screen, SkeletonAttendance, Tap, Text, useCountUp } from '../../components/ui'
@@ -10,6 +11,14 @@ import { usePullRefresh } from '../../hooks/usePullRefresh'
 import { supabase } from '../../lib/supabase'
 import { haptics } from '../../lib/haptics'
 import type { StudentScreenProps } from '../../navigation/types'
+
+// Intl formatting is the slowest call on Hermes; each date is formatted once per process, not once per row per render.
+const dateLabels = new Map<string, string>()
+function dateLabel(date: string) {
+  let l = dateLabels.get(date)
+  if (!l) { l = new Date(date).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }); dateLabels.set(date, l) }
+  return l
+}
 import type { Attendance, AttendanceStatus, Batch } from '../../types/database'
 
 type Row = Attendance & { batch?: Batch; batch_name: string }
@@ -93,6 +102,7 @@ export default function AttendanceScreen(_: StudentScreenProps<'StudentAttendanc
         sections={sections}
         keyExtractor={(r) => r.id}
         stickySectionHeadersEnabled={false}
+        {...listPerf}
         contentContainerStyle={{ padding: spacing.lg, gap: spacing.sm }}
         keyboardShouldPersistTaps="handled"
         refreshing={pull.refreshing}
@@ -110,7 +120,7 @@ export default function AttendanceScreen(_: StudentScreenProps<'StudentAttendanc
             <View style={[styles.card, shadow.card, { backgroundColor: colors.card, borderColor: colors.cardBorder }]}>
               <View style={[styles.icon, { backgroundColor: `${s.color}22` }]}><s.Icon size={18} color={s.color} /></View>
               <View style={{ flex: 1 }}>
-                <Text variant="subheading" style={{ fontWeight: '700' }}>{new Date(item.date).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}</Text>
+                <Text variant="subheading" style={{ fontWeight: '700' }}>{dateLabel(item.date)}</Text>
                 <Text variant="small" tone="muted">{item.batch_name}</Text>
               </View>
               <View style={[styles.badge, { backgroundColor: `${s.color}22` }]}><Text variant="small" style={{ color: s.color, textTransform: 'uppercase', letterSpacing: 0.6, fontWeight: '700' }}>{item.status}</Text></View>

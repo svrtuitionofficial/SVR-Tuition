@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      # Pre-existing React Compiler lint debt (react-hooks/refs, set-state-in-effect); report, don't block, until cleared.
+      - run: npm run lint
+        continue-on-error: true
+      - run: npm run check:all
+      - run: npx expo-doctor
+
+  # Tag vX.Y.Z -> production AAB built on EAS and auto-submitted to the Play internal track.
+  # Needs repo secret EXPO_TOKEN (expo.dev -> Access tokens). Bump "version" in app.json first; versionCode auto-increments.
+  # Sentry (optional): set EAS project env vars EXPO_PUBLIC_SENTRY_DSN (runtime) and SENTRY_ORG / SENTRY_PROJECT /
+  # SENTRY_AUTH_TOKEN (build-time, secret) on expo.dev; app.config.js enables the Sentry build plugin only when all three exist.
+  # JS-only fixes ship without a store release: `npm run ota:production -- "message"` (runtimeVersion = fingerprint,
+  # so an update is only offered to binaries with identical native code).
+  release:
+    needs: check
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: expo/expo-github-action@v8
+        with:
+          eas-version: latest
+          token: ${{ secrets.EXPO_TOKEN }}
+      - run: npm ci
+      - run: eas build --platform android --profile production --non-interactive --auto-submit

@@ -5,6 +5,7 @@ import { X } from 'lucide-react-native'
 import { radius, spacing, useTheme } from '../../theme'
 import { Button, IconButton } from './Button'
 import { Text } from './Text'
+import { useLayout } from '../../hooks/useLayout'
 
 type Props = {
   visible: boolean
@@ -23,11 +24,12 @@ type Props = {
 export function Sheet({ visible, onClose, title, subtitle, headerComponent, children, footer, maxHeight = '90%', scroll = true }: Props) {
   const { colors } = useTheme()
   const insets = useSafeAreaInsets()
+  const { isTablet } = useLayout()
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose} statusBarTranslucent>
       <View style={styles.root}>
         <Pressable style={[StyleSheet.absoluteFill, { backgroundColor: colors.overlay }]} onPress={onClose} accessibilityLabel="Close" />
-        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ maxHeight, justifyContent: 'flex-end' }}>
+        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={[{ maxHeight, justifyContent: 'flex-end' }, isTablet && styles.sheetWide]}>
           <View style={[styles.sheet, { backgroundColor: colors.card, paddingBottom: insets.bottom + spacing.md }]}>
             <View style={[styles.handle, { backgroundColor: colors.border }]} />
             {headerComponent}
@@ -76,6 +78,7 @@ export function ConfirmDialog({ visible, title, message, confirmLabel = 'Confirm
 const styles = StyleSheet.create({
   root: { flex: 1, justifyContent: 'flex-end' },
   sheet: { borderTopLeftRadius: radius.xxl, borderTopRightRadius: radius.xxl, paddingTop: spacing.sm, maxHeight: '100%' },
+  sheetWide: { width: '100%', maxWidth: 640, alignSelf: 'center' },
   handle: { alignSelf: 'center', width: 44, height: 5, borderRadius: 3, marginBottom: spacing.sm },
   header: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: spacing.lg, paddingBottom: spacing.sm, gap: spacing.md },
   body: { paddingHorizontal: spacing.lg, paddingVertical: spacing.sm, gap: spacing.md },

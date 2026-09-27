@@ -34,6 +34,7 @@ export const Input = forwardRef<TextInput, InputProps>(function Input({ label, e
         <TextInput
           ref={ref}
           placeholderTextColor={colors.mutedForeground}
+          maxFontSizeMultiplier={1.6}
           onFocus={(e) => { setFocused(true); onFocus?.(e) }}
           onBlur={(e) => { setFocused(false); onBlur?.(e) }}
           secureTextEntry={hidden}

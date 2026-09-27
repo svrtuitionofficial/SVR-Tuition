@@ -8,7 +8,8 @@ import { runSync } from '@/lib/sheets-sync';
 import { isGoogleConfigured } from '@/lib/google-auth';
 
 /**
- * Record a student/parent UPI transaction and mark the payment as paid.
+ * Record a student/parent UPI transaction against a pending payment.
+ * The payment stays 'pending' until an admin verifies it via /api/payments/record PATCH.
  */
 export async function POST(request: NextRequest) {
   try {
@@ -146,10 +147,13 @@ export async function POST(request: NextRequest) {
       .from('payments')
       .update({
         amount: amountPaid,
-        status: 'paid',
+        // Submission only: admin verification (/api/payments/record PATCH) sets paid + verified_by/at.
+        status: 'pending',
         transaction_id: transactionId,
         payment_method: 'upi',
         paid_at: paidAt,
+        paid_by: user.id,
+        ...(proofUrl ? { proof_url: proofUrl } : {}),
       })
       .eq('id', payment.id)
       .select('id, student_id, amount, status, transaction_id, payment_method, paid_at, reference_id, month, year, paid_by, updated_at, proof_url')
@@ -163,24 +167,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    if (payment.month && payment.year) {
-      const { error: feeStatusError } = await adminDb
-        .from('fee_status')
-        .upsert({
-          student_id: payment.student_id,
-          month: payment.month,
-          year: payment.year,
-          paid: true,
-          payment_id: payment.id,
-          updated_at: paidAt,
-        }, {
-          onConflict: 'student_id,month,year',
-        });
-
-      if (feeStatusError) {
-        console.error('Error updating fee_status:', feeStatusError);
-      }
-    }
+    // fee_status is only marked paid once an admin verifies (/api/payments/verify).
 
     const { error: paymentEventError } = await adminDb
       .from('payment_events')
@@ -188,7 +175,7 @@ export async function POST(request: NextRequest) {
         payment_id: payment.id,
         event_type: 'payment_attempt',
         old_status: payment.status,
-        new_status: 'paid',
+        new_status: 'pending',
         amount_change: amountPaid,
         created_by: user.id,
         metadata: {
@@ -211,13 +198,13 @@ export async function POST(request: NextRequest) {
       studentId: payment.student_id,
       paidBy: user.id,
       amountPaise: amountPaid,
-      status: 'paid',
+      status: 'pending',
       paymentMethod: 'upi',
       transactionId,
       referenceId: updatedPayment.reference_id,
       month: payment.month,
       year: payment.year,
-      notes: `UPI transaction submitted and marked paid at ${paidAt}`,
+      notes: `UPI transaction submitted at ${paidAt}; awaiting admin verification`,
       timestamp: paidAt,
     });
 
@@ -233,7 +220,7 @@ export async function POST(request: NextRequest) {
       attempt: {
         id: updatedPayment.id,
         paymentId: payment.id,
-        status: 'paid',
+        status: 'pending',
         transactionId,
         amountPaid,
         paidAt,

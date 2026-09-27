@@ -3,6 +3,7 @@ import { KeyboardAvoidingView, Platform, RefreshControl, ScrollView, StyleSheet,
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { spacing, useTheme } from '../../theme'
 import { usePullRefresh } from '../../hooks/usePullRefresh'
+import { useLayout } from '../../hooks/useLayout'
 
 type Props = {
   children: React.ReactNode
@@ -27,13 +28,16 @@ type Props = {
 export function Screen({ children, scroll = true, refreshing = false, onRefresh, padded = true, contentStyle, style, keyboard = true, bottomInset = 0, scrollProps }: Props) {
   const { colors } = useTheme()
   const insets = useSafeAreaInsets()
+  const { contentMaxWidth } = useLayout()
   const pull = usePullRefresh(onRefresh, refreshing)
+  // Tablets / unfolded foldables: cap line length and center instead of stretching cards edge to edge.
+  const wide = contentMaxWidth ? { maxWidth: contentMaxWidth, width: '100%' as const, alignSelf: 'center' as const } : null
   const body = scroll ? (
     <ScrollView
       keyboardShouldPersistTaps="handled"
       keyboardDismissMode="on-drag"
       showsVerticalScrollIndicator={false}
-      contentContainerStyle={[padded && styles.padded, { paddingBottom: spacing.xxl + insets.bottom + bottomInset }, contentStyle]}
+      contentContainerStyle={[padded && styles.padded, { paddingBottom: spacing.xxl + insets.bottom + bottomInset }, wide, contentStyle]}
       refreshControl={
         onRefresh ? (
           <RefreshControl
@@ -50,12 +54,12 @@ export function Screen({ children, scroll = true, refreshing = false, onRefresh,
       {children}
     </ScrollView>
   ) : (
-    <View style={[{ flex: 1 }, padded && styles.padded, contentStyle]}>{children}</View>
+    <View style={[{ flex: 1 }, padded && styles.padded, wide, contentStyle]}>{children}</View>
   )
   return (
     <View style={[{ flex: 1, backgroundColor: colors.background }, style]}>
       {keyboard ? (
-        <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined} keyboardVerticalOffset={Platform.OS === 'ios' ? 88 : 0}>
+        <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined} keyboardVerticalOffset={Platform.OS === 'ios' ? insets.top + 56 : 0}>
           {body}
         </KeyboardAvoidingView>
       ) : body}

@@ -13,6 +13,7 @@ import { PushPrompt } from './src/components/shell/PushPrompt'
 import { ErrorBoundary } from './src/components/shell/ErrorBoundary'
 import { BiometricGate } from './src/components/shell/BiometricGate'
 import { UploadProgressBanner } from './src/components/shell/UploadProgressBanner'
+import { initMonitoring, wrapRoot } from './src/lib/monitoring'
 
 import { View } from 'react-native'
 import { isSupabaseConfigured } from './src/lib/env'
@@ -20,6 +21,8 @@ import { ErrorState } from './src/components/ui'
 
 // Inactive tab/stack screens stop re-rendering until they regain focus (react-native-screens freeze).
 enableFreeze(true)
+// Crash reporting first, so even provider-mount errors are captured. No-op without EXPO_PUBLIC_SENTRY_DSN.
+initMonitoring()
 
 function Shell() {
   const { isDark } = useTheme()
@@ -37,7 +40,7 @@ function Shell() {
   )
 }
 
-export default function App() {
+function App() {
   const configured = isSupabaseConfigured()
 
   return (
@@ -65,3 +68,5 @@ export default function App() {
     </GestureHandlerRootView>
   )
 }
+
+export default wrapRoot(App)

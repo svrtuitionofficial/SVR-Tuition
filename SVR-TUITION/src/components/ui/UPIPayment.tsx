@@ -9,6 +9,7 @@ import {
   getMobilePlatform,
   type PaymentDetails,
   UPI_CONFIG,
+  loadUpiConfig,
 } from '@/lib/upi-payment'
 import { QRCodeSVG } from 'qrcode.react'
 import { AnimatePresence, m } from '@/lib/motion'
@@ -47,6 +48,7 @@ export function UPIPayment({
   const [transactionRef, setTransactionRef] = useState('')
   const [showQR, setShowQR] = useState(false)
   const [copied, setCopied] = useState(false)
+  const [upiId, setUpiId] = useState(UPI_CONFIG.merchantId)
   const [paymentStarted, setPaymentStarted] = useState(false)
   const [confirmationStep, setConfirmationStep] = useState(false)
   const [transactionId, setTransactionId] = useState('')
@@ -103,9 +105,19 @@ export function UPIPayment({
     }, 2000)
   }
 
+  useEffect(() => {
+    let active = true
+    loadUpiConfig().then((config) => {
+      if (active) setUpiId(config.merchantId)
+    })
+    return () => {
+      active = false
+    }
+  }, [])
+
   const handleCopyUPI = async () => {
     try {
-      await navigator.clipboard.writeText(UPI_CONFIG.merchantId)
+      await navigator.clipboard.writeText(upiId)
       setCopied(true)
 
       if (copiedTimeoutRef.current) {
@@ -222,7 +234,7 @@ export function UPIPayment({
           <div>
             <span className="text-sm text-gray-600 dark:text-gray-400">UPI ID</span>
             <div className="font-mono text-gray-900 dark:text-white font-medium">
-              {UPI_CONFIG.merchantId}
+              {upiId}
             </div>
           </div>
           <button

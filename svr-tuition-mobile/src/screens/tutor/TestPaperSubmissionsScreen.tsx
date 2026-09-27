@@ -97,7 +97,7 @@ export default function TestPaperSubmissionsScreen({ route, navigation }: TutorS
             <View style={styles.row}>
               <Avatar name={sub.student?.full_name} email={sub.student?.email} size={40} />
               <View style={{ flex: 1 }}>
-                <Text variant="subheading">{sub.student?.full_name || 'Unknown Student'}</Text>
+                <Text variant="subheading" numberOfLines={1}>{sub.student?.full_name || 'Unknown Student'}</Text>
                 <Text variant="small" tone="muted">{sub.student?.email}</Text>
               </View>
               {sub.grade ? <Badge label={sub.grade} tone="success" icon={<CheckCircle size={12} color={palette.emerald[600]} />} /> : <Badge label="Pending" tone="warning" icon={<Clock size={12} color={palette.amber[600]} />} />}

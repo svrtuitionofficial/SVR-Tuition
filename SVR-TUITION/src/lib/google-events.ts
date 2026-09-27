@@ -107,7 +107,7 @@ export async function logFileUploadEvent(event: FileUploadSheetEvent): Promise<v
 
 export interface PaymentTransactionSheetEvent {
   event: 'payment_created' | 'payment_verified' | 'payment_attempt' | 'payment_updated'
-  source: 'api_record' | 'api_verify' | 'api_attempt' | 'admin_manual' | 'admin_edit' | 'tutor_manual'
+  source: 'api_record' | 'api_verify' | 'api_attempt' | 'admin_manual' | 'admin_edit' | 'tutor_manual' | 'tutor_verify'
   paymentId: string
   studentId: string
   paidBy?: string | null

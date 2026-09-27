@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useFocusEffect } from '@react-navigation/native'
 import { storage, KEYS } from '../lib/storage'
 import { isNetworkError } from '../lib/api'
+import { deviceTier } from '../lib/device-tier'
 
 type Options = {
   /** Persist last good result in AsyncStorage under this key (offline read-cache, replaces IndexedDB read cache). */
@@ -26,7 +27,16 @@ export type AsyncData<T> = {
 
 type Entry = { at: number; value: unknown }
 // Process-lifetime layer over AsyncStorage: revisiting a screen paints synchronously, no disk read, no spinner.
+// Bounded LRU (Map keeps insertion order): admin payloads are tens of MB; a 2 GB phone cannot hold every screen ever visited.
 const mem = new Map<string, Entry>()
+const MEM_MAX = { high: 120, mid: 60, low: 25 }[deviceTier]
+function memSet(key: string, entry: Entry) {
+  mem.delete(key)
+  mem.set(key, entry)
+  if (mem.size > MEM_MAX) mem.delete(mem.keys().next().value as string)
+}
+/** Sign-out: the next account must not paint the previous account's screens. */
+export function clearMemoryCache() { mem.clear() }
 const memKey = (k: string) => KEYS.cachePrefix + k
 
 /**
@@ -40,6 +50,8 @@ export function useAsyncData<T>(fetcher: () => Promise<T>, opts: Options = {}): 
   const [loading, setLoading] = useState(enabled && !initial)
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState<unknown>(null)
+  const cacheKeyRef = useRef(cacheKey)
+  cacheKeyRef.current = cacheKey
   const [fromCache, setFromCache] = useState(!!initial)
   const mounted = useRef(true)
   const fetcherRef = useRef(fetcher)
@@ -55,8 +67,8 @@ export function useAsyncData<T>(fetcher: () => Promise<T>, opts: Options = {}): 
   const run = useCallback(async (isRefresh: boolean) => {
     if (!enabled) return
     const id = ++runId.current
-    // Refresh happens completely silently in the background without UI spinner
-    if (!hydrated.current && !initial) setLoading(true)
+    if (isRefresh) setRefreshing(true)
+    else if (!hydrated.current && !initial) setLoading(true)
     try {
       const result = await fetcherRef.current()
       if (!mounted.current || id !== runId.current) return
@@ -66,7 +78,7 @@ export function useAsyncData<T>(fetcher: () => Promise<T>, opts: Options = {}): 
       hydrated.current = true
       if (cacheKey) {
         const entry = { at: Date.now(), value: result }
-        mem.set(memKey(cacheKey), entry)
+        memSet(memKey(cacheKey), entry)
         storage.setJSON(memKey(cacheKey), entry)
       }
     } catch (e) {
@@ -104,7 +116,7 @@ export function useAsyncData<T>(fetcher: () => Promise<T>, opts: Options = {}): 
       if (cacheKey && !hit) {
         const cached = await storage.getJSON<Entry | null>(memKey(cacheKey), null)
         if (cached && !cancelled && mounted.current) {
-          mem.set(memKey(cacheKey), cached)
+          memSet(memKey(cacheKey), cached)
           setData(cached.value as T)
           setFromCache(true)
           setLoading(false)
@@ -123,5 +135,19 @@ export function useAsyncData<T>(fetcher: () => Promise<T>, opts: Options = {}): 
     if (refetchOnFocus && hydrated.current) run(false)
   }, [refetchOnFocus, run]))
 
-  return { data, loading, refreshing: false, error, fromCache, refetch: () => run(false), refresh: () => run(false), setData }
+  // Optimistic edits write through to the cache so leaving and returning does not flash the pre-edit data.
+  const setDataCached = useCallback<React.Dispatch<React.SetStateAction<T | null>>>((next) => {
+    setData((prev) => {
+      const value = typeof next === 'function' ? (next as (p: T | null) => T | null)(prev) : next
+      const key = cacheKeyRef.current
+      if (key && value !== null) {
+        const entry = { at: Date.now(), value }
+        memSet(memKey(key), entry)
+        storage.setJSON(memKey(key), entry)
+      }
+      return value
+    })
+  }, [])
+
+  return { data, loading, refreshing, error, fromCache, refetch: () => run(false), refresh: () => run(true), setData: setDataCached }
 }

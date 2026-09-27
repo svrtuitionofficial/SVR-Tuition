@@ -5,7 +5,8 @@
   "build": {
     "development": {
       "developmentClient": true,
-      "distribution": "internal"
+      "distribution": "internal",
+      "channel": "development"
     },
     "preview": {
       "distribution": "internal",
@@ -16,23 +17,27 @@
         "EXPO_PUBLIC_SUPABASE_URL": "https://vgdlqzytxbgphqfkqfyl.supabase.co",
         "EXPO_PUBLIC_SUPABASE_ANON_KEY": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InZnZGxxenl0eGJncGhxZmtxZnlsIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Njk4NjU3NzksImV4cCI6MjA4NTQ0MTc3OX0.FCULGoDCmTflgJhMlsXg52BP1KshGtztiaxEfEcG4Hk",
         "EXPO_PUBLIC_API_URL": "https://svr-tuition.vercel.app"
-      }
+      },
+      "channel": "preview"
     },
     "production": {
       "android": {
-        "buildType": "app-bundle"
+        "buildType": "app-bundle",
+        "autoIncrement": true
       },
       "env": {
         "EXPO_PUBLIC_SUPABASE_URL": "https://vgdlqzytxbgphqfkqfyl.supabase.co",
         "EXPO_PUBLIC_SUPABASE_ANON_KEY": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InZnZGxxenl0eGJncGhxZmtxZnlsIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Njk4NjU3NzksImV4cCI6MjA4NTQ0MTc3OX0.FCULGoDCmTflgJhMlsXg52BP1KshGtztiaxEfEcG4Hk",
         "EXPO_PUBLIC_API_URL": "https://svr-tuition.vercel.app"
-      }
+      },
+      "channel": "production"
     }
   },
   "submit": {
     "production": {
       "android": {
-        "serviceAccountKeyPath": "./svr-tuition-507101-428c40de17ae.json"
+        "serviceAccountKeyPath": "./svr-tuition-507101-428c40de17ae.json",
+        "track": "internal"
       }
     }
   }

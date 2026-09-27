@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react'
 import { Pressable, StyleSheet, View } from 'react-native'
 import { FileText, FileUp, FolderUp, Trash2 } from 'lucide-react-native'
-import { Button, Card, CardHeader, EmptyState, ErrorState, IconButton, Input, Screen, Select, Sheet, SkeletonList, Text, useToast } from '../../components/ui'
+import { Button, Card, CardHeader, EmptyState, ErrorState, IconButton, Input, Screen, Select, Sheet, SkeletonList, Text, useToast, ShowMore } from '../../components/ui'
 import { useAuth } from '../../auth/AuthProvider'
 import { useAsyncData } from '../../hooks/useAsyncData'
 import { api } from '../../lib/api'
@@ -14,6 +14,7 @@ import type { PickedFile } from '../../lib/file-validation'
 import type { TutorScreenProps } from '../../navigation/types'
 import { palette, radius, spacing, useTheme } from '../../theme'
 import type { BatchMaterial } from '../../types/database'
+import { useWindowed } from '../../hooks/useWindowed'
 
 type BatchLite = { id: string; name: string; subject: string }
 type Data = { batches: BatchLite[]; materials: BatchMaterial[] }
@@ -40,6 +41,7 @@ export default function MaterialsScreen({ route }: TutorScreenProps<'TutorMateri
 
   const batchMap = useMemo(() => new Map((data?.batches || []).map((b) => [b.id, b])), [data])
   const list = useMemo(() => (data?.materials || []).filter((m) => batchFilter === 'all' || m.batch_id === batchFilter), [data, batchFilter])
+  const rows = useWindowed(list)
 
   const openUpload = () => { setForm({ batchId: batchFilter !== 'all' ? batchFilter : data?.batches[0]?.id || '', title: '', description: '', file: null }); setOpen(true) }
 
@@ -95,7 +97,7 @@ export default function MaterialsScreen({ route }: TutorScreenProps<'TutorMateri
           {list.length === 0 ? <EmptyState title="Nothing shared yet" description="Upload notes or worksheets and every student in the batch gets notified." icon={<FileText size={26} color={colors.mutedForeground} />} /> : (
             <Card>
               <CardHeader title={`${list.length} file${list.length === 1 ? '' : 's'}`} />
-              {list.map((m, i) => (
+              {rows.visible.map((m, i) => (
                 <Pressable key={m.id} onPress={() => openFile(m.file_url).catch(() => toast.error('Could not open file'))} style={[styles.row, i < list.length - 1 && { borderBottomWidth: StyleSheet.hairlineWidth, borderColor: colors.border }]}>
                   <View style={[styles.icon, { backgroundColor: colors.surface }]}><FileText size={18} color={colors.primary} /></View>
                   <View style={{ flex: 1 }}>
@@ -105,6 +107,7 @@ export default function MaterialsScreen({ route }: TutorScreenProps<'TutorMateri
                   {m.uploaded_by === uid ? <IconButton label="Remove material" onPress={() => remove(m)} size={36}><Trash2 size={16} color={colors.destructive} /></IconButton> : null}
                 </Pressable>
               ))}
+              <ShowMore remaining={rows.remaining} pageSize={rows.pageSize} onPress={rows.showMore} />
             </Card>
           )}
         </>

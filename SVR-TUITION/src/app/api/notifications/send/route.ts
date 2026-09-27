@@ -179,6 +179,14 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // One destination for both the in-app row and the push, so a tap always lands somewhere.
+    const pushUrlByType: Record<string, string> = {
+      homework: '/student/homework',
+      test: '/student/exams',
+      payment: '/student/payments',
+    };
+    const resolvedLink = safeLink ?? pushUrlByType[type || ''] ?? '/student/notifications';
+
     // Create notifications in bulk
     const notifications = recipientIds.map(recipientId => ({
       user_id: recipientId,
@@ -189,7 +197,7 @@ export async function POST(request: NextRequest) {
       type: type || 'announcement',
       priority: priority || 'normal',
       related_id: relatedId || null,
-      link: safeLink,
+      link: resolvedLink,
       read: false,
       created_at: new Date().toISOString()
     }));
@@ -210,16 +218,10 @@ export async function POST(request: NextRequest) {
     let pushSent = 0;
     let pushFailed = 0;
     try {
-      const pushUrlByType: Record<string, string> = {
-        homework: '/student/homework',
-        test: '/student/exams',
-        payment: '/student/payments',
-      };
-
       const pushResult = await sendPushToUsers(recipientIds, {
         title: sanitizedTitle,
         body: sanitizedMessage,
-        url: safeLink || pushUrlByType[type || ''] || '/',
+        url: resolvedLink,
         tag: type || 'announcement',
         requireInteraction: priority === 'high',
       });

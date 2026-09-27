@@ -134,7 +134,7 @@ export function Button({
         style={({ pressed }) => [
           styles.base,
           {
-            height,
+            minHeight: height,
             backgroundColor: bg,
             opacity: isDisabled ? 0.55 : pressed ? 0.9 : 1,
             borderColor: variant === 'outline' ? colors.inputBorder : 'transparent',

@@ -41,6 +41,7 @@ keys1.env
 !README.md
 !docs/*.md
 !docs/**/*.md
+!supabase/migrations/*.md
 
 # vercel
 .vercel

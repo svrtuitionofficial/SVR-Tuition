@@ -2,8 +2,9 @@ import React, { useMemo, useState } from 'react'
 import { StyleSheet, View } from 'react-native'
 import { Image } from 'expo-image'
 import { Camera, ChevronRight, Clock, MessageCircleQuestionMark, Plus, X } from 'lucide-react-native'
-import { Badge, Button, Card, EmptyState, ErrorState, IconButton, Input, Screen, Segmented, Select, Sheet, SkeletonList, Tap, Text, useToast, type BadgeTone } from '../../components/ui'
+import { Badge, Button, Card, EmptyState, ErrorState, IconButton, Input, Screen, Segmented, Select, Sheet, SkeletonList, Tap, Text, useToast, type BadgeTone, ShowMore } from '../../components/ui'
 import { useAuth } from '../../auth/AuthProvider'
+import { chatRestriction } from '../../auth/roles'
 import { useAsyncData } from '../../hooks/useAsyncData'
 import { supabase } from '../../lib/supabase'
 import { formatRelativeTime } from '../../lib/date-utils'
@@ -13,6 +14,7 @@ import type { SharedStackParams } from '../../navigation/types'
 import type { NativeStackScreenProps } from '@react-navigation/native-stack'
 import { palette, radius, spacing, useTheme } from '../../theme'
 import type { Doubt } from '../../types/database'
+import { useWindowed } from '../../hooks/useWindowed'
 
 type Filter = 'open' | 'resolved' | 'all'
 type BatchLite = { id: string; name: string; subject: string }
@@ -69,6 +71,7 @@ export default function DoubtsScreen({ navigation }: NativeStackScreenProps<Shar
 
   const doubts = data?.doubts || []
   const shown = useMemo(() => doubts.filter((d) => filter === 'all' || d.status === filter), [doubts, filter])
+  const rows = useWindowed(shown)
   const stats = useMemo(() => {
     const open = doubts.filter((d) => d.status === 'open')
     const responded = doubts.filter((d) => d.first_response_at)
@@ -87,6 +90,8 @@ export default function DoubtsScreen({ navigation }: NativeStackScreenProps<Shar
   const submit = async () => {
     if (!form.batchId) { toast.error('Choose the batch this doubt is for'); return }
     if (form.question.trim().length < 5) { toast.error('Describe your doubt in a few words'); return }
+    const restricted = chatRestriction(profile)
+    if (restricted) { toast.error(restricted); return }
     setSaving(true)
     try {
       const upload = form.file ? await uploadFile(form.file, 'chat_attachment', `doubts/${uid}`) : null
@@ -131,7 +136,7 @@ export default function DoubtsScreen({ navigation }: NativeStackScreenProps<Shar
         <EmptyState title={filter === 'open' ? 'No open doubts' : 'Nothing here yet'} description={isStudent ? 'Stuck on a problem? Tap Ask and attach a photo.' : 'Student doubts from your batches appear here.'} icon={<MessageCircleQuestionMark size={26} color={colors.mutedForeground} />} />
       ) : (
         <Card style={{ gap: spacing.sm }}>
-          {shown.map((d) => {
+          {rows.visible.map((d) => {
             const st = doubtStatus(d)
             return (
               <Tap key={d.id} onPress={() => navigation.navigate('DoubtThread', { id: d.id })} accessibilityRole="button" style={[styles.row, { borderColor: colors.border, backgroundColor: colors.surface }]}>
@@ -150,6 +155,7 @@ export default function DoubtsScreen({ navigation }: NativeStackScreenProps<Shar
               </Tap>
             )
           })}
+          <ShowMore remaining={rows.remaining} pageSize={rows.pageSize} onPress={rows.showMore} />
         </Card>
       )}
 

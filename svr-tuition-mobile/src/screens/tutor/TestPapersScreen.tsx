@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { StyleSheet, View } from 'react-native'
 import { Calendar, Edit3, FileText, FileUp, Search, Target, Trash2, Upload, Users } from 'lucide-react-native'
-import { Badge, Button, Card, DateField, EmptyState, ErrorState, IconButton, Input, Screen, Segmented, Select, Sheet, SkeletonList, Text, useToast } from '../../components/ui'
+import { Badge, Button, Card, DateField, EmptyState, ErrorState, IconButton, Input, Screen, Segmented, Select, Sheet, SkeletonList, Text, useToast, ShowMore } from '../../components/ui'
 import { useAuth } from '../../auth/AuthProvider'
 import { useAsyncData } from '../../hooks/useAsyncData'
 import { supabase } from '../../lib/supabase'
@@ -14,6 +14,7 @@ import { getTodayIST } from '../../lib/date-utils'
 import type { TutorTabProps } from '../../navigation/types'
 import { palette, radius, spacing, useTheme } from '../../theme'
 import type { Batch, Profile, TestPaper } from '../../types/database'
+import { useWindowed } from '../../hooks/useWindowed'
 
 type PaperRow = TestPaper & { profiles?: Pick<Profile, 'full_name' | 'email'> | null; submissionCount: number; gradedCount: number; pendingCount: number }
 type TestType = 'hometest' | 'tuition'
@@ -190,6 +191,7 @@ export default function TestPapersScreen({ navigation }: TutorTabProps<'TutorTes
       return p.title.toLowerCase().includes(q) || (p.description || '').toLowerCase().includes(q) || batchName.toLowerCase().includes(q) || studentLabel.toLowerCase().includes(q)
     })
   }, [papers, searchQuery, batchNameById])
+  const paperRows = useWindowed(filteredBySearch)
 
   const stats = useMemo(() => ({
     total: papers.length,
@@ -262,7 +264,7 @@ export default function TestPapersScreen({ navigation }: TutorTabProps<'TutorTes
 
           {papersLoading && papers.length === 0 ? <SkeletonList count={3} /> : filteredBySearch.length === 0 ? (
             <EmptyState title="No test papers found." icon={<FileText size={26} color={colors.mutedForeground} />} />
-          ) : filteredBySearch.map((paper) => {
+          ) : paperRows.visible.map((paper) => {
             const isUpcoming = paper.test_date >= today
             const hasPending = paper.pendingCount > 0
             const targetLabel = paper.student_id ? `Student: ${paper.profiles?.full_name || paper.profiles?.email || 'Unknown'}` : `Batch: ${batchNameById.get(paper.batch_id || '') || 'Unknown'}`
@@ -288,6 +290,7 @@ export default function TestPapersScreen({ navigation }: TutorTabProps<'TutorTes
               </Card>
             )
           })}
+          <ShowMore remaining={paperRows.remaining} pageSize={paperRows.pageSize} onPress={paperRows.showMore} />
         </>
       )}
 

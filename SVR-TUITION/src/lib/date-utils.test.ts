@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  parsePaidAt,
   formatDateIST,
   getTodayIST,
   getYesterdayIST,
@@ -93,5 +94,16 @@ describe('IST Date Utilities (P1-1)', () => {
     expect(isValidDateString('invalid')).toBe(false)
     expect(isValidDateString('')).toBe(false)
     expect(isValidDateString(null)).toBe(false)
+  })
+
+  it('parses a payment date from YYYY-MM-DD or a full ISO timestamp', () => {
+    // date-only is pinned to noon IST so the stored day cannot drift
+    expect(parsePaidAt('2026-08-29')).toBe('2026-08-29T06:30:00.000Z')
+    // full ISO (what the mobile apps send) is kept as-is
+    expect(parsePaidAt('2026-08-29T09:10:11.000Z')).toBe('2026-08-29T09:10:11.000Z')
+    expect(parsePaidAt('')).toBeNull()
+    expect(parsePaidAt('not-a-date')).toBeNull()
+    expect(parsePaidAt(null)).toBeNull()
+    expect(parsePaidAt(new Date(Date.now() + 86_400_000).toISOString())).toBeNull() // future
   })
 })

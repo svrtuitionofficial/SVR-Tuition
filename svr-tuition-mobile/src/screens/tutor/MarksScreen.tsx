@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Pressable, StyleSheet, View } from 'react-native'
 import { Award, Calendar, ClipboardCheck, FileDown, FileImage, FileSpreadsheet, Save, Trash2, Upload, Users, X } from 'lucide-react-native'
-import { Button, Card, EmptyState, IconButton, Input, LoadingState, Screen, Select, Sheet, Text, useToast } from '../../components/ui'
+import { Button, Card, EmptyState, IconButton, Input, LoadingState, Screen, Select, Sheet, Text, useToast, ShowMore } from '../../components/ui'
 import { useAuth } from '../../auth/AuthProvider'
 import { isOnlineNow } from '../../hooks/useOnline'
 import { supabase } from '../../lib/supabase'
@@ -18,6 +18,7 @@ import { shareReportCards, type ReportCardMeta, type ReportCardStudent } from '.
 import type { TutorTabProps } from '../../navigation/types'
 import { palette, radius, spacing, useTheme } from '../../theme'
 import type { Batch, Exam, Profile } from '../../types/database'
+import { useWindowed } from '../../hooks/useWindowed'
 
 type Photo = { url: string; name: string }
 type StudentMark = { student_id: string; full_name: string | null; email: string; score: number | null; remarks: string; marksheet_url: string | null; marksheet_file_name: string | null; marksheet_photos: Photo[] }
@@ -54,6 +55,7 @@ export default function MarksScreen(_props: TutorTabProps<'TutorMarks'>) {
   const [batches, setBatches] = useState<Batch[]>([])
   const [exams, setExams] = useState<Exam[]>([])
   const [students, setStudents] = useState<StudentMark[]>([])
+  const studentRows = useWindowed(students)
   const [initialMarkIds, setInitialMarkIds] = useState<Set<string>>(new Set())
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
@@ -400,12 +402,12 @@ export default function MarksScreen(_props: TutorTabProps<'TutorMarks'>) {
                 <Text variant="caption" tone="muted" style={{ textAlign: 'center', paddingVertical: spacing.xl }}>No students enrolled in this batch</Text>
               ) : (
                 <View style={{ gap: spacing.md, marginTop: spacing.md }}>
-                  {students.map((s) => {
+                  {studentRows.visible.map((s) => {
                     const percentage = s.score !== null ? Math.round((s.score / (currentExam.total_marks || 100)) * 100) : null
                     const draft = editingScores[s.student_id] ?? (s.score === null ? '' : String(s.score))
                     return (
                       <View key={s.student_id} style={[styles.studentCard, { borderColor: colors.border, backgroundColor: colors.surface }]}>
-                        <Text variant="subheading">{s.full_name || 'No name'}</Text>
+                        <Text variant="subheading" numberOfLines={1}>{s.full_name || 'No name'}</Text>
                         <Text variant="small" tone="muted">{s.email}</Text>
                         <View style={[styles.row, { alignItems: 'flex-end', marginTop: spacing.sm }]}>
                           <View style={{ flex: 1 }}>
@@ -436,6 +438,7 @@ export default function MarksScreen(_props: TutorTabProps<'TutorMarks'>) {
                       </View>
                     )
                   })}
+                  <ShowMore remaining={studentRows.remaining} pageSize={studentRows.pageSize} onPress={studentRows.showMore} />
                 </View>
               )}
             </Card>

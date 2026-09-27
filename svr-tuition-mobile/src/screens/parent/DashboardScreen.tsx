@@ -102,7 +102,7 @@ export default function DashboardScreen({ navigation }: ParentTabProps<'ParentDa
         <View style={[styles.studentCard, { borderColor: colors.cardBorder, borderLeftColor: palette.amber[500], backgroundColor: isDark ? 'rgba(245,158,11,0.08)' : palette.amber[50] }]}>
           <View style={[styles.avatar, { backgroundColor: accent.primary }]}><Text variant="title" tone="inverse">{student.full_name?.[0]?.toUpperCase() || 'S'}</Text></View>
           <View style={{ flex: 1 }}>
-            <Text variant="heading">{student.full_name}</Text>
+            <Text variant="heading" numberOfLines={1}>{student.full_name}</Text>
             <Text variant="caption" tone="muted">{student.email}</Text>
           </View>
         </View>

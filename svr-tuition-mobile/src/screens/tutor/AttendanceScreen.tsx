@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Pressable, StyleSheet, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { AlertCircle, BellRing, Calendar, Check, Clock, MessageCircle, RefreshCcw, Save, Search, Users, X } from 'lucide-react-native'
-import { Button, Card, DateField, Input, LoadingState, Screen, Segmented, Select, Sheet, Text, useToast } from '../../components/ui'
+import { Button, Card, DateField, Input, LoadingState, Screen, Segmented, Select, Sheet, Text, useToast, ShowMore } from '../../components/ui'
 import { useAuth } from '../../auth/AuthProvider'
 import { isOnlineNow } from '../../hooks/useOnline'
 import { api } from '../../lib/api'
@@ -15,6 +15,7 @@ import { haptics } from '../../lib/haptics'
 import type { TutorScreenProps } from '../../navigation/types'
 import { palette, radius, spacing, TOUCH_TARGET, useTheme } from '../../theme'
 import type { AttendanceStatus, Batch, Profile } from '../../types/database'
+import { useWindowed } from '../../hooks/useWindowed'
 
 type StudentAttendance = { id: string; full_name: string | null; email: string; status: AttendanceStatus; phone?: string | null }
 type AttendanceFilter = 'all' | AttendanceStatus
@@ -61,6 +62,8 @@ export default function AttendanceScreen({ route }: TutorScreenProps<'TutorAtten
   const [lastSavedAt, setLastSavedAt] = useState<string | null>(null)
   const [pendingSync, setPendingSync] = useState(false)
   const [syncFailure, setSyncFailure] = useState(false)
+  // Rows already on the server for this batch+date. Zero rows + untouched roster = an all-absent day that was never saved.
+  const [serverRows, setServerRows] = useState(0)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
@@ -108,6 +111,7 @@ export default function AttendanceScreen({ route }: TutorScreenProps<'TutorAtten
     if (!profiles) { resetRoster([], {}, null); setLoading(false); return }
     const { data: existing } = await supabase.from('attendance').select('student_id, status').eq('batch_id', selectedBatch).eq('date', selectedDate)
     const attendanceMap = new Map((existing || []).map((a) => [a.student_id, a.status as AttendanceStatus]))
+    setServerRows(attendanceMap.size)
     const list: StudentAttendance[] = (profiles as Profile[])
       .map((p) => ({ id: p.id, full_name: p.full_name, email: p.email, status: attendanceMap.get(p.id) || 'absent', phone: p.father_phone || p.mother_phone || p.phone }))
       .sort((a, b) => (a.full_name || a.email).toLowerCase().localeCompare((b.full_name || b.email).toLowerCase()))
@@ -136,6 +140,7 @@ export default function AttendanceScreen({ route }: TutorScreenProps<'TutorAtten
       return (!q || name.includes(q) || s.email.toLowerCase().includes(q)) && (statusFilter === 'all' || s.status === statusFilter)
     })
   }, [searchQuery, statusFilter, students])
+  const rosterRows = useWindowed(filteredStudents)
   const filteredStudentIds = useMemo(() => filteredStudents.map((s) => s.id), [filteredStudents])
   const selectedStudentSet = useMemo(() => new Set(selectedStudentIds), [selectedStudentIds])
   const unsavedStudentIds = useMemo(() => students.filter((s) => initialStatusByStudent[s.id] !== s.status).map((s) => s.id), [initialStatusByStudent, students])
@@ -143,7 +148,7 @@ export default function AttendanceScreen({ route }: TutorScreenProps<'TutorAtten
   const allVisibleStudentsSelected = filteredStudentIds.length > 0 && filteredStudentIds.every((id) => selectedStudentSet.has(id))
   const selectedVisibleCount = filteredStudentIds.filter((id) => selectedStudentSet.has(id)).length
   const hasUnsavedChanges = unsavedStudentIds.length > 0
-  const canSave = hasUnsavedChanges || syncFailure
+  const canSave = hasUnsavedChanges || syncFailure || (students.length > 0 && serverRows === 0 && !pendingSync)
   const presentCount = students.filter((s) => s.status === 'present').length
   const lateCount = students.filter((s) => s.status === 'late').length
   const absentCount = students.filter((s) => s.status === 'absent').length
@@ -318,7 +323,7 @@ export default function AttendanceScreen({ route }: TutorScreenProps<'TutorAtten
               <View style={[styles.dashed, { borderColor: colors.border }]}><Text variant="caption" tone="muted" style={{ textAlign: 'center' }}>No students match the current search and status filters.</Text></View>
             ) : (
               <View style={{ gap: spacing.sm, marginTop: spacing.sm }}>
-                {filteredStudents.map((s) => {
+                {rosterRows.visible.map((s) => {
                   const isSelected = selectedStudentSet.has(s.id)
                   const isUnsaved = unsavedStudentSet.has(s.id)
                   const tone = STATUS_TONE[s.status]
@@ -343,6 +348,7 @@ export default function AttendanceScreen({ route }: TutorScreenProps<'TutorAtten
                     </View>
                   )
                 })}
+                <ShowMore remaining={rosterRows.remaining} pageSize={rosterRows.pageSize} onPress={rosterRows.showMore} />
               </View>
             )}
           </Card>

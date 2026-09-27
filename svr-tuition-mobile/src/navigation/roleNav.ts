@@ -123,9 +123,9 @@ export const ROLE_ROOT: Record<UserRole, 'Student' | 'Tutor' | 'Parent' | 'Admin
 export function screenForWebPath(path: string | null | undefined): { screen: string; params?: Record<string, unknown> } | null {
   if (!path) return null
   const clean = path.split('?')[0].replace(/\/+$/, '')
-  // Fee reminder push: '/student/payments?pay=<id>' opens the UPI app for that bill.
-  const payId = clean === '/student/payments' ? path.match(/[?&]pay=([0-9a-f-]{36})/i)?.[1] : undefined
-  if (payId) return { screen: 'StudentPayments', params: { payId } }
+  // Fee reminder push: '/student/payments?pay=<id>' opens the UPI app for that bill (parents get the same via roleTarget).
+  const payId = clean === '/student/payments' || clean === '/parent/payments' ? path.match(/[?&]pay=([0-9a-f-]{36})/i)?.[1] : undefined
+  if (payId) return clean === '/parent/payments' ? { screen: 'ParentTabs', params: { screen: 'ParentPayments', params: { payId } } } : { screen: 'StudentPayments', params: { payId } }
   const table: Record<string, { screen: string; params?: Record<string, unknown> }> = {
     '/student': { screen: 'StudentTabs', params: { screen: 'StudentDashboard' } },
     '/student/papers': { screen: 'StudentTabs', params: { screen: 'StudentPapers' } },
@@ -188,7 +188,24 @@ export function screenForWebPath(path: string | null | undefined): { screen: str
   if (enr) return { screen: 'AdminBatchEnrollments', params: { batchId: enr[1] } }
   const quiz = clean.match(/^\/student\/quizzes\/([^/]+)$/)
   if (quiz) return { screen: 'StudentQuizAttempt', params: { id: quiz[1] } }
-  const doubt = clean.match(/^\/(?:student|tutor|admin)\/doubts\/([^/]+)$/)
+  const doubt = clean.match(/^\/(?:student|tutor|admin|parent)\/doubts\/([^/]+)$/)
   if (doubt) return { screen: 'DoubtThread', params: { id: doubt[1] } }
+  return null
+}
+
+const ROLE_PATH = /^\/(student|tutor|parent|admin)(?:[/?]|$)/
+
+/**
+ * Resolve a web-style role path (notification `link`, push `url`, svrtuition://student/homework) for the signed-in role.
+ * Only the caller's own role tree is reachable; parents get the /parent twin of /student links (backend notifications
+ * are written with /student paths for the whole family).
+ */
+export function roleTarget(path: string | null | undefined, role: UserRole | null | undefined) {
+  if (!path || !role) return null
+  const p = path.startsWith('/') ? path : `/${path}`
+  const m = p.match(ROLE_PATH)
+  if (!m) return null
+  if (m[1] === role) return screenForWebPath(p)
+  if (role === 'parent' && m[1] === 'student') return screenForWebPath(p.replace(/^\/student/, '/parent'))
   return null
 }

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { FlatList, Pressable, StyleSheet, View } from 'react-native'
+import { listPerf } from '../../lib/device-tier'
 import { useNavigation } from '@react-navigation/native'
 import { Award, Bell, BellRing, CheckCheck, ChevronRight, Clock, FileText, MessageSquare, Search, Sparkles, X } from 'lucide-react-native'
 import { useAuth } from '../../auth/AuthProvider'
@@ -8,7 +9,7 @@ import { getTodayIST, getTomorrowIST, formatRelativeTime, formatDateTime } from 
 import { haptics } from '../../lib/haptics'
 import { palette, radius, spacing, useTheme } from '../../theme'
 import { Badge, Button, IconButton, Input, LoadingState, Screen, Segmented, Sheet, Text, useToast, ErrorState } from '../../components/ui'
-import { screenForWebPath } from '../../navigation/roleNav'
+import { roleTarget } from '../../navigation/roleNav'
 import type { UserRole } from '../../types/database'
 
 type Kind = 'message' | 'homework-due' | 'test-due' | 'result' | 'announcement' | 'general'
@@ -126,7 +127,7 @@ export default function NotificationsScreen() {
   const onItem = (item: NotificationItem) => {
     haptics.lightClick()
     setItems((list) => list.map((i) => (i.id === item.id ? { ...i, is_read: true } : i)))
-    const target = screenForWebPath(item.link)
+    const target = roleTarget(item.link, role)
     if (target) navigation.navigate(target.screen, target.params)
     else setDetail(item)
   }
@@ -166,6 +167,7 @@ export default function NotificationsScreen() {
           data={filtered}
           keyExtractor={(i) => i.id}
           contentContainerStyle={{ padding: spacing.lg, gap: spacing.sm, paddingBottom: 40 }}
+          {...listPerf}
           ListEmptyComponent={
             <View style={[styles.empty, { borderColor: colors.border, backgroundColor: colors.card }]}>
               <View style={[styles.chip, { backgroundColor: isDark ? 'rgba(99,102,241,0.2)' : palette.indigo[50], width: 56, height: 56, borderRadius: 20 }]}><Sparkles size={26} color={palette.indigo[500]} /></View>

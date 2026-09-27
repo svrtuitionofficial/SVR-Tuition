@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { Pressable, StyleSheet, View } from 'react-native'
 import { ArrowRight, Pencil, Plus, RotateCcw, Search, Trash2, UserCog, Users } from 'lucide-react-native'
-import { Badge, Button, Card, EmptyState, ErrorState, IconButton, Input, LoadingState, Screen, Sheet, Text, useToast } from '../../components/ui'
+import { Badge, Button, Card, EmptyState, ErrorState, IconButton, Input, LoadingState, Screen, Sheet, ShowMore, Text, useToast } from '../../components/ui'
+import { useWindowed } from '../../hooks/useWindowed'
 import { CheckRow } from './components/CheckRow'
 import { useAsyncData } from '../../hooks/useAsyncData'
 import { api } from '../../lib/api'
@@ -84,6 +85,7 @@ export default function BatchesScreen({ navigation }: AdminTabProps<'AdminBatche
     const term = q.trim().toLowerCase()
     return batches.filter((b) => !term || b.name.toLowerCase().includes(term) || (b.subject || '').toLowerCase().includes(term))
   }, [batches, q])
+  const rows = useWindowed(filtered)
 
   const filteredStudents = useMemo(() => {
     const term = sq.trim().toLowerCase()
@@ -176,10 +178,10 @@ export default function BatchesScreen({ navigation }: AdminTabProps<'AdminBatche
 
       {loading && !data ? <LoadingState label="Loading..." /> : error && !data ? <ErrorState error={error} onRetry={refetch} /> : filtered.length === 0 ? (
         <EmptyState title="No batches found" />
-      ) : filtered.map((b) => (
+      ) : rows.visible.map((b) => (
         <Card key={b.id} style={{ opacity: b.is_active ? 1 : 0.6 }}>
           <View style={styles.rowBetween}>
-            <Text variant="heading" style={{ flex: 1 }}>{b.name}</Text>
+            <Text variant="heading" style={{ flex: 1 }} numberOfLines={1}>{b.name}</Text>
             <Badge label={b.is_active ? 'Active' : 'Inactive'} tone={b.is_active ? 'success' : 'destructive'} />
           </View>
           <Text variant="caption" style={{ color: indigo }}>Standard: {b.subject}</Text>
@@ -197,6 +199,7 @@ export default function BatchesScreen({ navigation }: AdminTabProps<'AdminBatche
           </View>
         </Card>
       ))}
+      <ShowMore remaining={rows.remaining} pageSize={rows.pageSize} onPress={rows.showMore} />
 
       <Sheet visible={wizardOpen} onClose={closeWizard} title={editing ? 'Edit Batch' : 'Create New Batch'} subtitle={`Step ${step} of 4 · ${STEPS[step - 1]}`}
         footer={

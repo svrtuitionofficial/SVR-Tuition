@@ -3,8 +3,9 @@
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { useEffect, useState } from 'react'
 import { Copy, X } from 'lucide-react'
-import { UPI_CONFIG } from '@/lib/upi-payment'
+import { loadUpiConfig, UPI_CONFIG } from '@/lib/upi-payment'
 import { toast } from 'sonner'
 
 interface PaymentConfirmationModalProps {
@@ -40,6 +41,18 @@ export function PaymentConfirmationModal({
   onPaidAmountChange,
   onPaidAtChange,
 }: PaymentConfirmationModalProps) {
+  const [upiId, setUpiId] = useState(UPI_CONFIG.merchantId)
+
+  useEffect(() => {
+    let active = true
+    loadUpiConfig().then((config) => {
+      if (active) setUpiId(config.merchantId)
+    })
+    return () => {
+      active = false
+    }
+  }, [])
+
   if (!open) {
     return null
   }
@@ -74,7 +87,7 @@ export function PaymentConfirmationModal({
           <div className="flex items-center justify-between rounded-xl border border-primary/20 bg-primary/5 p-3 text-xs">
             <div>
               <span className="text-muted-foreground">Tuition UPI ID: </span>
-              <span className="font-mono font-semibold text-foreground">{UPI_CONFIG.merchantId}</span>
+              <span className="font-mono font-semibold text-foreground">{upiId}</span>
             </div>
             <Button
               type="button"
@@ -82,7 +95,7 @@ export function PaymentConfirmationModal({
               size="sm"
               className="h-7 px-2 text-xs"
               onClick={() => {
-                navigator.clipboard.writeText(UPI_CONFIG.merchantId)
+                navigator.clipboard.writeText(upiId)
                 toast.success('UPI ID copied to clipboard!')
               }}
             >

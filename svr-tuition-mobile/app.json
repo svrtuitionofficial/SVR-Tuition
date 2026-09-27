@@ -12,12 +12,16 @@
       "bundleIdentifier": "com.svrtuition.app",
       "infoPlist": {
         "CADisableMinimumFrameDurationOnPhone": true,
-        "ITSAppUsesNonExemptEncryption": false
+        "ITSAppUsesNonExemptEncryption": false,
+        "UIBackgroundModes": [
+          "processing"
+        ]
       }
     },
     "android": {
       "package": "com.svrtuition.app",
       "versionCode": 11,
+      "googleServicesFile": "./google-services.json",
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#040402"
@@ -117,13 +121,23 @@
             "networkInspector": false
           }
         }
-      ]
+      ],
+      "expo-background-task"
     ],
     "extra": {
       "eas": {
         "projectId": "cea35bea-f41e-488f-8bb4-07434bb6c21f"
       }
     },
-    "owner": "svrtuition"
+    "owner": "svrtuition",
+    "runtimeVersion": {
+      "policy": "fingerprint"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/cea35bea-f41e-488f-8bb4-07434bb6c21f",
+      "enabled": true,
+      "checkAutomatically": "ON_LOAD",
+      "fallbackToCacheTimeout": 0
+    }
   }
 }

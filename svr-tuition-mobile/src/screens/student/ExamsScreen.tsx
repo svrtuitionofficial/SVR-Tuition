@@ -80,7 +80,7 @@ export default function ExamsScreen(_: StudentScreenProps<'StudentExams'>) {
                       {school ? <School size={20} color={palette.green[600]} /> : <BookOpen size={20} color={palette.indigo[600]} />}
                     </View>
                     <View style={{ flex: 1, gap: 2 }}>
-                      <Text variant="subheading" style={{ fontWeight: '700' }}>{e.name}</Text>
+                      <Text variant="subheading" style={{ fontWeight: '700' }} numberOfLines={2}>{e.name}</Text>
                       <Text variant="small" tone="muted">{e.batch?.name} - {e.batch?.subject}</Text>
                       <Text variant="small" tone="muted">{new Date(e.exam_date).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}</Text>
                       {e.start_time ? <View style={styles.row}><Clock size={12} color={colors.mutedForeground} /><Text variant="small" tone="muted">{formatTime12h(e.start_time)} - {formatTime12h(e.end_time)}</Text></View> : null}

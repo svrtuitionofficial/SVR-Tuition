@@ -58,10 +58,10 @@ export default function BatchesScreen({ navigation }: TutorScreenProps<'TutorBat
         <Text variant="caption" tone="muted">Batches assigned to you for teaching</Text>
       </View>
       {loading && !data ? <SkeletonList count={3} /> : error && !data ? <ErrorState error={error} onRetry={refetch} /> : !data?.length ? (
-        <EmptyState title="No batches assigned yet" description="Contact admin to get assigned to batches" icon={<Calendar size={26} color={colors.mutedForeground} />} />
+        <EmptyState title="No batches assigned yet" description="Contact admin to get assigned to batches" icon={<Calendar size={26} color={colors.mutedForeground} />} action={() => navigation.navigate('Contact' as never)} actionLabel="Contact admin" />
       ) : data.map((b) => (
         <Card key={b.id}>
-          <Text variant="heading">{b.name}</Text>
+          <Text variant="heading" numberOfLines={1}>{b.name}</Text>
           <Text variant="caption" tone="primary">{b.subject}</Text>
           {b.description ? <Text variant="caption" tone="muted" style={{ marginTop: 4 }}>{b.description}</Text> : null}
           <View style={[styles.row, { marginTop: spacing.md }]}><Users size={16} color={colors.mutedForeground} /><Text variant="caption">{b.student_count} students</Text></View>

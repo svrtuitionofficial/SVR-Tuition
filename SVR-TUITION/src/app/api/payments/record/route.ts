@@ -5,7 +5,9 @@ import { sanitizeInput, sanitizeDescription, sanitizeUrl } from '@/lib/sanitize'
 import { logPaymentTransactionEvent } from '@/lib/google-events';
 import { runSync } from '@/lib/sheets-sync';
 import { isGoogleConfigured } from '@/lib/google-auth';
-import { isPaidLikePaymentStatus, normalizeAdminRecordStatus } from '@/lib/payment-status';
+import { tutorManagesStudent } from '@/lib/tutor-scope';
+import { isPaidLikePaymentStatus, normalizeAdminRecordStatus, normalizeVerificationStatus } from '@/lib/payment-status';
+import { parsePaidAt } from '@/lib/date-utils';
 
 /**
  * Payment recording endpoint
@@ -183,14 +185,8 @@ export async function POST(request: NextRequest) {
     const nowIso = new Date().toISOString();
     const isPaidLikeStatus = isPaidLikePaymentStatus(finalStatus);
 
-    // Optional collection date (YYYY-MM-DD) and GPay screenshot URL from staff.
-    const paidAtInput = typeof body.paidAt === 'string' ? body.paidAt.trim() : '';
-    const paidAtDate = /^\d{4}-\d{2}-\d{2}$/.test(paidAtInput) ? new Date(`${paidAtInput}T12:00:00+05:30`) : null;
-    const paidAtIso = isPaidLikeStatus
-      ? paidAtDate && !Number.isNaN(paidAtDate.getTime()) && paidAtDate.getTime() <= Date.now()
-        ? paidAtDate.toISOString()
-        : nowIso
-      : null;
+    // Optional collection date (YYYY-MM-DD or full ISO) and GPay screenshot URL from staff.
+    const paidAtIso = isPaidLikeStatus ? parsePaidAt(body.paidAt) ?? nowIso : null;
     const proofUrl = isStaff ? sanitizeUrl(typeof body.proofUrl === 'string' ? body.proofUrl : null) : null;
 
     // Generate a unique reference ID
@@ -447,10 +443,36 @@ export async function PATCH(request: NextRequest) {
       );
     }
 
-    // Tutors may only edit their own unverified entries within 24h (RLS enforces the same).
+    const { data: existingPayment } = await supabase
+      .from('payments')
+      .select('status, paid_at, student_id')
+      .eq('id', paymentId)
+      .maybeSingle();
+
+    if (!existingPayment) {
+      return NextResponse.json({ error: 'Payment not found' }, { status: 404 });
+    }
+
+    // Tutors manage fee entries (any age, verified or not) for students in their own batches, and may
+    // approve/reject pending submissions. Admin-only: moving an entry to another student, marking a settled
+    // entry failed/refunded, and deleting. RLS + the guard_tutor_payment_update trigger enforce the same.
+    // A tutor re-sending the entry's current status is a plain edit, not a status change.
+    const tutorStatusChange =
+      role === 'tutor' &&
+      requestedStatus !== undefined &&
+      requestedStatus !== null &&
+      normalizeAdminRecordStatus(requestedStatus) !== existingPayment.status;
+
     if (role === 'tutor') {
-      const editable = await tutorEditableEntry(supabase, paymentId, user.id);
-      if (!editable.ok) return NextResponse.json({ error: editable.error }, { status: editable.status });
+      if (!(await tutorManagesStudent(supabase, user.id, existingPayment.student_id))) {
+        return NextResponse.json({ error: 'Student is not enrolled in one of your batches' }, { status: 403 });
+      }
+      if (tutorStatusChange) {
+        const next = normalizeVerificationStatus(requestedStatus);
+        if (existingPayment.status !== 'pending' || !next) {
+          return NextResponse.json({ error: 'Tutors can only approve or reject pending payments. Ask admin for other status changes.' }, { status: 403 });
+        }
+      }
     }
 
     const updates: any = {};
@@ -462,9 +484,17 @@ export async function PATCH(request: NextRequest) {
     if (transactionId !== undefined) updates.transaction_id = transactionId ? sanitizeInput(transactionId) : null;
     if (description !== undefined) updates.description = description ? sanitizeDescription(description) : null;
     if (typeof body.proofUrl === 'string' || body.proofUrl === null) updates.proof_url = sanitizeUrl(body.proofUrl);
-    if (typeof body.paidAt === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.paidAt)) {
-      const d = new Date(`${body.paidAt}T12:00:00+05:30`);
-      if (!Number.isNaN(d.getTime()) && d.getTime() <= Date.now()) updates.paid_at = d.toISOString();
+    const paidAtOverride = parsePaidAt(body.paidAt);
+    if (paidAtOverride) updates.paid_at = paidAtOverride;
+
+    if (tutorStatusChange) {
+      // Approval (pending → paid) or rejection (pending → failed), stamped with the approving tutor.
+      const next = normalizeVerificationStatus(requestedStatus)!;
+      const nowIso = new Date().toISOString();
+      updates.status = next;
+      updates.verified_by = user.id;
+      updates.verified_at = nowIso;
+      if (next === 'paid') updates.paid_at = paidAtOverride ?? existingPayment.paid_at ?? nowIso;
     }
 
     if (requestedStatus !== undefined && role === 'admin') {
@@ -476,11 +506,13 @@ export async function PATCH(request: NextRequest) {
         );
       }
       updates.status = normalizedStatus;
-      
-      const isPaidLikeStatus = isPaidLikePaymentStatus(normalizedStatus);
-      if (isPaidLikeStatus) {
-        // Only set these if not already set, or if we want to update the verification time
-        updates.paid_at = new Date().toISOString();
+
+      // Stamp payment/verification times only on an actual transition into paid, otherwise
+      // editing a description would move paid_at (and the verification time) to today.
+      const becomesPaid =
+        isPaidLikePaymentStatus(normalizedStatus) && !isPaidLikePaymentStatus(existingPayment.status);
+      if (becomesPaid) {
+        updates.paid_at = paidAtOverride ?? existingPayment.paid_at ?? new Date().toISOString();
         updates.verified_by = user.id;
         updates.verified_at = new Date().toISOString();
       }
@@ -505,7 +537,7 @@ export async function PATCH(request: NextRequest) {
 
     await logPaymentTransactionEvent({
       event: 'payment_updated',
-      source: role === 'admin' ? 'admin_edit' : 'tutor_manual',
+      source: role === 'admin' ? 'admin_edit' : updates.status ? 'tutor_verify' : 'tutor_manual',
       paymentId: payment.id,
       studentId: payment.student_id,
       paidBy: payment.paid_by,
@@ -546,29 +578,8 @@ export async function PATCH(request: NextRequest) {
   }
 }
 
-const TUTOR_EDIT_WINDOW_MS = 24 * 60 * 60 * 1000;
-
-async function tutorEditableEntry(
-  supabase: NonNullable<Awaited<ReturnType<typeof createClient>>>,
-  paymentId: string,
-  tutorId: string
-): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
-  const { data: existing } = await supabase
-    .from('payments')
-    .select('id, paid_by, verified_by, created_at')
-    .eq('id', paymentId)
-    .maybeSingle();
-  if (!existing) return { ok: false, status: 404, error: 'Payment not found' };
-  if (existing.paid_by !== tutorId) return { ok: false, status: 403, error: 'You can only change entries you recorded' };
-  if (existing.verified_by) return { ok: false, status: 403, error: 'Entry already verified by admin' };
-  if (Date.now() - new Date(existing.created_at).getTime() > TUTOR_EDIT_WINDOW_MS) {
-    return { ok: false, status: 403, error: 'Entries can only be changed within 24 hours. Ask admin.' };
-  }
-  return { ok: true };
-}
-
 /**
- * Delete a payment record. Admin: any. Tutor: own unverified entry within 24h (undo).
+ * Delete a payment record. Admin only: tutors correct entries by editing them.
  */
 export async function DELETE(request: NextRequest) {
   try {
@@ -583,18 +594,13 @@ export async function DELETE(request: NextRequest) {
 
     const { data: profile } = await supabase.from('profiles').select('role').eq('id', user.id).single();
     const role = profile?.role;
-    if (role !== 'admin' && role !== 'tutor') {
-      return NextResponse.json({ error: 'Admin access required' }, { status: 403 });
+    if (role !== 'admin') {
+      return NextResponse.json({ error: 'Only admin can delete payment records. Edit the entry instead.' }, { status: 403 });
     }
 
     const paymentId = new URL(request.url).searchParams.get('paymentId');
     if (!paymentId) {
       return NextResponse.json({ error: 'paymentId is required' }, { status: 400 });
-    }
-
-    if (role === 'tutor') {
-      const editable = await tutorEditableEntry(supabase, paymentId, user.id);
-      if (!editable.ok) return NextResponse.json({ error: editable.error }, { status: editable.status });
     }
 
     const { data: deleted, error } = await supabase

@@ -4,7 +4,8 @@ import { useNavigation } from '@react-navigation/native'
 import { Bell, BookOpen, ChevronRight, FileText, MessageSquare, Sparkles } from 'lucide-react-native'
 import { Tap, Text } from '../ui'
 import { palette, radius, shadow, spacing, useTheme } from '../../theme'
-import { screenForWebPath } from '../../navigation/roleNav'
+import { roleTarget } from '../../navigation/roleNav'
+import { useAuth } from '../../auth/AuthProvider'
 
 export type QuickNotificationItem = {
   id: string
@@ -44,6 +45,7 @@ function kindStyle(kind?: string | null) {
 export function QuickNotificationsPanel({ items }: { items: QuickNotificationItem[] }) {
   const { colors, isDark } = useTheme()
   const navigation = useNavigation<any>()
+  const { role } = useAuth()
   const [visible, setVisible] = useState(PAGE_SIZE)
 
   if (items.length === 0) {
@@ -68,7 +70,7 @@ export function QuickNotificationsPanel({ items }: { items: QuickNotificationIte
     <View style={{ gap: spacing.sm }}>
       {shown.map((n) => {
         const { Icon, color } = kindStyle(n.kind)
-        const target = screenForWebPath(n.link)
+        const target = roleTarget(n.link, role)
         const isUnread = n.is_read === false
 
         const handlePress = () => {

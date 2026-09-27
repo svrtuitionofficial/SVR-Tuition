@@ -100,7 +100,7 @@ export default function QuestionPapersScreen(_props: AdminScreenProps<'AdminQues
             <View key={a.id} style={[styles.row, i < data.assignments.length - 1 && { borderBottomWidth: StyleSheet.hairlineWidth, borderColor: colors.border }]}>
               <View style={[styles.icon, { backgroundColor: isDark ? 'rgba(99,102,241,0.2)' : palette.indigo[50] }]}><Folder size={18} color={indigo} /></View>
               <View style={{ flex: 1 }}>
-                <Text variant="subheading">{a.folder?.name || 'Untitled Folder'}</Text>
+                <Text variant="subheading" numberOfLines={1}>{a.folder?.name || 'Untitled Folder'}</Text>
                 <View style={styles.assigned}>
                   {a.batch ? <><Users size={14} color={amber} /><Text variant="small" style={{ color: amber }}>Batch: {a.batch.name}</Text></> : <><User size={14} color={emerald} /><Text variant="small" style={{ color: emerald }}>{a.student?.full_name || 'Student'}</Text></>}
                 </View>

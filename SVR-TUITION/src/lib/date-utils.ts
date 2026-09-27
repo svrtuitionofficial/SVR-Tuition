@@ -218,3 +218,18 @@ export function isValidDateString(value: unknown): value is string {
     date.getUTCDate() === d
   )
 }
+
+/**
+ * Normalises a payment collection date. Accepts `YYYY-MM-DD` (pinned to noon IST so the stored day
+ * cannot drift across a timezone boundary) or a full ISO timestamp, which is what the mobile apps
+ * send. Returns null when the value is missing, unparseable or in the future.
+ */
+export function parsePaidAt(raw: unknown): string | null {
+  const input = typeof raw === 'string' ? raw.trim() : ''
+  if (!input) return null
+
+  const date = ISO_DATE_REGEX.test(input) ? new Date(`${input}T12:00:00+05:30`) : new Date(input)
+  if (Number.isNaN(date.getTime()) || date.getTime() > Date.now()) return null
+
+  return date.toISOString()
+}

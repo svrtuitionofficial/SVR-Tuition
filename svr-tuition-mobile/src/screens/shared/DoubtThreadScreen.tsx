@@ -3,6 +3,7 @@ import { StyleSheet, View } from 'react-native'
 import { CheckCircle2, Paperclip, RotateCcw, Send, X } from 'lucide-react-native'
 import { Badge, Button, Card, ErrorState, IconButton, Input, LoadingState, Screen, Text, useToast } from '../../components/ui'
 import { useAuth } from '../../auth/AuthProvider'
+import { chatRestriction } from '../../auth/roles'
 import { useAsyncData } from '../../hooks/useAsyncData'
 import { supabase } from '../../lib/supabase'
 import { api } from '../../lib/api'
@@ -49,6 +50,8 @@ export default function DoubtThreadScreen({ route }: NativeStackScreenProps<Shar
 
   const send = async () => {
     if (!doubt || (!text.trim() && !file)) return
+    const restricted = chatRestriction(profile)
+    if (restricted) { toast.error(restricted); return }
     setSending(true)
     try {
       const upload = file ? await uploadFile(file, 'chat_attachment', `doubts/${doubt.student_id}`) : null

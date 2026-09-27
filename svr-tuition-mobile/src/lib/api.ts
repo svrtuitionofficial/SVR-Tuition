@@ -1,21 +1,8 @@
 import { ENV } from './env'
 import { getAccessToken } from './supabase'
+import { ApiError, withRetry } from './retry'
 
-export class ApiError extends Error {
-  status: number
-  body: unknown
-  constructor(status: number, message: string, body?: unknown) {
-    super(message)
-    this.status = status
-    this.body = body
-  }
-}
-
-export function isNetworkError(err: unknown): boolean {
-  if (err instanceof ApiError) return false
-  const msg = err instanceof Error ? err.message : String(err)
-  return /network request failed|failed to fetch|timeout|abort/i.test(msg)
-}
+export { ApiError, isNetworkError, isTransientError, withRetry } from './retry'
 
 type Options = {
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
@@ -28,11 +15,10 @@ type Options = {
 /**
  * Calls the existing Next.js API routes on the deployed backend with the
  * Supabase access token as a Bearer header (replaces browser cookie auth).
+ * GET is retried on transient failure; writes are not (the offline queue owns write replay).
  */
 export async function api<T = unknown>(path: string, opts: Options = {}): Promise<T> {
   const token = await getAccessToken()
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 30000)
   const headers: Record<string, string> = { Accept: 'application/json', ...(opts.headers ?? {}) }
   if (token) headers.Authorization = `Bearer ${token}`
   let body: BodyInit | undefined
@@ -41,30 +27,33 @@ export async function api<T = unknown>(path: string, opts: Options = {}): Promis
     headers['Content-Type'] = 'application/json'
     body = JSON.stringify(opts.body)
   }
-  try {
-    const res = await fetch(`${ENV.apiUrl}${path}`, {
-      method: opts.method ?? (body ? 'POST' : 'GET'),
-      headers,
-      body,
-      signal: controller.signal,
-    })
-    const contentType = res.headers.get('content-type') || ''
-    const text = await res.text()
+  const method = opts.method ?? (body ? 'POST' : 'GET')
 
-    if (contentType.includes('text/html') || text.trim().startsWith('<!DOCTYPE') || text.trim().startsWith('<html')) {
-      throw new ApiError(res.status || 500, 'Received HTML response instead of JSON from API', { htmlPreview: text.slice(0, 120) })
-    }
+  const request = async (): Promise<T> => {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 30000)
+    try {
+      const res = await fetch(`${ENV.apiUrl}${path}`, { method, headers, body, signal: controller.signal })
+      const contentType = res.headers.get('content-type') || ''
+      const text = await res.text()
 
-    let json: any = null
-    try { json = text ? JSON.parse(text) : null } catch { json = text }
-    if (!res.ok) {
-      const message = (json && typeof json === 'object' && (json.error || json.message)) || `Request failed (${res.status})`
-      throw new ApiError(res.status, String(message), json)
+      if (contentType.includes('text/html') || text.trim().startsWith('<!DOCTYPE') || text.trim().startsWith('<html')) {
+        throw new ApiError(res.status || 500, 'Received HTML response instead of JSON from API', { htmlPreview: text.slice(0, 120) })
+      }
+
+      let json: any = null
+      try { json = text ? JSON.parse(text) : null } catch { json = text }
+      if (!res.ok) {
+        const message = (json && typeof json === 'object' && (json.error || json.message)) || `Request failed (${res.status})`
+        throw new ApiError(res.status, String(message), json)
+      }
+      return json as T
+    } finally {
+      clearTimeout(timer)
     }
-    return json as T
-  } finally {
-    clearTimeout(timer)
   }
+
+  return method === 'GET' ? withRetry(request) : request()
 }
 
 /** Check if a URL has the exact same origin as the configured API URL to prevent token leakage */

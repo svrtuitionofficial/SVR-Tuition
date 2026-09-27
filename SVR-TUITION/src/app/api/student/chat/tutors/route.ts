@@ -8,6 +8,9 @@ type TutorSummary = {
   full_name: string | null
   email: string
   role: string
+  avatar_url: string | null
+  show_read_receipts: boolean
+  show_online_status: boolean
 }
 
 function buildFallbackTutors(
@@ -28,6 +31,9 @@ function buildFallbackTutors(
         full_name: `Tutor ${index + 1}`,
         email: 'Assigned tutor',
         role: 'tutor',
+        avatar_url: null,
+        show_read_receipts: true,
+        show_online_status: true,
       }
     })
     .sort((a, b) => (a.full_name || '').localeCompare(b.full_name || ''))
@@ -96,7 +102,7 @@ export async function GET() {
   if (readClient) {
     const { data: tutors, error: tutorError } = await readClient
       .from('profiles')
-      .select('id, full_name, email, role')
+      .select('id, full_name, email, role, avatar_url, show_read_receipts, show_online_status')
       .in('id', tutorIds)
       .eq('role', 'tutor')
       .eq('is_active', true)
@@ -110,7 +116,7 @@ export async function GET() {
 
   const { data: visibleTutors } = await supabase
     .from('profiles')
-    .select('id, full_name, email, role')
+    .select('id, full_name, email, role, avatar_url, show_read_receipts, show_online_status')
     .in('id', tutorIds)
     .order('full_name', { ascending: true })
 

@@ -101,7 +101,7 @@ export default function HomeworkSubmissionsScreen({ route }: TutorScreenProps<'T
           <View style={styles.row}>
             <Avatar name={sub.student?.full_name} email={sub.student?.email} size={40} />
             <View style={{ flex: 1 }}>
-              <Text variant="subheading">{sub.student?.full_name || 'Unknown'}</Text>
+              <Text variant="subheading" numberOfLines={1}>{sub.student?.full_name || 'Unknown'}</Text>
               <Text variant="small" tone="muted">{sub.student?.email}</Text>
               <Text variant="small" tone="muted">Submitted: {new Date(sub.submitted_at).toLocaleString()}</Text>
             </View>

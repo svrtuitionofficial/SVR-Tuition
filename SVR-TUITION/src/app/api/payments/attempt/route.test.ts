@@ -268,7 +268,7 @@ describe('POST /api/payments/attempt', () => {
     expect(updateSpy).not.toHaveBeenCalled()
   })
 
-  it('marks payment as paid, logs event, and triggers sheet sync when Google is configured', async () => {
+  it('records the submission as pending (admin verifies later), logs the event and syncs sheets', async () => {
     const { updateSpy, feeStatusUpsertSpy, paymentEventsInsertSpy } = setupRouteMocks()
 
     vi.mocked(sanitizeInput).mockReturnValue('UTR-SANITIZED')
@@ -285,32 +285,29 @@ describe('POST /api/payments/attempt', () => {
 
     expect(response.status).toBe(200)
     expect(payload.success).toBe(true)
-    expect(payload.attempt.status).toBe('paid')
+    expect(payload.attempt.status).toBe('pending')
     expect(payload.attempt.transactionId).toBe('UTR-SANITIZED')
     expect(payload.attempt.amountPaid).toBe(5500)
     expect(payload.attempt.paidAt).toBe('2026-03-29T09:10:11.000Z')
 
     expect(updateSpy).toHaveBeenCalledWith(expect.objectContaining({
       amount: 5500,
-      status: 'paid',
+      status: 'pending',
       transaction_id: 'UTR-SANITIZED',
       payment_method: 'upi',
       paid_at: '2026-03-29T09:10:11.000Z',
+      paid_by: 'student-1',
     }))
+    expect(updateSpy.mock.calls[0][0]).not.toHaveProperty('verified_by')
+    expect(updateSpy.mock.calls[0][0]).not.toHaveProperty('verified_at')
 
-    expect(feeStatusUpsertSpy).toHaveBeenCalledWith(
-      expect.objectContaining({
-        student_id: 'student-1',
-        paid: true,
-        payment_id: 'payment-1',
-      }),
-      expect.objectContaining({ onConflict: 'student_id,month,year' })
-    )
+    // fee_status only flips to paid on admin verification (/api/payments/verify).
+    expect(feeStatusUpsertSpy).not.toHaveBeenCalled()
 
     expect(paymentEventsInsertSpy).toHaveBeenCalledWith(expect.objectContaining({
       payment_id: 'payment-1',
       event_type: 'payment_attempt',
-      new_status: 'paid',
+      new_status: 'pending',
       amount_change: 5500,
       created_by: 'student-1',
     }))
@@ -319,12 +316,35 @@ describe('POST /api/payments/attempt', () => {
       event: 'payment_attempt',
       paymentId: 'payment-1',
       amountPaise: 5500,
-      status: 'paid',
+      status: 'pending',
       transactionId: 'UTR-SANITIZED',
     }))
 
     expect(runSync).toHaveBeenCalledTimes(2)
     expect(runSync).toHaveBeenCalledWith('payments')
     expect(runSync).toHaveBeenCalledWith('dashboard')
+  })
+
+  it('persists the uploaded proof and leaves proof_url untouched when none is sent', async () => {
+    const withProof = setupRouteMocks()
+    await POST(makeRequest({
+      paymentId: 'payment-1',
+      transactionId: 'UTR-1',
+      amountPaid: 5000,
+      proofUrl: 'https://example.test/proof.jpg',
+    }))
+    expect(withProof.updateSpy).toHaveBeenCalledWith(expect.objectContaining({
+      proof_url: 'https://example.test/proof.jpg',
+    }))
+
+    vi.clearAllMocks()
+    vi.mocked(sanitizeInput).mockImplementation((value: string | null | undefined) => value || '')
+    const withoutProof = setupRouteMocks()
+    await POST(makeRequest({
+      paymentId: 'payment-1',
+      transactionId: 'UTR-1',
+      amountPaid: 5000,
+    }))
+    expect(withoutProof.updateSpy.mock.calls[0][0]).not.toHaveProperty('proof_url')
   })
 })
