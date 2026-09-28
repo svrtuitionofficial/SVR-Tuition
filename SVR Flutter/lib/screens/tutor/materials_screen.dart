@@ -8,7 +8,7 @@ import '../../components/timings/daily_timings_workspace.dart' show DashedBox;
 import '../../core/api.dart';
 import '../../core/supabase.dart';
 import '../../hooks/use_async_data.dart';
-import '../../hooks/use_windowed.dart';
+import '../../hooks/use_paged_query.dart';
 import '../../lib/confirm.dart';
 import '../../lib/date_utils.dart' show formatRelativeTime;
 import '../../lib/file_validation.dart' show PickedFile;
@@ -28,16 +28,6 @@ class _BatchLite {
   _Row toJson() => {'id': id, 'name': name, 'subject': subject};
 }
 
-class _Data {
-  final List<_BatchLite> batches;
-  final List<BatchMaterial> materials;
-  const _Data({required this.batches, required this.materials});
-  _Row toJson() => {'batches': batches.map((b) => b.toJson()).toList(), 'materials': materials.map((m) => m.toJson()).toList()};
-  factory _Data.fromJson(_Row j) => _Data(
-        batches: ((j['batches'] as List?) ?? const []).whereType<Map>().map(_BatchLite.fromJson).toList(),
-        materials: ((j['materials'] as List?) ?? const []).whereType<Map>().map((m) => BatchMaterial.fromJson(Map<String, dynamic>.from(m))).toList(),
-      );
-}
 
 /// Port of `src/screens/tutor/MaterialsScreen.tsx`.
 class TutorMaterialsScreen extends HookConsumerWidget {
@@ -51,7 +41,7 @@ class TutorMaterialsScreen extends HookConsumerWidget {
     final uid = ref.watch(profileProvider.select((p) => p!.id));
     final batchFilter = useState((batchId ?? '').isNotEmpty ? batchId! : 'all');
 
-    final q = useAsyncData<_Data>(
+    final q = useAsyncData<List<_BatchLite>>(
       () async {
         final links = await supabase.from('batch_tutors').select('batches:batch_id(id, name, subject, is_active)').eq('tutor_id', uid);
         final batches = <_BatchLite>[];
@@ -61,29 +51,47 @@ class TutorMaterialsScreen extends HookConsumerWidget {
           if (b == null || b['is_active'] != true) continue;
           batches.add(_BatchLite.fromJson(b));
         }
-        if (batches.isEmpty) return const _Data(batches: [], materials: []);
-        final materials = await supabase.from('batch_materials').select().inFilter('batch_id', batches.map((b) => b.id).toList()).order('created_at', ascending: false).limit(200);
-        return _Data(batches: batches, materials: materials.map(BatchMaterial.fromJson).toList());
+        return batches;
       },
-      cacheKey: 'tutor-materials:$uid',
+      cacheKey: 'tutor-materials-batches:$uid',
       keys: [uid],
-      encode: (d) => d.toJson(),
-      decode: (j) => _Data.fromJson(Map<String, dynamic>.from(j as Map)),
+      encode: (list) => [for (final b in list) b.toJson()],
+      decode: (j) => [for (final m in (j as List).whereType<Map>()) _BatchLite.fromJson(m)],
     );
-    final data = q.data;
+    final batchList = q.data;
 
-    final batchMap = useMemoized(() => {for (final b in data?.batches ?? const <_BatchLite>[]) b.id: b}, [data]);
+    final batchMap = useMemoized(() => {for (final b in batchList ?? const <_BatchLite>[]) b.id: b}, [batchList]);
     // A deep link can carry a batch this tutor is not linked to; leaving the filter on it shows
     // "Nothing shared yet" with no way back.
     useEffect(() {
-      if (data != null && batchFilter.value != 'all' && !batchMap.containsKey(batchFilter.value)) batchFilter.value = 'all';
+      if (batchList != null && batchFilter.value != 'all' && !batchMap.containsKey(batchFilter.value)) batchFilter.value = 'all';
       return null;
-    }, [batchMap, data]);
-    final list = useMemoized(() => (data?.materials ?? const <BatchMaterial>[]).where((m) => batchFilter.value == 'all' || m.batchId == batchFilter.value).toList(), [data, batchFilter.value]);
-    final rows = useWindowed(list);
+    }, [batchMap, batchList]);
+    // Server-side paging and batch filter: every file stays reachable (the old single query stopped at 200).
+    final batchIdsKey = batchMap.keys.join(',');
+    final filterId = batchFilter.value != 'all' && batchMap.containsKey(batchFilter.value) ? batchFilter.value : null;
+    final paged = usePagedQuery<BatchMaterial>(
+      (page) async {
+        final rows = await supabase
+            .from('batch_materials')
+            .select()
+            .inFilter('batch_id', filterId != null ? [filterId] : batchMap.keys.toList())
+            .order('created_at', ascending: false)
+            .range(page.from, page.to);
+        return rows.map(BatchMaterial.fromJson).toList();
+      },
+      cacheKey: 'tutor-materials:$uid:${filterId ?? 'all'}',
+      keys: [batchIdsKey, filterId],
+      enabled: batchMap.isNotEmpty,
+      idOf: (m) => m.id,
+      decodeItem: (j) => BatchMaterial.fromJson(Map<String, dynamic>.from(j as Map)),
+      encodeItem: (m) => m.toJson(),
+    );
+    final list = paged.items;
+    Future<void> reload() => paged.refetch();
 
     void openUpload() {
-      final batches = data?.batches ?? const <_BatchLite>[];
+      final batches = batchList ?? const <_BatchLite>[];
       showAppSheet<void>(
         context,
         title: 'Upload material',
@@ -94,7 +102,7 @@ class TutorMaterialsScreen extends HookConsumerWidget {
           batches: batches,
           batchMap: batchMap,
           initialBatchId: batchFilter.value != 'all' ? batchFilter.value : (batches.firstOrNull?.id ?? ''),
-          onSaved: q.refetch,
+          onSaved: reload,
         ),
       );
     }
@@ -108,7 +116,9 @@ class TutorMaterialsScreen extends HookConsumerWidget {
         return;
       }
       toast.success('Removed');
-      await q.refetch();
+      // Drop it from the loaded pages at once; the refetch reconciles the first page.
+      paged.update((items) => [for (final x in items) if (x.id != m.id) x]);
+      await reload();
     }
 
     Future<void> open(BatchMaterial m) async {
@@ -124,7 +134,7 @@ class TutorMaterialsScreen extends HookConsumerWidget {
     return Scaffold(
       appBar: stackAppBar(context, ref, 'Class Materials'),
       body: AppScreen(
-        onRefresh: q.refresh,
+        onRefresh: () => Future.wait([q.refresh(), paged.refresh()]),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           spacing: Spacing.md,
@@ -138,32 +148,36 @@ class TutorMaterialsScreen extends HookConsumerWidget {
                     children: [AppText('Class Materials', variant: TextVariant.title), AppText('Notes, worksheets and PDFs for your batches', variant: TextVariant.caption, tone: TextTone.muted)],
                   ),
                 ),
-                AppButton(title: 'Upload', size: ButtonSize.sm, onPressed: openUpload, disabled: (data?.batches ?? const []).isEmpty, icon: const Icon(LucideIcons.folderUp, size: 16, color: Palette.white)),
+                AppButton(title: 'Upload', size: ButtonSize.sm, onPressed: openUpload, disabled: (batchList ?? const []).isEmpty, icon: const Icon(LucideIcons.folderUp, size: 16, color: Palette.white)),
               ],
             ),
-            if (q.loading && data == null)
+            if (q.loading && batchList == null)
               const SkeletonList(count: 4)
-            else if (q.error != null && data == null)
+            else if (q.error != null && batchList == null)
               ErrorState(error: q.error, onRetry: q.refetch)
-            else if (data == null || data.batches.isEmpty)
+            else if (batchList == null || batchList.isEmpty)
               const EmptyState(title: 'No batches assigned', description: 'Ask an admin to link you to a batch first.')
             else ...[
               AppSelect<String>(
                 value: batchFilter.value,
                 onChanged: (v) => batchFilter.value = v,
-                options: [const SelectOption(value: 'all', label: 'All batches'), for (final b in data.batches) SelectOption(value: b.id, label: '${b.name} · ${b.subject}')],
+                options: [const SelectOption(value: 'all', label: 'All batches'), for (final b in batchList) SelectOption(value: b.id, label: '${b.name} · ${b.subject}')],
               ),
-              if (list.isEmpty)
+              if (paged.loading && list.isEmpty)
+                const SkeletonList(count: 3)
+              else if (paged.error != null && list.isEmpty)
+                ErrorState(error: paged.error, onRetry: paged.refetch)
+              else if (list.isEmpty)
                 EmptyState(title: 'Nothing shared yet', description: 'Upload notes or worksheets and every student in the batch gets notified.', icon: Icon(LucideIcons.fileText, size: 26, color: c.mutedForeground))
               else
                 AppCard(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      CardHeader(title: '${list.length} file${list.length == 1 ? '' : 's'}'),
-                      for (var i = 0; i < rows.visible.length; i++)
+                      CardHeader(title: '${list.length}${paged.hasMore ? '+' : ''} file${list.length == 1 && !paged.hasMore ? '' : 's'}'),
+                      for (var i = 0; i < list.length; i++)
                         () {
-                          final m = rows.visible[i];
+                          final m = list[i];
                           return RepaintBoundary(
                             key: ValueKey(m.id),
                             child: Tap(
@@ -192,7 +206,7 @@ class TutorMaterialsScreen extends HookConsumerWidget {
                             ),
                           );
                         }(),
-                      ShowMore(remaining: rows.remaining, pageSize: rows.pageSize, onTap: rows.showMore),
+                      PagedFooter(data: paged, auto: false),
                     ],
                   ),
                 ),

@@ -84,7 +84,7 @@ export async function GET(
             const buffer = await downloadFileBufferFromDrive(file.id!)
             
             // Avoid duplicate filenames in zip
-            let fileName = file.name || `document-${file.id}.pdf`
+            const fileName = file.name || `document-${file.id}.pdf`
             let uniqueName = fileName
             let counter = 1
             while (usedNames.has(uniqueName)) {

@@ -2,7 +2,7 @@
   "crons": [
     {
       "path": "/api/cron/payment-reminders",
-      "schedule": "0 3 10 * *"
+      "schedule": "0 3 10-12 * *"
     },
     {
       "path": "/api/cron/daily-reminders",
@@ -11,6 +11,14 @@
     {
       "path": "/api/cron/engagement",
       "schedule": "30 3 * * *"
+    },
+    {
+      "path": "/api/cron/revision-quizzes",
+      "schedule": "0 5 * * *"
+    },
+    {
+      "path": "/api/cron/monthly-report-cards",
+      "schedule": "30 0 1-5 * *"
     }
   ]
 }

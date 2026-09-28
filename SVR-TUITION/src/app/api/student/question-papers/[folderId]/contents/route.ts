@@ -3,6 +3,9 @@ import { createClient as createServerClient } from '@/lib/supabase/server'
 import { listFolderContents, isDescendantOfAny } from '@/lib/google-drive'
 import { addPrivateCacheHeaders } from '@/lib/api-cache'
 
+/** Google Drive calls can be slow under load; never beyond the plan limit. */
+export const maxDuration = 60
+
 export async function GET(
   req: Request,
   { params }: { params: Promise<{ folderId: string }> }

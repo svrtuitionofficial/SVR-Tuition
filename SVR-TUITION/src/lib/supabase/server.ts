@@ -1,9 +1,48 @@
 import { createServerClient } from '@supabase/ssr'
+import { createClient as createSupabaseClient } from '@supabase/supabase-js'
 import { cookies, headers } from 'next/headers'
 
 const AUTH_COOKIE_MAX_AGE = 60 * 60 * 24 * 180
 
+/**
+ * Native clients (the Flutter / React Native apps) have no cookie jar. They send the Supabase
+ * access token as `Authorization: Bearer <jwt>`. Build a request-scoped client
+ * that authenticates every PostgREST call with that token and makes
+ * `auth.getUser()` / `auth.getSession()` resolve the same user, so existing
+ * route handlers work unchanged.
+ *
+ * A rejected token resolves to a null session: it must never fall back to whatever cookie session the
+ * request happens to carry.
+ */
+function createBearerClient(supabaseUrl: string, supabaseAnonKey: string, token: string) {
+  const client = createSupabaseClient(supabaseUrl, supabaseAnonKey, {
+    global: { headers: { Authorization: `Bearer ${token}` } },
+    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+  })
+
+  const originalGetUser = client.auth.getUser.bind(client.auth)
+  client.auth.getUser = ((jwt?: string) => originalGetUser(jwt ?? token)) as typeof client.auth.getUser
+
+  client.auth.getSession = (async () => {
+    const { data, error } = await originalGetUser(token)
+    if (error || !data.user) {
+      return { data: { session: null }, error }
+    }
+    const session = {
+      access_token: token,
+      refresh_token: '',
+      token_type: 'bearer',
+      expires_in: 0,
+      user: data.user,
+    }
+    return { data: { session }, error: null }
+  }) as typeof client.auth.getSession
+
+  return client as unknown as CookieClient
+}
+
 type CookieStore = Awaited<ReturnType<typeof cookies>>
+type CookieClient = ReturnType<typeof createCookieClient>
 
 export async function createClient() {
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
@@ -14,24 +53,27 @@ export async function createClient() {
     return null
   }
 
-  let authHeader: string | null = null
   try {
     const headerStore = await headers()
-    authHeader = headerStore.get('authorization') ?? headerStore.get('Authorization')
+    const authorization = headerStore.get('authorization') ?? headerStore.get('Authorization')
+    const bearer = authorization?.match(/^Bearer\s+(.+)$/i)?.[1]?.trim()
+    if (bearer) {
+      return createBearerClient(supabaseUrl, supabaseAnonKey, bearer)
+    }
   } catch {
-    // headers() may throw if called outside request context
+    // headers() is unavailable outside a request scope (e.g. unstable_cache); fall through to cookies.
   }
-  const bearerToken = authHeader?.replace(/^Bearer\s+/i, '').trim()
 
   const cookieStore = await cookies()
 
-  const client = createServerClient(
+  return createCookieClient(supabaseUrl, supabaseAnonKey, cookieStore)
+}
+
+function createCookieClient(supabaseUrl: string, supabaseAnonKey: string, cookieStore: CookieStore) {
+  return createServerClient(
     supabaseUrl,
     supabaseAnonKey,
     {
-      global: {
-        headers: authHeader ? { Authorization: authHeader } : undefined,
-      },
       cookies: {
         getAll() {
           return cookieStore.getAll()
@@ -51,39 +93,11 @@ export async function createClient() {
             })
           } catch {
             // The `setAll` method was called from a Server Component.
+            // This can be ignored if you have middleware refreshing
+            // user sessions.
           }
         },
       },
     }
   )
-
-  // If a Bearer token was provided in Authorization header, ensure getUser & getSession resolve it
-  if (bearerToken) {
-    const originalGetUser = client.auth.getUser.bind(client.auth)
-    client.auth.getUser = async (jwt?: string) => {
-      return originalGetUser(jwt || bearerToken)
-    }
-
-    const originalGetSession = client.auth.getSession.bind(client.auth)
-    client.auth.getSession = async () => {
-      const { data, error } = await originalGetUser(bearerToken)
-      if (error || !data?.user) {
-        return originalGetSession()
-      }
-      return {
-        data: {
-          session: {
-            access_token: bearerToken,
-            token_type: 'bearer',
-            expires_in: 3600,
-            refresh_token: '',
-            user: data.user,
-          } as any,
-        },
-        error: null,
-      }
-    }
-  }
-
-  return client
 }

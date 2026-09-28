@@ -1,11 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
-import 'package:intl/intl.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../hooks/use_online.dart';
 import '../lib/confirm.dart';
+import '../lib/date_utils.dart';
 import '../lib/offline_queue.dart';
 import '../theme/theme.dart';
 import '../ui/ui.dart';
@@ -17,13 +17,10 @@ const _kindLabel = {
   'homework-submit': 'Homework',
 };
 
-String _timeLabel(int ts) {
-  final d = DateTime.fromMillisecondsSinceEpoch(ts);
-  final now = DateTime.now();
-  final sameDay = d.year == now.year && d.month == now.month && d.day == now.day;
-  final time = DateFormat('h:mm a', 'en_IN').format(d);
-  return sameDay ? time : '${DateFormat('d MMM', 'en_IN').format(d)} $time';
-}
+/// "3:04 pm" today, "12 Mar 3:04 pm" otherwise (IST, like every other date in the app).
+/// `DateFormat(pattern, 'en_IN')` threw LocaleDataException here (the app loads no intl locale data), which
+/// took the sheet down whenever the queue was not empty.
+String queuedAtLabel(int ts, [DateTime? now]) => formatDisplayDateIST(ts, formatDateIST(ts) == formatDateIST(now ?? DateTime.now()) ? 'h:mm a' : 'd MMM h:mm a');
 
 String _plural(int n, String word) => '$n $word${n == 1 ? '' : 's'}';
 
@@ -174,7 +171,7 @@ class _QueueBody extends ConsumerWidget {
                       spacing: 2,
                       children: [
                         AppText(describeQueueEntry(e), variant: TextVariant.label, maxLines: 2),
-                        AppText('Queued at ${_timeLabel(e.createdAt)}', variant: TextVariant.small, tone: TextTone.muted),
+                        AppText('Queued at ${queuedAtLabel(e.createdAt)}', variant: TextVariant.small, tone: TextTone.muted),
                         Padding(
                           padding: const EdgeInsets.only(top: 2),
                           child: Wrap(

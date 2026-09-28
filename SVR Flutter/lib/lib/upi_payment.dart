@@ -60,7 +60,9 @@ class PaymentDetails {
   final String description;
   final int? month;
   final int? year;
-  const PaymentDetails({required this.amount, required this.studentId, required this.studentName, required this.description, this.month, this.year});
+  /// UPI note (`tn`) override, e.g. [upiReference]; default `Fee payment - <description>`.
+  final String? note;
+  const PaymentDetails({required this.amount, required this.studentId, required this.studentName, required this.description, this.month, this.year, this.note});
 }
 
 class GPayDeepLinkOptions {
@@ -69,16 +71,38 @@ class GPayDeepLinkOptions {
   const GPayDeepLinkOptions({this.amountRupees, this.transactionNote});
 }
 
+/// Short, stable per-student code ("3F2A9C") carried in the UPI note so it lands in the bank narration.
+String upiRefCode(String studentId) {
+  final a = studentId.replaceAll(RegExp(r'[^A-Za-z0-9]'), '').toUpperCase();
+  return a.length > 6 ? a.substring(0, 6) : a;
+}
+
+/// UPI note for a fee: "SVR 3F2A9C Sep 26" (period left out when unknown). The bank statement matcher
+/// (`statement_match.dart`) looks for "SVR <code>" in the narration.
+String upiReference({required String studentId, int? month, int? year}) {
+  final period = month != null && month >= 1 && month <= 12 && year != null && year > 0 ? ' ${DateFormat('MMM yy').format(DateTime(year, month))}' : '';
+  return 'SVR ${upiRefCode(studentId)}$period';
+}
+
+/// GPay/PhonePe decline P2P intents whose note carries symbols or runs long on some banks: keep letters,
+/// digits, space, `- . /`, max 50 chars.
+String upiNote(String s) {
+  final t = s.replaceAll(RegExp(r'[^A-Za-z0-9 .\-/]'), ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
+  return t.length > 50 ? t.substring(0, 50).trim() : t;
+}
+
 String _params(Map<String, String> entries) => entries.entries.map((e) => '${Uri.encodeComponent(e.key)}=${Uri.encodeComponent(e.value)}').join('&');
 
-String _pa(UpiAccount? a) => a?.upiId.isNotEmpty == true ? a!.upiId : UpiConfig.merchantId;
-String _pn(UpiAccount? a) => a?.merchantName.isNotEmpty == true ? a!.merchantName : UpiConfig.merchantName;
+String _pa(UpiAccount? a) => a?.upiId.trim().isNotEmpty == true ? a!.upiId.trim() : UpiConfig.merchantId;
+String _pn(UpiAccount? a) => a?.merchantName.trim().isNotEmpty == true ? a!.merchantName.trim() : UpiConfig.merchantName;
 
+// P2P-safe on purpose: the fee account is a personal VPA, so only pa/pn/am/cu/tn. Merchant params
+// (mc, tr, tid, url, mode, purpose, sign) make GPay/PhonePe reject a non-merchant payee.
 Map<String, String> _payParams(PaymentDetails payment, UpiAccount? account) =>
-    {'pa': _pa(account), 'pn': _pn(account), 'am': payment.amount.toStringAsFixed(2), 'cu': UpiConfig.currency, 'tn': 'Fee payment - ${payment.description}'};
+    {'pa': _pa(account), 'pn': _pn(account), 'am': payment.amount.toStringAsFixed(2), 'cu': UpiConfig.currency, 'tn': upiNote(payment.note ?? 'Fee payment - ${payment.description}')};
 
 Map<String, String> _optParams(GPayDeepLinkOptions options, UpiAccount? account) {
-  final p = <String, String>{'pa': _pa(account), 'pn': _pn(account), 'cu': UpiConfig.currency, 'tn': options.transactionNote?.isNotEmpty == true ? options.transactionNote! : 'Fee payment - SVR Tuition'};
+  final p = <String, String>{'pa': _pa(account), 'pn': _pn(account), 'cu': UpiConfig.currency, 'tn': upiNote(options.transactionNote?.isNotEmpty == true ? options.transactionNote! : 'Fee payment - SVR Tuition')};
   final am = options.amountRupees;
   if (am != null && am > 0) p['am'] = am.toStringAsFixed(2);
   return p;

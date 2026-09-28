@@ -53,21 +53,25 @@ class ErrorFallback extends StatelessWidget {
   final VoidCallback onRetry;
   const ErrorFallback({super.key, required this.error, required this.onRetry});
 
+  /// Shown to users. The exception itself ("type 'Null' is not a subtype of…") goes to the crash report and
+  /// the debug console (see the builder above).
+  static const message = 'We could not load this page right now. Please try again.';
+
   @override
   Widget build(BuildContext context) {
-    final message = error is FlutterError ? (error as FlutterError).message : error.toString();
     // The builder can fire anywhere in the tree, so supply the ambient widgets a page needs.
     return Directionality(
-      textDirection: TextDirection.ltr,
+      textDirection: Directionality.maybeOf(context) ?? TextDirection.ltr,
       child: Consumer(
         builder: (context, ref, _) {
           final c = ref.watch(colorsProvider);
           return Material(
             color: c.background,
+            // Scrolls: the failed widget may have been given a 100 dp slot, or 1.6x text on a 320 dp phone.
             child: Center(
-              child: Padding(
+              child: SingleChildScrollView(
                 padding: const EdgeInsets.all(Spacing.xxl),
-                child: ErrorState(title: 'Something went wrong', error: message.isEmpty ? 'We could not load this page right now.' : message, onRetry: onRetry),
+                child: ErrorState(title: 'Something went wrong', error: message, onRetry: onRetry),
               ),
             ),
           );

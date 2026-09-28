@@ -9,11 +9,13 @@ import 'components/user_manager.dart';
 /// account could not be created in-app at all, so Link Audit could say "No parent profiles found" with no
 /// way forward even though `/api/admin/users` supports the role.
 class AdminParentsScreen extends ConsumerWidget {
-  const AdminParentsScreen({super.key});
+  /// Search the list opens with (`/admin/parents?q=`).
+  final String? initialQuery;
+  const AdminParentsScreen({super.key, this.initialQuery});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) => Scaffold(
         appBar: stackAppBar(context, ref, 'Parents'),
-        body: const UserManager(role: UserRole.parent),
+        body: UserManager(role: UserRole.parent, initialQuery: initialQuery),
       );
 }

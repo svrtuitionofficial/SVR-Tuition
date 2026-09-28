@@ -20,7 +20,9 @@ import 'package:uuid/uuid.dart';
 
 import '../core/api.dart';
 import '../core/storage.dart';
+import '../firebase_options.dart';
 import 'monitoring.dart';
+import 'notification_prefs.dart';
 
 const expoPushEndpoint = 'https://exp.host/--/api/v2/push/send';
 const _expoTokenExchange = 'https://exp.host/--/api/v2/push/getExpoPushToken';
@@ -35,6 +37,33 @@ const _channel = AndroidNotificationChannel(
   enableLights: true,
   ledColor: Color(0xFF4F46E5),
 );
+
+/// Android channels per category (users can tune each one in system settings). `default` stays: the backend
+/// sends `channelId: 'default'` in FCM metadata, and critical/security alerts keep using it.
+const _categoryChannels = [
+  AndroidNotificationChannel('chat', 'Chat messages', description: 'Messages from tutors, students and parents.', importance: Importance.high),
+  AndroidNotificationChannel('attendance', 'Attendance alerts', description: 'Absent and late-arrival alerts.', importance: Importance.high),
+  AndroidNotificationChannel('academic', 'Classes & academics', description: 'Homework, tests, quizzes, marks and reports.', importance: Importance.high),
+  AndroidNotificationChannel('fees', 'Fees & payments', description: 'Fee reminders, payment confirmations and receipts.', importance: Importance.defaultImportance),
+  AndroidNotificationChannel('announcements', 'Announcements', description: 'Centre news, holidays and everything else.', importance: Importance.defaultImportance),
+];
+
+final _attendance = RegExp(r'attendance|\blate\b|\blate[_-]|absent');
+
+/// Channel id for a push: attendance first (its own high-importance channel), then the same categories the
+/// server mutes by (notification_prefs.dart); critical/security → `default`.
+String pushChannelFor({String? type, String? link, String? priority}) {
+  // Underscore types (`fee_reminder`) would defeat the word boundaries; this only picks a channel, muting is
+  // still decided by the server's own rule.
+  final t = (type ?? '').toLowerCase().replaceAll('_', '-');
+  final l = (link ?? '').toLowerCase();
+  final category = categoryFor(type: t, link: link, priority: priority);
+  if (category == null) return _channel.id;
+  if (_attendance.hasMatch(t) || l.contains('/attendance')) return 'attendance';
+  return category.name;
+}
+
+AndroidNotificationChannel _channelById(String id) => _categoryChannels.firstWhere((c) => c.id == id, orElse: () => _channel);
 
 enum PushStatus { granted, denied, undetermined, unsupported }
 
@@ -62,7 +91,15 @@ Future<bool> _physicalDevice() async {
 Future<bool> _ensureFirebase() async {
   if (_firebaseReady) return true;
   try {
-    if (Firebase.apps.isEmpty) await Firebase.initializeApp();
+    if (Firebase.apps.isEmpty) {
+      try {
+        await Firebase.initializeApp(
+          options: DefaultFirebaseOptions.currentPlatform,
+        );
+      } catch (_) {
+        await Firebase.initializeApp();
+      }
+    }
     _firebaseReady = true;
   } catch (e, st) {
     // Android: missing google-services.json / iOS: missing GoogleService-Info.plist. Fail soft: app works without push.
@@ -87,19 +124,28 @@ Future<PushStatus> getPermissionStatus() async {
   }
 }
 
+bool _channelsReady = false;
+
 Future<void> _ensureAndroidChannel() async {
-  if (!Platform.isAndroid) return;
+  if (!Platform.isAndroid || _channelsReady) return;
   try {
-    await _fln.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()?.createNotificationChannel(
-          AndroidNotificationChannel(
-            _channel.id,
-            _channel.name,
-            importance: _channel.importance,
-            vibrationPattern: Int64List.fromList([0, 250, 250, 250]),
-            enableLights: true,
-            ledColor: _channel.ledColor,
-          ),
-        );
+    final android = _fln.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
+    if (android == null) return;
+    for (final ch in [_channel, ..._categoryChannels]) {
+      await android.createNotificationChannel(
+        AndroidNotificationChannel(
+          ch.id,
+          ch.name,
+          description: ch.description,
+          importance: ch.importance,
+          vibrationPattern: ch.importance == Importance.high ? Int64List.fromList([0, 250, 250, 250]) : null,
+          enableVibration: ch.importance == Importance.high,
+          enableLights: true,
+          ledColor: _channel.ledColor,
+        ),
+      );
+    }
+    _channelsReady = true;
   } catch (_) {}
 }
 
@@ -251,37 +297,106 @@ void _emitOpened(String? url, {String? id}) {
 }
 
 /// Expo relays `data` either as top-level keys or as a JSON string under `body`.
-String? _urlOf(RemoteMessage m) {
+String? _dataField(RemoteMessage m, String key) {
   final d = m.data;
-  final direct = d['url'];
+  final direct = d[key];
   if (direct is String && direct.isNotEmpty) return direct;
   final body = d['body'];
   if (body is String) {
     try {
       final j = jsonDecode(body);
-      final u = j is Map ? j['url'] : null;
-      if (u is String && u.isNotEmpty) return u;
+      final v = j is Map ? j[key] : null;
+      if (v is String && v.isNotEmpty) return v;
     } catch (_) {}
   }
   return null;
 }
 
+String? _urlOf(RemoteMessage m) => _dataField(m, 'url');
+
+/// Same rule as the server (src/lib/send-push.ts): no foreground banner for a muted category or during quiet hours.
+bool _allowedByPrefs(RemoteMessage m) => shouldNotify(
+      NotificationPrefs.loadLocal(),
+      type: _dataField(m, 'type') ?? _dataField(m, 'tag'),
+      link: _urlOf(m),
+      priority: _dataField(m, 'priority'),
+    );
+
+/// A push that arrived while the app was in the foreground.
+typedef ForegroundPush = ({String? title, String? body, String? url, String channel});
+
+// iOS presents FCM alerts in the foreground natively; while the in-app banner listens that would be a duplicate.
+void _presentNatively(bool alert) {
+  if (!_firebaseReady || !Platform.isIOS) return;
+  FirebaseMessaging.instance.setForegroundNotificationPresentationOptions(alert: alert, badge: true, sound: alert).catchError((_) {});
+}
+
+final _foreground = StreamController<ForegroundPush>.broadcast(onListen: () => _presentNatively(false), onCancel: () => _presentNatively(true));
+
+/// Pushes received while the app is open. While anything listens (the in-app banner), no system notification is
+/// posted for them; with no listener they fall back to a normal system notification.
+Stream<ForegroundPush> get foregroundPushes => _foreground.stream;
+
 String? _titleOf(RemoteMessage m) => m.notification?.title ?? m.data['title']?.toString();
 String? _bodyOf(RemoteMessage m) => m.notification?.body ?? m.data['message']?.toString();
+
+/// Posted notifications per channel (this process only): drives the group summary line.
+final _posted = <String, List<String>>{};
 
 Future<void> _showLocal(RemoteMessage m) async {
   final title = _titleOf(m);
   final body = _bodyOf(m);
   if (title == null && body == null) return;
+  final ch = _channelById(pushChannelFor(type: _dataField(m, 'type') ?? _dataField(m, 'tag'), link: _urlOf(m), priority: _dataField(m, 'priority')));
+  final high = ch.importance == Importance.high;
+  // One bundle per channel: a burst (a class marked absent, a chat flurry) collapses under one summary.
+  final group = 'svr.${ch.id}';
+  final android = AndroidNotificationDetails(
+    ch.id,
+    ch.name,
+    channelDescription: ch.description,
+    importance: ch.importance,
+    priority: high ? Priority.high : Priority.defaultPriority,
+    vibrationPattern: high ? Int64List.fromList([0, 250, 250, 250]) : null,
+    ledColor: _channel.ledColor,
+    ledOnMs: 1000,
+    ledOffMs: 500,
+    color: _channel.ledColor,
+    groupKey: group,
+    // Long bodies expand instead of being cut at one line.
+    styleInformation: body != null && body.length > 40 ? BigTextStyleInformation(body, contentTitle: title) : null,
+    category: ch.id == 'chat' ? AndroidNotificationCategory.message : null,
+  );
   await _fln.show(
     id: m.messageId?.hashCode ?? DateTime.now().millisecondsSinceEpoch ~/ 1000,
     title: title,
     body: body,
-    notificationDetails: NotificationDetails(
-      android: AndroidNotificationDetails(_channel.id, _channel.name, importance: Importance.high, priority: Priority.high, vibrationPattern: Int64List.fromList([0, 250, 250, 250]), ledColor: _channel.ledColor, ledOnMs: 1000, ledOffMs: 500),
-      iOS: const DarwinNotificationDetails(),
-    ),
+    notificationDetails: NotificationDetails(android: android, iOS: DarwinNotificationDetails(threadIdentifier: group)),
     payload: _urlOf(m),
+  );
+  if (!Platform.isAndroid) return;
+  final lines = (_posted[group] ??= [])..add(title ?? body!);
+  if (lines.length > 6) lines.removeAt(0);
+  if (lines.length < 2) return;
+  // The summary only shows once the group has 2+ children; it is silent so the burst alerts once per child.
+  await _fln.show(
+    id: group.hashCode,
+    title: ch.name,
+    body: '${lines.length} new',
+    notificationDetails: NotificationDetails(
+      android: AndroidNotificationDetails(
+        ch.id,
+        ch.name,
+        channelDescription: ch.description,
+        importance: ch.importance,
+        groupKey: group,
+        setAsGroupSummary: true,
+        onlyAlertOnce: true,
+        groupAlertBehavior: GroupAlertBehavior.children,
+        color: _channel.ledColor,
+        styleInformation: InboxStyleInformation(lines.reversed.toList(), contentTitle: ch.name, summaryText: '${lines.length} new'),
+      ),
+    ),
   );
 }
 
@@ -317,8 +432,14 @@ Future<void> initPush({void Function(String url)? onOpened}) async {
     await _ensureAndroidChannel();
     final m = FirebaseMessaging.instance;
     // iOS shows FCM notifications in the foreground natively; Android needs a local notification.
-    await m.setForegroundNotificationPresentationOptions(alert: true, badge: true, sound: true);
+    await m.setForegroundNotificationPresentationOptions(alert: !_foreground.hasListener, badge: true, sound: !_foreground.hasListener);
     FirebaseMessaging.onMessage.listen((msg) {
+      if (!_allowedByPrefs(msg)) return;
+      if (_foreground.hasListener) {
+        final type = _dataField(msg, 'type') ?? _dataField(msg, 'tag');
+        _foreground.add((title: _titleOf(msg), body: _bodyOf(msg), url: _urlOf(msg), channel: pushChannelFor(type: type, link: _urlOf(msg), priority: _dataField(msg, 'priority'))));
+        return;
+      }
       if (Platform.isAndroid || msg.notification == null) _showLocal(msg).catchError((_) {});
     });
     FirebaseMessaging.onMessageOpenedApp.listen((msg) => _emitOpened(_urlOf(msg), id: msg.messageId));

@@ -3,6 +3,7 @@ import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 
 import '../../auth/auth_provider.dart';
 import '../../core/api.dart';
@@ -101,13 +102,16 @@ class TutorTestPapersScreen extends HookConsumerWidget {
         var students = <Profile>[];
         if (batchTutors.isNotEmpty) {
           final batchIds = batchTutors.map((bt) => bt['batch_id'] as String).toList();
-          final data = await supabase.from('batches').select('*').inFilter('id', batchIds).eq('is_active', true);
+          // Batches and the roster are independent reads: one wave, not two.
+          final (data, enrolled) = await (
+            supabase.from('batches').select('id, name, subject, is_active').inFilter('id', batchIds).eq('is_active', true),
+            // "Individual student" targets this tutor's own students, not every student in the school.
+            supabase.from('enrollments').select('student_id').inFilter('batch_id', batchIds).eq('is_active', true),
+          ).wait;
           batches = data.map(Batch.fromJson).toList();
-          // "Individual student" targets this tutor's own students, not every student in the school.
-          final enrolled = await supabase.from('enrollments').select('student_id').inFilter('batch_id', batchIds).eq('is_active', true);
           final ids = enrolled.map((e) => (e['student_id'] ?? '').toString()).where((id) => id.isNotEmpty).toSet().toList();
           if (ids.isNotEmpty) {
-            final rows = await supabase.from('profiles').select('*').inFilter('id', ids).eq('role', 'student').order('full_name', ascending: true);
+            final rows = await supabase.from('profiles').select('id, full_name, email, role').inFilter('id', ids).eq('role', 'student').order('full_name', ascending: true);
             students = rows.map(Profile.fromJson).toList();
           }
         }
@@ -131,22 +135,36 @@ class TutorTestPapersScreen extends HookConsumerWidget {
       papersLoading.value = true;
       papersError.value = null;
       try {
-        var query = supabase.from('test_papers').select('*, profiles:student_id(full_name, email)').eq('uploaded_by', uid);
-        if (viewMode.value == _ViewMode.filtered) {
-          if (assignmentMode.value == _Mode.batch && selectedBatch.value.isNotEmpty) {
-            query = query.eq('batch_id', selectedBatch.value);
-          } else if (assignmentMode.value == _Mode.individual && selectedStudent.value.isNotEmpty) {
-            query = query.eq('student_id', selectedStudent.value);
+        Future<List<Map<String, dynamic>>> papersQuery(String columns) {
+          var query = supabase.from('test_papers').select(columns).eq('uploaded_by', uid);
+          if (viewMode.value == _ViewMode.filtered) {
+            if (assignmentMode.value == _Mode.batch && selectedBatch.value.isNotEmpty) {
+              query = query.eq('batch_id', selectedBatch.value);
+            } else if (assignmentMode.value == _Mode.individual && selectedStudent.value.isNotEmpty) {
+              query = query.eq('student_id', selectedStudent.value);
+            }
           }
+          return query.order('created_at', ascending: false);
         }
-        final data = await query.order('created_at', ascending: false);
+
+        // Grades ride along as an embed: one round trip, and no `in (...)` URL that grows with every paper ever set.
+        List<Map<String, dynamic>> data;
+        List<Map<String, dynamic>> submissions;
+        try {
+          data = await papersQuery('*, profiles:student_id(full_name, email), test_submissions(grade)');
+          submissions = [
+            for (final p in data)
+              for (final sub in (p['test_submissions'] as List? ?? const []).whereType<Map>()) {'test_paper_id': p['id'], 'grade': sub['grade']},
+          ];
+        } on PostgrestException {
+          data = await papersQuery('*, profiles:student_id(full_name, email)');
+          submissions = data.isEmpty ? const [] : await supabase.from('test_submissions').select('test_paper_id, grade').inFilter('test_paper_id', data.map((p) => p['id'] as String).toList());
+        }
         if (!context.mounted) return;
         if (data.isEmpty) {
           papers.value = const [];
           return;
         }
-        final submissions = await supabase.from('test_submissions').select('test_paper_id, grade').inFilter('test_paper_id', data.map((p) => p['id'] as String).toList());
-        if (!context.mounted) return;
         final stats = <String, ({int total, int graded})>{};
         for (final sub in submissions) {
           final id = sub['test_paper_id'] as String;

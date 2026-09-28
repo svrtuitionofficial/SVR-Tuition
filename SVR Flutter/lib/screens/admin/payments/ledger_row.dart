@@ -17,9 +17,14 @@ class LedgerRow extends ConsumerWidget {
   final bool isLast;
   final void Function(String studentId, int? month, int? year, int? amountPaise) onRecord;
   final void Function(Payment payment, String studentName) onReviewProof;
-  final VoidCallback onSetStartMonth;
+
+  /// Null hides "Set Start Month" (admin only: a tutor cannot exempt months).
+  final VoidCallback? onSetStartMonth;
   final VoidCallback onRemind;
-  const LedgerRow({super.key, required this.item, required this.isLast, required this.onRecord, required this.onReviewProof, required this.onSetStartMonth, required this.onRemind});
+
+  /// "Notify family" (in-app + push to the student and linked parents). Null hides the button.
+  final VoidCallback? onNotify;
+  const LedgerRow({super.key, required this.item, required this.isLast, required this.onRecord, required this.onReviewProof, required this.onSetStartMonth, required this.onRemind, this.onNotify});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -139,13 +144,14 @@ class LedgerRow extends ConsumerWidget {
                   onPressed: () => onRecord(s.id, dues.oldestUnpaidMonth?.month, dues.oldestUnpaidMonth?.year, dues.oldestUnpaidMonth?.amountPaise),
                   icon: const Icon(LucideIcons.plus, size: 14, color: Palette.white),
                 ),
-                AppButton(
-                  title: 'Set Start Month',
-                  size: ButtonSize.sm,
-                  variant: ButtonVariant.outline,
-                  onPressed: onSetStartMonth,
-                  icon: Icon(LucideIcons.calendar, size: 14, color: c.foreground),
-                ),
+                if (onSetStartMonth != null)
+                  AppButton(
+                    title: 'Set Start Month',
+                    size: ButtonSize.sm,
+                    variant: ButtonVariant.outline,
+                    onPressed: onSetStartMonth,
+                    icon: Icon(LucideIcons.calendar, size: 14, color: c.foreground),
+                  ),
                 if (hasDues && familyPhone(s) != null)
                   AppButton(
                     title: 'Remind (WhatsApp)',
@@ -153,6 +159,14 @@ class LedgerRow extends ConsumerWidget {
                     variant: ButtonVariant.outline,
                     onPressed: onRemind,
                     icon: Icon(LucideIcons.messageCircle, size: 14, color: Palette.green[600]),
+                  ),
+                if (hasDues && onNotify != null)
+                  AppButton(
+                    title: 'Notify family',
+                    size: ButtonSize.sm,
+                    variant: ButtonVariant.outline,
+                    onPressed: onNotify,
+                    icon: Icon(LucideIcons.bellRing, size: 14, color: c.foreground),
                   ),
               ],
             ),

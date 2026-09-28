@@ -13,6 +13,7 @@ import '../../models/tuition_timing.dart';
 import '../../navigation/role_nav.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
+import 'components/today_board.dart';
 
 class _Dashboard {
   final int students, tutors, batches, monthRevenue;
@@ -47,7 +48,7 @@ Future<_Dashboard> _load() async {
     // paid-like normalisation below runs on the fetched rows and is defensive only.
     // Same predicate the loop below applies, pushed to Postgres: the whole paid ledger (10k+ rows after a
     // few years) was downloaded on the admin's first screen to sum one month.
-    supabase.from('payments').select('amount, month, year, paid_at, created_at, status').eq('status', 'paid').or('and(month.eq.$month,year.eq.$year),and(paid_at.gte.$monthStart,paid_at.lt.$nextMonthStart)'),
+    supabase.from('payments').select('amount, month, year, paid_at, status').eq('status', 'paid').or('and(month.eq.$month,year.eq.$year),and(paid_at.gte.$monthStart,paid_at.lt.$nextMonthStart)'),
     supabase.from('tuition_timings').select().eq('date', getTodayIST()).isFilter('batch_id', null).maybeSingle(),
   ]);
   final payments = results[3] as List<Map<String, dynamic>>;
@@ -82,6 +83,7 @@ class AdminDashboardScreen extends HookConsumerWidget {
       decode: (j) => _Dashboard.fromJson(Map<String, dynamic>.from(j as Map)),
       encode: (v) => v.toJson(),
     );
+    final today = useTodayBoard();
     final d = data.data;
 
     final utilities = [
@@ -95,6 +97,9 @@ class AdminDashboardScreen extends HookConsumerWidget {
       (title: 'Tutors', description: 'Availability and records', icon: LucideIcons.userCog, color: Palette.teal[600]!, onTap: () => context.go('/admin/tutors')),
       (title: 'Batches', description: 'Timetable and roster', icon: LucideIcons.calendar, color: Palette.indigo[600]!, onTap: () => context.go('/admin/batches')),
       (title: 'Payments', description: 'Collections and dues', icon: LucideIcons.creditCard, color: Palette.amber[600]!, onTap: () => context.go('/admin/payments')),
+      (title: 'Announcements', description: 'Notify batches and families', icon: LucideIcons.megaphone, color: Palette.rose[600]!, onTap: () => context.push('/admin/announcements')),
+      (title: 'Monthly Register', description: 'Month grid, PDF and CSV', icon: LucideIcons.table, color: Palette.blue[600]!, onTap: () => context.push('/admin/attendance-register')),
+      (title: 'Tutor Activity', description: 'Registers, grading, doubts', icon: LucideIcons.userCheck, color: Palette.violet[600]!, onTap: () => context.push('/admin/tutor-activity')),
     ];
     final amber = isDark ? Palette.amber[400]! : Palette.amber[700]!;
 
@@ -119,11 +124,22 @@ class AdminDashboardScreen extends HookConsumerWidget {
 
     return AppScreen(
       refreshing: data.refreshing,
-      onRefresh: data.refresh,
+      onRefresh: () => Future.wait([data.refresh(), today.refresh()]),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: Spacing.md,
         children: [
+          FieldTrigger(
+            semanticsLabel: 'Search students, parents, tutors and batches',
+            onTap: () => context.push('/admin/search'),
+            child: Row(
+              spacing: Spacing.sm,
+              children: [
+                Icon(LucideIcons.search, size: 18, color: c.mutedForeground),
+                const Expanded(child: AppText('Search students, parents, tutors, batches', tone: TextTone.muted, maxLines: 1)),
+              ],
+            ),
+          ),
           Container(
             padding: const EdgeInsets.all(Spacing.xl),
             decoration: BoxDecoration(color: admin.primary, borderRadius: BorderRadius.circular(Radii.xxl)),
@@ -182,6 +198,7 @@ class AdminDashboardScreen extends HookConsumerWidget {
               StatTile(label: 'Batches', value: d.batches, sub: 'Running currently', color: Palette.indigo[600], icon: Icon(LucideIcons.calendar, size: 20, color: Palette.indigo[600]), onTap: () => context.go('/admin/batches')),
               StatTile(label: 'This Month', value: formatRupees(d.monthRevenue), sub: 'Collected revenue', color: Palette.amber[600], icon: Icon(LucideIcons.indianRupee, size: 20, color: Palette.amber[600]), onTap: () => context.go('/admin/payments')),
             ]),
+            TodayCommandCenter(board: today),
             TodayTuitionScheduleWidget(timing: d.todayTiming, role: UserRole.admin, onManage: () => context.push('/admin/timings')),
             AppCard(
               child: Column(

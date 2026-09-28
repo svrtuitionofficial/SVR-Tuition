@@ -6,8 +6,10 @@ import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../../core/supabase.dart';
+import '../../../lib/isolates.dart';
 import '../../../theme/theme.dart';
 import '../../../ui/ui.dart';
+import '../paging/paged_by_ids.dart';
 
 enum ResultCategory { tuition, school, test, homework, quiz }
 
@@ -87,6 +89,26 @@ class ResultItem {
         marksheetFileName: j['marksheetFileName'] as String?,
         marksheetPhotos: (j['marksheetPhotos'] as List?)?.map((p) => MarksheetPhoto.fromJson((p as Map).cast<String, dynamic>())).toList(),
       );
+
+  /// The `marks` row id behind an exam result (`exam-<id>`), null for test papers and homework.
+  String? get markId => source == ResultSource.exam ? id.substring('exam-'.length) : null;
+
+  ResultItem withMarksheet({String? url, String? fileName, List<MarksheetPhoto>? photos}) => ResultItem(
+        id: id,
+        category: category,
+        source: source,
+        title: title,
+        date: date,
+        batchName: batchName,
+        remarks: remarks,
+        score: score,
+        totalMarks: totalMarks,
+        percentage: percentage,
+        rawGrade: rawGrade,
+        marksheetUrl: url,
+        marksheetFileName: fileName,
+        marksheetPhotos: photos,
+      );
 }
 
 class ExamStats {
@@ -147,17 +169,21 @@ class StudentResultsData {
   }
 }
 
+// Compiled once: every graded row of the history goes through these.
+final _fraction = RegExp(r'^(\d{1,3})\s*/\s*(\d{1,3})$');
+final _number = RegExp(r'^\d+(\.\d+)?$');
+
 /// "46/60" → 76.67%, "82" → 82/100; anything else null.
 ({num score, num total, double percentage})? parseGradeValue(String? grade) {
   final t = (grade ?? '').trim();
   if (t.isEmpty) return null;
-  final frac = RegExp(r'^(\d{1,3})\s*/\s*(\d{1,3})$').firstMatch(t);
+  final frac = _fraction.firstMatch(t);
   if (frac != null) {
     final s = num.parse(frac[1]!);
     final tot = num.parse(frac[2]!);
     return tot > 0 ? (score: s, total: tot, percentage: s / tot * 100) : null;
   }
-  if (RegExp(r'^\d+(\.\d+)?$').hasMatch(t)) {
+  if (_number.hasMatch(t)) {
     final n = num.parse(t);
     return (score: n, total: 100, percentage: n.toDouble());
   }
@@ -167,133 +193,158 @@ class StudentResultsData {
 String? _s(Object? v) => v is String ? v : null;
 num? _n(Object? v) => v is num ? v : (v is String ? num.tryParse(v) : null);
 
-Future<Map<String, String>> _batchNames(Iterable<Object?> ids) async {
-  final clean = ids.whereType<String>().where((x) => x.isNotEmpty).toSet().toList();
-  if (clean.isEmpty) return const {};
-  final data = await supabase.from('batches').select('id, name').inFilter('id', clean);
-  return {for (final b in data) (b['id'] ?? '').toString(): (b['name'] ?? '').toString()};
-}
-
 /// JS `Math.round(x * 10) / 10`.
 double _r1(double x) => (x * 10).round() / 10;
 
+Map<String, dynamic>? _m(Object? v) => v is Map ? v.cast<String, dynamic>() : null;
+
+/// Every graded row of one kind, read to the end (1000 at a time) with its parent and batch name embedded:
+/// one request where there used to be three in a row (rows, then parents by id, then batch names).
+Future<List<Map<String, dynamic>>> _graded(String table, String cols, String uid, {bool gradedOnly = true}) => fetchAllRows((from, to) {
+      final q = supabase.from(table).select(cols).eq('student_id', uid);
+      return (gradedOnly ? q.not('grade', 'is', null) : q).order('id').range(from, to);
+    });
+
+/// The index of the Results screen: every evaluation with what the statistics, the filter pills, the search
+/// and the card text need — and without the marksheet columns, which load with the visible page
+/// ([loadMarksheets]). Three requests in one wave.
 Future<StudentResultsData> loadStudentResults(String uid) async {
+  final r = await Future.wait([
+    _graded('marks', 'id, score, remarks, exam:exam_id(name, category, exam_date, total_marks, batch:batch_id(name))', uid, gradedOnly: false),
+    _graded('test_submissions', 'id, grade, feedback, graded_at, submitted_at, paper:test_paper_id(title, test_date, batch:batch_id(name))', uid),
+    _graded('homework_submissions', 'id, grade, feedback, graded_at, submitted_at, homework:homework_id(title, due_date, batch:batch_id(name))', uid),
+  ]);
+  // Mapping, date parsing, sorting and the averages leave the UI thread once the history is long.
+  return runHeavy(() => buildStudentResults(marks: r[0], testSubmissions: r[1], homeworkSubmissions: r[2]), size: (r[0].length + r[1].length + r[2].length) * 256);
+}
+
+/// Pure: rows (with their embedded parents) to the sorted result list and its statistics.
+StudentResultsData buildStudentResults({required List<Map<String, dynamic>> marks, required List<Map<String, dynamic>> testSubmissions, required List<Map<String, dynamic>> homeworkSubmissions}) {
   final results = <ResultItem>[];
-  final marks = await supabase.from('marks').select('id, score, remarks, exam_id, marksheet_url, marksheet_file_name, marksheet_photos').eq('student_id', uid);
+  String? batchName(Map<String, dynamic> parent) => _s(_m(parent['batch'])?['name']);
 
-  if (marks.isNotEmpty) {
-    final exams = await supabase.from('exams').select('*').inFilter('id', marks.map((m) => (m['exam_id'] ?? '').toString()).toList());
-    final examMap = {for (final e in exams) (e['id'] ?? '').toString(): e};
-    final bn = await _batchNames(exams.map((e) => e['batch_id']));
-    for (final m in marks) {
-      final exam = examMap[(m['exam_id'] ?? '').toString()];
-      if (exam == null) continue;
-      final total = (_n(exam['total_marks']) ?? 0) != 0 ? _n(exam['total_marks'])! : 100;
-      final score = _n(m['score']);
-      final photos = m['marksheet_photos'];
-      results.add(ResultItem(
-        id: 'exam-${m['id']}',
-        category: m['remarks'] == 'Auto-graded online quiz'
-            ? ResultCategory.quiz
-            : exam['category'] == 'school'
-                ? ResultCategory.school
-                : ResultCategory.tuition,
-        source: ResultSource.exam,
-        title: (exam['name'] ?? '').toString(),
-        date: _s(exam['exam_date']),
-        batchName: bn[(exam['batch_id'] ?? '').toString()],
-        remarks: _s(m['remarks']),
-        score: score,
-        totalMarks: total,
-        percentage: score == null ? null : score / total * 100,
-        rawGrade: null,
-        marksheetUrl: _s(m['marksheet_url']),
-        marksheetFileName: _s(m['marksheet_file_name']),
-        marksheetPhotos: photos is List ? photos.whereType<Map>().map((p) => MarksheetPhoto.fromJson(p.cast<String, dynamic>())).toList() : null,
-      ));
-    }
+  for (final m in marks) {
+    final exam = _m(m['exam']);
+    if (exam == null) continue;
+    final total = (_n(exam['total_marks']) ?? 0) != 0 ? _n(exam['total_marks'])! : 100;
+    final score = _n(m['score']);
+    results.add(ResultItem(
+      id: 'exam-${m['id']}',
+      category: m['remarks'] == 'Auto-graded online quiz'
+          ? ResultCategory.quiz
+          : exam['category'] == 'school'
+              ? ResultCategory.school
+              : ResultCategory.tuition,
+      source: ResultSource.exam,
+      title: (exam['name'] ?? '').toString(),
+      date: _s(exam['exam_date']),
+      batchName: batchName(exam),
+      remarks: _s(m['remarks']),
+      score: score,
+      totalMarks: total,
+      percentage: score == null ? null : score / total * 100,
+      rawGrade: null,
+    ));
   }
 
-  final tsubs = await supabase.from('test_submissions').select('id, test_paper_id, grade, feedback, graded_at, submitted_at').eq('student_id', uid).not('grade', 'is', null);
-  if (tsubs.isNotEmpty) {
-    final papers = await supabase.from('test_papers').select('id, title, test_date, batch_id').inFilter('id', tsubs.map((s) => (s['test_paper_id'] ?? '').toString()).toList());
-    final pm = {for (final p in papers) (p['id'] ?? '').toString(): p};
-    final bn = await _batchNames(papers.map((p) => p['batch_id']));
-    for (final s in tsubs) {
-      final p = pm[(s['test_paper_id'] ?? '').toString()];
-      if (p == null) continue;
-      final g = parseGradeValue(_s(s['grade']));
-      results.add(ResultItem(
-        id: 'test-${s['id']}',
-        category: ResultCategory.test,
-        source: ResultSource.test,
-        title: (p['title'] ?? '').toString(),
-        date: _s(p['test_date']) ?? _s(s['graded_at']) ?? _s(s['submitted_at']),
-        batchName: _s(p['batch_id']) != null ? bn[p['batch_id'] as String] : null,
-        remarks: _s(s['feedback']),
-        rawGrade: _s(s['grade']),
-        score: g?.score,
-        totalMarks: g?.total,
-        percentage: g?.percentage,
-      ));
-    }
+  for (final s in testSubmissions) {
+    final p = _m(s['paper']);
+    if (p == null) continue;
+    final g = parseGradeValue(_s(s['grade']));
+    results.add(ResultItem(
+      id: 'test-${s['id']}',
+      category: ResultCategory.test,
+      source: ResultSource.test,
+      title: (p['title'] ?? '').toString(),
+      date: _s(p['test_date']) ?? _s(s['graded_at']) ?? _s(s['submitted_at']),
+      batchName: batchName(p),
+      remarks: _s(s['feedback']),
+      rawGrade: _s(s['grade']),
+      score: g?.score,
+      totalMarks: g?.total,
+      percentage: g?.percentage,
+    ));
   }
 
-  final hsubs = await supabase.from('homework_submissions').select('id, homework_id, grade, feedback, graded_at, submitted_at').eq('student_id', uid).not('grade', 'is', null);
-  if (hsubs.isNotEmpty) {
-    final hws = await supabase.from('homework').select('id, title, due_date, batch_id').inFilter('id', hsubs.map((s) => (s['homework_id'] ?? '').toString()).toList());
-    final hm = {for (final h in hws) (h['id'] ?? '').toString(): h};
-    final bn = await _batchNames(hws.map((h) => h['batch_id']));
-    for (final s in hsubs) {
-      final h = hm[(s['homework_id'] ?? '').toString()];
-      if (h == null) continue;
-      final g = parseGradeValue(_s(s['grade']));
-      results.add(ResultItem(
-        id: 'hw-${s['id']}',
-        category: ResultCategory.homework,
-        source: ResultSource.homework,
-        title: (h['title'] ?? '').toString(),
-        date: _s(h['due_date']) ?? _s(s['graded_at']) ?? _s(s['submitted_at']),
-        batchName: bn[(h['batch_id'] ?? '').toString()],
-        remarks: _s(s['feedback']),
-        rawGrade: _s(s['grade']),
-        score: g?.score,
-        totalMarks: g?.total,
-        percentage: g?.percentage,
-      ));
-    }
+  for (final s in homeworkSubmissions) {
+    final h = _m(s['homework']);
+    if (h == null) continue;
+    final g = parseGradeValue(_s(s['grade']));
+    results.add(ResultItem(
+      id: 'hw-${s['id']}',
+      category: ResultCategory.homework,
+      source: ResultSource.homework,
+      title: (h['title'] ?? '').toString(),
+      date: _s(h['due_date']) ?? _s(s['graded_at']) ?? _s(s['submitted_at']),
+      batchName: batchName(h),
+      remarks: _s(s['feedback']),
+      rawGrade: _s(s['grade']),
+      score: g?.score,
+      totalMarks: g?.total,
+      percentage: g?.percentage,
+    ));
   }
 
-  int ms(String? d) => d == null ? 0 : (DateTime.tryParse(d)?.millisecondsSinceEpoch ?? 0);
-  results.sort((a, b) => ms(b.date) - ms(a.date));
+  // Newest first; each date is parsed once, and the id settles ties so the order is the same on every load.
+  final at = {for (final r in results) r.id: r.date == null ? 0 : (DateTime.tryParse(r.date!)?.millisecondsSinceEpoch ?? 0)};
+  results.sort((a, b) {
+    final d = at[b.id]! - at[a.id]!;
+    return d != 0 ? d : a.id.compareTo(b.id);
+  });
+  return StudentResultsData(results: results, stats: computeExamStats(results));
+}
+
+/// [results] newest first (the recent trend compares the three latest against the rest).
+ExamStats computeExamStats(List<ResultItem> results) {
   final pcts = results.map((r) => r.percentage).whereType<double>().toList();
-  var stats = ExamStats(totalExams: results.length, averageScore: 0, highestScore: 0, lowestScore: 0, passCount: 0, failCount: 0, numericResultCount: 0, recentTrend: null);
-
-  if (pcts.isNotEmpty) {
-    double sum(List<double> xs) => xs.fold(0.0, (a, b) => a + b);
-    final avg = sum(pcts) / pcts.length;
-    final passCount = pcts.where((p) => p >= 40).length;
-    double? recentTrend;
-    if (pcts.length >= 2) {
-      final cut = pcts.length < 3 ? pcts.length : 3;
-      final recent = pcts.sublist(0, cut);
-      final older = pcts.sublist(cut);
-      final ra = sum(recent) / recent.length;
-      recentTrend = older.isNotEmpty ? _r1(ra - sum(older) / older.length) : _r1(pcts[0] - avg);
-    }
-    stats = ExamStats(
-      totalExams: results.length,
-      averageScore: _r1(avg),
-      highestScore: _r1(pcts.reduce((a, b) => a > b ? a : b)),
-      lowestScore: _r1(pcts.reduce((a, b) => a < b ? a : b)),
-      passCount: passCount,
-      failCount: pcts.length - passCount,
-      numericResultCount: pcts.length,
-      recentTrend: recentTrend,
-    );
+  if (pcts.isEmpty) {
+    return ExamStats(totalExams: results.length, averageScore: 0, highestScore: 0, lowestScore: 0, passCount: 0, failCount: 0, numericResultCount: 0, recentTrend: null);
   }
+  double sum(List<double> xs) => xs.fold(0.0, (a, b) => a + b);
+  final avg = sum(pcts) / pcts.length;
+  final passCount = pcts.where((p) => p >= 40).length;
+  double? recentTrend;
+  if (pcts.length >= 2) {
+    final cut = pcts.length < 3 ? pcts.length : 3;
+    final recent = pcts.sublist(0, cut);
+    final older = pcts.sublist(cut);
+    final ra = sum(recent) / recent.length;
+    recentTrend = older.isNotEmpty ? _r1(ra - sum(older) / older.length) : _r1(pcts[0] - avg);
+  }
+  return ExamStats(
+    totalExams: results.length,
+    averageScore: _r1(avg),
+    highestScore: _r1(pcts.reduce((a, b) => a > b ? a : b)),
+    lowestScore: _r1(pcts.reduce((a, b) => a < b ? a : b)),
+    passCount: passCount,
+    failCount: pcts.length - passCount,
+    numericResultCount: pcts.length,
+    recentTrend: recentTrend,
+  );
+}
 
-  return StudentResultsData(results: results, stats: stats);
+/// The visible page: [page] as it sits in the index, exam results completed with their marksheet (the only
+/// columns the index leaves out). A page without exam results needs no request at all.
+Future<List<ResultItem>> loadResultRows(List<ResultItem> page) async {
+  final markIds = [for (final r in page) ?r.markId];
+  if (markIds.isEmpty) return page;
+  final parts = await Future.wait([
+    for (final ids in idChunks(markIds)) supabase.from('marks').select('id, marksheet_url, marksheet_file_name, marksheet_photos').inFilter('id', ids),
+  ]);
+  final sheets = {for (final p in parts) for (final m in p) (m['id'] ?? '').toString(): m};
+  return [
+    for (final r in page)
+      () {
+        final m = sheets[r.markId];
+        if (m == null) return r;
+        final photos = m['marksheet_photos'];
+        return r.withMarksheet(
+          url: _s(m['marksheet_url']),
+          fileName: _s(m['marksheet_file_name']),
+          photos: photos is List ? photos.whereType<Map>().map((p) => MarksheetPhoto.fromJson(p.cast<String, dynamic>())).toList() : null,
+        );
+      }(),
+  ];
 }
 
 class CategoryMeta {

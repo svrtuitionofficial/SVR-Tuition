@@ -1,10 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
+import 'package:go_router/go_router.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 
 import '../../auth/auth_provider.dart';
+import '../../components/attendance/attendance_history_sheet.dart';
+import '../../components/attendance/quick_attendance.dart';
 import '../../components/timings/daily_timings_workspace.dart' show DashedBox;
 import '../../core/api.dart';
 import '../../core/storage.dart';
@@ -12,16 +16,24 @@ import '../../core/supabase.dart';
 import '../../hooks/use_online.dart';
 import '../../hooks/use_row_cache.dart';
 import '../../hooks/use_windowed.dart';
-import '../../lib/date_utils.dart' show getTodayIST;
+import '../../lib/class_qr.dart';
+import '../../lib/confirm.dart';
+import '../../lib/date_utils.dart' show formatDisplayDateIST, getDaysAgoIST, getTodayIST, isValidDateString;
+import '../../lib/device_tier.dart' show downloadConcurrency;
 import '../../lib/haptics.dart';
+import '../../lib/leave_requests.dart';
 import '../../lib/offline_queue.dart';
+import '../../lib/permissions.dart';
+import '../../lib/pool.dart';
 import '../../lib/whatsapp.dart';
 import '../../models/batch.dart';
 import '../../models/enums.dart';
+import '../../models/profile.dart' show UserRole;
 import '../../shell/role_shell.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
 import '../../lib/my_batches.dart';
+import 'attendance_register_screen.dart' show routeQueryParam;
 
 typedef _Row = Map<String, dynamic>;
 
@@ -32,22 +44,105 @@ class AttendanceStudent {
   final String email;
   final AttendanceStatus status;
   final String? phone;
-  const AttendanceStudent({required this.id, required this.fullName, required this.email, required this.status, this.phone});
-  AttendanceStudent withStatus(AttendanceStatus s) => AttendanceStudent(id: id, fullName: fullName, email: email, status: s, phone: phone);
+  /// Minutes late; only meaningful with [AttendanceStatus.late].
+  final int? lateMinutes;
+  /// Register note already on the server row (e.g. 'Approved leave').
+  final String? note;
+  const AttendanceStudent({required this.id, required this.fullName, required this.email, required this.status, this.phone, this.lateMinutes, this.note});
+
+  /// Present / absent clear the late time; late keeps [lateMinutes] (or the current one when re-marking late).
+  AttendanceStudent withStatus(AttendanceStatus s, {int? lateMinutes}) => AttendanceStudent(
+    id: id,
+    fullName: fullName,
+    email: email,
+    status: s,
+    phone: phone,
+    lateMinutes: s == AttendanceStatus.late ? (lateMinutes ?? (status == AttendanceStatus.late ? this.lateMinutes : null)) : null,
+    note: note,
+  );
+
+  /// Status plus late time, the unit "unsaved" is measured in ('late:30', 'present').
+  String get markKey => status == AttendanceStatus.late && lateMinutes != null ? 'late:$lateMinutes' : status.name;
+
+  /// Back from [markKey]; old caches stored bare status names, which parse the same way.
+  AttendanceStudent withMarkKey(String key) {
+    final i = key.indexOf(':');
+    final st = AttendanceStatus.parse(i < 0 ? key : key.substring(0, i)) ?? status;
+    return AttendanceStudent(id: id, fullName: fullName, email: email, status: st, phone: phone, lateMinutes: i < 0 ? null : int.tryParse(key.substring(i + 1)), note: note);
+  }
+
   String get displayName => (fullName ?? '').isNotEmpty ? fullName! : email;
-  Map<String, dynamic> toJson() => {'id': id, 'full_name': fullName, 'email': email, 'status': status.name, 'phone': phone};
+  Map<String, dynamic> toJson() => {'id': id, 'full_name': fullName, 'email': email, 'status': status.name, 'phone': phone, 'late_minutes': lateMinutes, 'note': note};
   factory AttendanceStudent.fromJson(Map<String, dynamic> j) => AttendanceStudent(
     id: (j['id'] ?? '').toString(),
     fullName: j['full_name'] as String?,
     email: (j['email'] ?? '').toString(),
     status: AttendanceStatus.parse(j['status'] as String?) ?? AttendanceStatus.absent,
     phone: j['phone'] as String?,
+    lateMinutes: (j['late_minutes'] as num?)?.toInt(),
+    note: j['note'] as String?,
   );
+}
+
+/// save-sheet `entries[]` for one row: `lateMinutes` only with status late, the leave note only for an absentee on leave.
+Map<String, dynamic> attendanceEntry(AttendanceStudent s, {bool onLeave = false, String leaveNote = 'Approved leave'}) => {
+  'studentId': s.id,
+  'status': s.status.name,
+  if (s.status == AttendanceStatus.late && s.lateMinutes != null) 'lateMinutes': s.lateMinutes,
+  if (s.status == AttendanceStatus.absent && onLeave) 'note': leaveNote,
+};
+
+// `attendance.late_minutes` lands with a backend migration; until then the register reads without it.
+var _lateColumnMissing = false;
+
+bool _isMissingColumn(Object e) => e is PostgrestException && (e.code == '42703' || e.code == 'PGRST204' || e.message.contains('late_minutes'));
+
+/// Existing rows for one register, with late minutes when the column exists.
+Future<List<Map<String, dynamic>>> _existingRows(String batch, String date) async {
+  if (!_lateColumnMissing) {
+    try {
+      return await supabase.from('attendance').select('student_id, status, notes, late_minutes').eq('batch_id', batch).eq('date', date);
+    } catch (e) {
+      if (!_isMissingColumn(e)) rethrow;
+      _lateColumnMissing = true;
+    }
+  }
+  return supabase.from('attendance').select('student_id, status, notes').eq('batch_id', batch).eq('date', date);
+}
+
+/// [raw] when it is a real `yyyy-MM-dd` date no later than [today]; null otherwise (the screen then opens today).
+String? registerDateOrNull(String? raw, String today) => raw != null && isValidDateString(raw) && raw.compareTo(today) <= 0 ? raw : null;
+
+/// "Copy from last class": the previous register's marks laid over [roster] as unsaved marks. A late arrival last
+/// time counts as came (present, no time); students on approved leave for the open date and students who were not
+/// in that register keep the mark they have.
+List<AttendanceStudent> copyFromLastClass(List<AttendanceStudent> roster, Iterable<Map<String, dynamic>> lastRows, Set<String> onLeave) {
+  final last = {for (final r in lastRows) (r['student_id'] ?? '').toString(): AttendanceStatus.parse(r['status'] as String?)};
+  return [
+    for (final s in roster)
+      switch (onLeave.contains(s.id) ? null : last[s.id]) {
+        null => s,
+        AttendanceStatus.absent => s.withStatus(AttendanceStatus.absent),
+        _ => s.withStatus(AttendanceStatus.present),
+      },
+  ];
+}
+
+/// The most recent register of [batch] saved before [before]: its date and marks. Null when there is none.
+Future<({String date, List<Map<String, dynamic>> rows})?> _lastRegister(String batch, String before) async {
+  final latest = await supabase.from('attendance').select('date').eq('batch_id', batch).lt('date', before).order('date', ascending: false).limit(1);
+  final date = latest.firstOrNull?['date']?.toString() ?? '';
+  if (date.length < 10) return null;
+  final day = date.substring(0, 10);
+  return (date: day, rows: await supabase.from('attendance').select('student_id, status').eq('batch_id', batch).eq('date', day).limit(1000));
 }
 
 const _cacheTtl = Duration(minutes: 20);
 
-Map<String, AttendanceStatus> _buildStatusMap(List<AttendanceStudent> students) => {for (final s in students) s.id: s.status};
+/// `attendance.notes` for a student absent on an approved leave.
+const _leaveNote = 'Approved leave';
+
+Map<String, String> _buildStatusMap(List<AttendanceStudent> students) => {for (final s in students) s.id: s.markKey};
 
 String _formatSavedAt(String? savedAt, bool isPending, bool isFailed) {
   if (savedAt == null || savedAt.isEmpty) return 'Not saved yet';
@@ -65,11 +160,15 @@ String _formatSavedAt(String? savedAt, bool isPending, bool isFailed) {
   AttendanceStatus.absent => (bg: Palette.red[100]!, fg: Palette.red[700]!, solid: Palette.red[500]!),
 };
 
-/// Port of `src/screens/tutor/AttendanceScreen.tsx`.
+/// Port of `src/screens/tutor/AttendanceScreen.tsx`. Also the admin register ('/admin/attendance'): an admin
+/// (by role, or [admin] when routed explicitly) gets every active batch with the same modes, late times and past dates.
 class TutorAttendanceScreen extends HookConsumerWidget {
   final String? batchId;
   final String? preset;
-  const TutorAttendanceScreen({super.key, this.batchId, this.preset});
+  final bool? admin;
+  /// Register to open (`yyyy-MM-dd`, e.g. a day tapped in the monthly register); today when absent, invalid or in the future.
+  final String? date;
+  const TutorAttendanceScreen({super.key, this.batchId, this.preset, this.admin, this.date});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -77,13 +176,20 @@ class TutorAttendanceScreen extends HookConsumerWidget {
     final isDark = ref.watch(isDarkProvider);
     final toast = ref.read(toastProvider);
     final userId = ref.watch(profileProvider.select((p) => p!.id));
+    final isAdmin = admin ?? ref.watch(roleProvider) == UserRole.admin;
     final today = useMemoized(getTodayIST, const []);
+    final yesterday = useMemoized(() => getDaysAgoIST(1), const []);
 
+    // Until the route passes `date` to the constructor, read it from the location ('/tutor/attendance?date=…').
+    final openDate = registerDateOrNull(date ?? routeQueryParam(context, 'date'), today);
     final batches = useState<List<Batch>>(const []);
     final selectedBatch = useState<String>(batchId ?? '');
-    final selectedDate = useState(today);
+    final selectedDate = useState(openDate ?? today);
+    // Looking up the previous class for "Copy from last class".
+    final copying = useState(false);
     final students = useState<List<AttendanceStudent>>(const []);
-    final initialStatusByStudent = useState<Map<String, AttendanceStatus>>(const {});
+    // Server state per student as [AttendanceStudent.markKey] ('present', 'late:30'); the diff is the unsaved set.
+    final initialStatusByStudent = useState<Map<String, String>>(const {});
     final selectedStudentIds = useState<List<String>>(const []);
     final searchQuery = useState('');
     final statusFilter = useState<AttendanceStatus?>(null); // null = all
@@ -96,12 +202,38 @@ class TutorAttendanceScreen extends HookConsumerWidget {
     final saving = useState(false);
     // Dashboard "Quick mark": pre-set everyone present once, tutor only unticks absentees.
     final presetApplied = useRef(false);
+    // Students with an approved leave covering the selected date: "On leave" chip, kept absent, no absence alert.
+    final onLeave = useState<Set<String>>(const {});
+    // Marking mode picked above the roster; while set, a row tap toggles present/absent.
+    final mode = useState<MarkMode?>(null);
+    // Printed class QR scanned today; sent as `classQr` with every save it covers.
+    final scan = useState<ScannedClassQr?>(null);
+    final verifying = useState(false);
 
     final cacheKey = '${StorageKeys.cachePrefix}attendance:$userId:${selectedBatch.value}:${selectedDate.value}';
     bool mounted() => context.mounted;
 
     final fetchTutorBatches = useCallback(() async {
       loading.value = true;
+      // The picker only shows name + subject: no need for descriptions/schedules of every batch.
+      const cols = 'id, name, subject, is_active';
+      List<_Row> assigned;
+      if (isAdmin) {
+        try {
+          assigned = await supabase.from('batches').select(cols).eq('is_active', true).order('name').limit(500);
+        } catch (_) {
+          toast.error('Unable to load active batches');
+          if (mounted()) loading.value = false;
+          return;
+        }
+        if (!mounted()) return;
+        final next = assigned.map(Batch.fromJson).toList();
+        batches.value = next;
+        final cur = selectedBatch.value;
+        selectedBatch.value = cur.isNotEmpty && next.any((b) => b.id == cur) ? cur : (next.firstOrNull?.id ?? '');
+        loading.value = false;
+        return;
+      }
       List<_Row> batchTutors;
       try {
         batchTutors = await tutorBatchLinkRows(userId);
@@ -118,9 +250,8 @@ class TutorAttendanceScreen extends HookConsumerWidget {
         loading.value = false;
         return;
       }
-      List<_Row> assigned;
       try {
-        assigned = await supabase.from('batches').select().inFilter('id', batchTutors.map((bt) => (bt['batch_id'] ?? '').toString()).toList()).eq('is_active', true);
+        assigned = await supabase.from('batches').select(cols).inFilter('id', batchTutors.map((bt) => (bt['batch_id'] ?? '').toString()).toList()).eq('is_active', true);
       } catch (_) {
         toast.error('Unable to load active batches');
         if (mounted()) loading.value = false;
@@ -132,9 +263,11 @@ class TutorAttendanceScreen extends HookConsumerWidget {
       final cur = selectedBatch.value;
       selectedBatch.value = cur.isNotEmpty && next.any((b) => b.id == cur) ? cur : (next.firstOrNull?.id ?? '');
       loading.value = false;
-    }, [userId]);
+    }, [userId, isAdmin]);
 
-    void resetRoster(List<AttendanceStudent> list, Map<String, AttendanceStatus> map, String? savedAt) {
+    void resetRoster(List<AttendanceStudent> list, Map<String, String> map, String? savedAt, [Set<String> leave = const {}]) {
+      onLeave.value = leave;
+      mode.value = null;
       students.value = list;
       initialStatusByStudent.value = map;
       selectedStudentIds.value = const [];
@@ -143,11 +276,12 @@ class TutorAttendanceScreen extends HookConsumerWidget {
       lastSavedAt.value = savedAt;
     }
 
-    Future<void> writeCache(String key, List<AttendanceStudent> list, Map<String, AttendanceStatus> map, String? savedAt, int rows, {bool pending = false}) => Storage.setJSON(key, {
+    Future<void> writeCache(String key, List<AttendanceStudent> list, Map<String, String> map, String? savedAt, int rows, {bool pending = false}) => Storage.setJSON(key, {
       'at': DateTime.now().millisecondsSinceEpoch,
       'value': {
         'students': list.map((s) => s.toJson()).toList(),
-        'initialStatusByStudent': map.map((k, v) => MapEntry(k, v.name)),
+        'onLeave': onLeave.value.toList(),
+        'initialStatusByStudent': map,
         'savedAt': savedAt,
         'serverRows': rows,
         'pending': pending,
@@ -176,8 +310,8 @@ class TutorAttendanceScreen extends HookConsumerWidget {
       if (cachedStudents != null && cachedStudents.isNotEmpty && DateTime.now().millisecondsSinceEpoch - ((cached!['at'] as num?)?.toInt() ?? 0) < _cacheTtl.inMilliseconds) {
         final list = cachedStudents.whereType<Map>().map((m) => AttendanceStudent.fromJson(Map<String, dynamic>.from(m))).toList();
         final rawMap = (cv as Map)['initialStatusByStudent'];
-        final map = rawMap is Map ? {for (final e in rawMap.entries) e.key.toString(): AttendanceStatus.parse(e.value?.toString()) ?? AttendanceStatus.absent} : _buildStatusMap(list);
-        resetRoster(list, map, cv['savedAt'] as String?);
+        final map = rawMap is Map ? {for (final e in rawMap.entries) e.key.toString(): (e.value ?? 'absent').toString()} : _buildStatusMap(list);
+        resetRoster(list, map, cv['savedAt'] as String?, {for (final id in (cv['onLeave'] as List?) ?? const []) id.toString()});
         serverRows.value = (cv['serverRows'] as num?)?.toInt() ?? 0;
         rosterMatchesKey = true;
         loading.value = false;
@@ -192,28 +326,32 @@ class TutorAttendanceScreen extends HookConsumerWidget {
           loading.value = false;
           return;
         }
-        final profiles = await supabase.from('profiles').select().inFilter('id', enrollments.map((e) => (e['student_id'] ?? '').toString()).toList());
+        final ids = enrollments.map((e) => (e['student_id'] ?? '').toString()).toList();
+        // Independent reads run together; the leave lookup never throws (no table yet = nobody on leave).
+        final (profiles, existing, leave) = await (
+          supabase.from('profiles').select('id, full_name, email, phone, father_phone, mother_phone').inFilter('id', ids),
+          _existingRows(batch, date),
+          approvedLeaveStudentIds(ids, date),
+        ).wait;
         if (!mounted()) return;
-        final existing = await supabase.from('attendance').select('student_id, status').eq('batch_id', batch).eq('date', date);
-        if (!mounted()) return;
-        final attendanceMap = {for (final a in existing) (a['student_id'] ?? '').toString(): AttendanceStatus.parse(a['status'] as String?) ?? AttendanceStatus.absent};
+        final attendanceMap = {for (final a in existing) (a['student_id'] ?? '').toString(): a};
         serverRows.value = attendanceMap.length;
         String? str(Object? v) => v is String && v.isNotEmpty ? v : null;
-        final list =
-            profiles
-                .map(
-                  (p) => AttendanceStudent(
-                    id: (p['id'] ?? '').toString(),
-                    fullName: p['full_name'] as String?,
-                    email: (p['email'] ?? '').toString(),
-                    status: attendanceMap[p['id']] ?? AttendanceStatus.absent,
-                    phone: str(p['father_phone']) ?? str(p['mother_phone']) ?? str(p['phone']),
-                  ),
-                )
-                .toList()
-              ..sort((a, b) => a.displayName.toLowerCase().compareTo(b.displayName.toLowerCase()));
+        final list = profiles.map((p) {
+          final a = attendanceMap[p['id']];
+          final status = AttendanceStatus.parse(a?['status'] as String?) ?? AttendanceStatus.absent;
+          return AttendanceStudent(
+            id: (p['id'] ?? '').toString(),
+            fullName: p['full_name'] as String?,
+            email: (p['email'] ?? '').toString(),
+            status: status,
+            phone: str(p['father_phone']) ?? str(p['mother_phone']) ?? str(p['phone']),
+            lateMinutes: status == AttendanceStatus.late ? (a?['late_minutes'] as num?)?.toInt() : null,
+            note: str(a?['notes']),
+          );
+        }).toList()..sort((a, b) => a.displayName.toLowerCase().compareTo(b.displayName.toLowerCase()));
         final map = _buildStatusMap(list);
-        resetRoster(list, map, null);
+        resetRoster(list, map, null, leave);
         await writeCache(key, list, map, null, attendanceMap.length);
       } catch (_) {
         // Never leave the previous batch's roster under the newly selected one: saving it posts students
@@ -238,13 +376,18 @@ class TutorAttendanceScreen extends HookConsumerWidget {
       return null;
     }, [batchId]);
     useEffect(() {
+      if (openDate != null) selectedDate.value = openDate;
+      return null;
+    }, [openDate]);
+    useEffect(() {
       if (selectedBatch.value.isNotEmpty && selectedDate.value.isNotEmpty) fetchStudentsAndAttendance();
       return null;
     }, [selectedBatch.value, selectedDate.value, fetchStudentsAndAttendance]);
     useEffect(() {
       if (preset != 'present' || presetApplied.value || students.value.isEmpty || selectedBatch.value != batchId) return null;
       presetApplied.value = true;
-      students.value = students.value.map((s) => s.withStatus(AttendanceStatus.present)).toList();
+      students.value = students.value.map((s) => onLeave.value.contains(s.id) ? s : s.withStatus(AttendanceStatus.present)).toList();
+      mode.value = MarkMode.allPresent;
       toast.info('Everyone marked present. Tap absentees, then save.');
       return null;
     }, [students.value.length, preset, batchId, selectedBatch.value]);
@@ -261,19 +404,45 @@ class TutorAttendanceScreen extends HookConsumerWidget {
     final rowCache = useRowCache();
     final filteredStudentIds = useMemoized(() => filteredStudents.map((s) => s.id).toList(), [filteredStudents]);
     final selectedStudentSet = useMemoized(() => selectedStudentIds.value.toSet(), [selectedStudentIds.value]);
-    final unsavedStudentIds = useMemoized(() => students.value.where((s) => initialStatusByStudent.value[s.id] != s.status).map((s) => s.id).toList(), [initialStatusByStudent.value, students.value]);
+    final unsavedStudentIds = useMemoized(() => students.value.where((s) => initialStatusByStudent.value[s.id] != s.markKey).map((s) => s.id).toList(), [initialStatusByStudent.value, students.value]);
     final unsavedStudentSet = useMemoized(() => unsavedStudentIds.toSet(), [unsavedStudentIds]);
     final allVisibleStudentsSelected = filteredStudentIds.isNotEmpty && filteredStudentIds.every(selectedStudentSet.contains);
     final selectedVisibleCount = filteredStudentIds.where(selectedStudentSet.contains).length;
     final hasUnsavedChanges = unsavedStudentIds.isNotEmpty;
     final canSave = hasUnsavedChanges || syncFailure.value || (students.value.isNotEmpty && serverRows.value == 0 && !pendingSync.value);
-    final presentCount = students.value.where((s) => s.status == AttendanceStatus.present).length;
-    final lateCount = students.value.where((s) => s.status == AttendanceStatus.late).length;
-    final absentCount = students.value.where((s) => s.status == AttendanceStatus.absent).length;
+    final counts = useMemoized(() {
+      var present = 0, late = 0, absent = 0;
+      for (final s in students.value) {
+        switch (s.status) {
+          case AttendanceStatus.present:
+            present++;
+          case AttendanceStatus.late:
+            late++;
+          case AttendanceStatus.absent:
+            absent++;
+        }
+      }
+      return (present: present, late: late, absent: absent);
+    }, [students.value]);
+    final presentCount = counts.present, lateCount = counts.late, absentCount = counts.absent;
+    // The server notifies families of late arrivals on save; say so only while this sheet has an unsaved late mark.
+    final lateUnsaved = lateCount > 0 && students.value.any((s) => s.status == AttendanceStatus.late && unsavedStudentSet.contains(s.id));
 
-    void updateAttendance(String id, AttendanceStatus status) {
-      haptics.selection();
-      students.value = students.value.map((s) => s.id == id ? s.withStatus(status) : s).toList();
+    void setStudent(String id, AttendanceStudent Function(AttendanceStudent s) fn) => students.value = [for (final s in students.value) s.id == id ? fn(s) : s];
+
+    /// Late asks for the time (10 min / 30 min / 1 hr / 2 hr / custom); present and absent apply at once.
+    Future<void> updateAttendance(String id, AttendanceStatus status) async {
+      if (status != AttendanceStatus.late) {
+        haptics.selection();
+        setStudent(id, (s) => s.withStatus(status));
+        return;
+      }
+      final cur = students.value.where((s) => s.id == id).firstOrNull;
+      if (cur == null) return;
+      final picked = await showLateMinutesSheet(context, studentName: cur.displayName, current: cur.lateMinutes);
+      if (picked == null || !mounted()) return;
+      // "Late, no time" must clear an earlier time, so build the row explicitly rather than through withStatus.
+      setStudent(id, (s) => AttendanceStudent(id: s.id, fullName: s.fullName, email: s.email, status: AttendanceStatus.late, phone: s.phone, lateMinutes: picked.minutes, note: s.note));
     }
 
     void toggleStudentSelection(String id) {
@@ -302,15 +471,77 @@ class TutorAttendanceScreen extends HookConsumerWidget {
         toast.error(target == 'selected' ? 'Select at least one student first' : 'No students available for this action');
         return;
       }
+      // Approved leave stays absent under bulk present/late; only an explicit selection overrides it.
       final set = ids.toSet();
+      if (status != AttendanceStatus.absent && target != 'selected') set.removeAll(onLeave.value);
       students.value = students.value.map((s) => set.contains(s.id) ? s.withStatus(status) : s).toList();
-      toast.success('Marked ${ids.length} $target student${ids.length == 1 ? '' : 's'} as ${status.name}');
+      toast.success('Marked ${set.length} $target student${set.length == 1 ? '' : 's'} as ${status.name}');
+    }
+
+    /// Starts the sheet over in [m]: "All present except…" marks everyone present (approved leave keeps its status),
+    /// "Select present" marks everyone absent; a row tap then toggles present/absent and the tutor saves once.
+    /// Asks first when that would replace marks already made.
+    Future<void> setMode(MarkMode m) async {
+      if (students.value.isEmpty || m == mode.value) return;
+      if (hasUnsavedChanges) {
+        final ok = await confirm(
+          context,
+          'This replaces the marks you have made on this sheet so far.',
+          title: m == MarkMode.allPresent ? 'Mark everyone present?' : 'Start everyone absent?',
+          confirmLabel: 'Continue',
+        );
+        if (!ok || !mounted()) return;
+      }
+      haptics.lightClick();
+      students.value = [
+        for (final s in students.value)
+          m == MarkMode.selectPresent
+              ? s.withStatus(AttendanceStatus.absent)
+              : onLeave.value.contains(s.id)
+              ? s
+              : s.withStatus(AttendanceStatus.present),
+      ];
+      mode.value = m;
+    }
+
+    void toggleQuick(String id) {
+      haptics.selection();
+      students.value = students.value.map((s) => s.id == id ? s.withStatus(s.status == AttendanceStatus.absent ? AttendanceStatus.present : AttendanceStatus.absent) : s).toList();
     }
 
     void discardChanges() {
       if (unsavedStudentIds.isEmpty) return;
-      students.value = students.value.map((s) => s.withStatus(initialStatusByStudent.value[s.id] ?? s.status)).toList();
+      students.value = students.value.map((s) => s.withMarkKey(initialStatusByStudent.value[s.id] ?? s.markKey)).toList();
+      mode.value = null;
       toast.success('Unsaved changes discarded');
+    }
+
+    /// Prefills the sheet from the last saved class of this batch. Marks stay unsaved until the tutor saves.
+    Future<void> copyLastClass() async {
+      if (copying.value || students.value.isEmpty) return;
+      if (hasUnsavedChanges) {
+        final ok = await confirm(context, 'This replaces the marks you have made on this sheet so far.', title: 'Copy from last class?', confirmLabel: 'Copy');
+        if (!ok || !mounted()) return;
+      }
+      final batch = selectedBatch.value, date = selectedDate.value;
+      copying.value = true;
+      try {
+        final last = await _lastRegister(batch, date);
+        // The tutor moved to another sheet while this one was loading.
+        if (!mounted() || batch != selectedBatch.value || date != selectedDate.value) return;
+        if (last == null || last.rows.isEmpty) {
+          toast.info('No earlier class saved for this batch');
+          return;
+        }
+        students.value = copyFromLastClass(students.value, last.rows, onLeave.value);
+        mode.value = null;
+        haptics.lightClick();
+        toast.success('Copied from ${formatDisplayDateIST(last.date, 'EEE, d MMM')}', 'Review the marks, then save.');
+      } catch (e) {
+        toast.error(errorMessage(e, 'Could not load the last class'));
+      } finally {
+        if (mounted()) copying.value = false;
+      }
     }
 
     // Absentee alert: after saving today's sheet, offer 1-tap WhatsApp / push to each absent student's family (once per student per day).
@@ -320,7 +551,7 @@ class TutorAttendanceScreen extends HookConsumerWidget {
     Future<void> promptAbsentees(List<AttendanceStudent> list) async {
       if (selectedDate.value != today) return;
       final done = (await Storage.getJSON<List<dynamic>>(alertKey, const [])).map((e) => e.toString()).toSet();
-      final absentees = list.where((s) => s.status == AttendanceStatus.absent && !done.contains(s.id)).toList();
+      final absentees = list.where((s) => s.status == AttendanceStatus.absent && !done.contains(s.id) && !onLeave.value.contains(s.id)).toList();
       if (absentees.isEmpty || !mounted()) return;
       await showAppSheet<void>(
         context,
@@ -331,18 +562,92 @@ class TutorAttendanceScreen extends HookConsumerWidget {
       );
     }
 
+    Future<QrBatch?> pickQrBatch(List<QrBatch> options) => showAppSheet<QrBatch>(
+      context,
+      title: 'Which batch are you taking?',
+      subtitle: 'This QR is for the whole centre.',
+      builder: (ctx) => Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (final b in options)
+            ListRow(title: b.name, left: Icon(LucideIcons.users, size: 18, color: c.mutedForeground), onTap: () => Navigator.of(ctx).pop(b)),
+        ],
+      ),
+    );
+
+    /// Printed class QR → verify with the server (it logs the check-in) → open that batch for today. Offline, the
+    /// payload decides which batch opens and the server checks the code when the save syncs.
+    Future<void> scanClassQr() async {
+      if (verifying.value) return;
+      if (!await ensurePermission(context, PermissionKind.camera)) {
+        toast.info('Camera not available', 'Mark attendance manually on the roster.');
+        return;
+      }
+      if (!context.mounted) return;
+      final qr = await Navigator.of(context).push<ClassQr>(MaterialPageRoute(fullscreenDialog: true, builder: (_) => const ClassQrScannerPage()));
+      if (qr == null || !mounted()) return;
+      verifying.value = true;
+      try {
+        ClassQrCheck? check;
+        try {
+          if (await isOnlineNow()) check = await verifyClassQr(qr);
+        } catch (e) {
+          if (!isNetworkError(e)) rethrow;
+        }
+        if (!mounted()) return;
+        final options = check?.batches ?? [for (final b in batches.value) if (qr.batchId == null || b.id == qr.batchId) (id: b.id, name: b.name)];
+        if (options.isEmpty) {
+          haptics.errorPattern();
+          toast.error(qr.batchId == null ? 'No active batches to open' : 'This QR is for a batch you do not teach');
+          return;
+        }
+        final target = options.length == 1 ? options.first : await pickQrBatch(options);
+        if (target == null || !mounted()) return;
+        final batchFor = check != null ? check.batchId : qr.batchId;
+        final label = check?.label?.trim() ?? '';
+        scan.value = ScannedClassQr(qr: qr, batchId: batchFor, date: today, label: label.isNotEmpty ? label : (batchFor == null ? 'Whole centre' : target.name), verified: check != null);
+        if (!batches.value.any((b) => b.id == target.id)) {
+          invalidateMyBatches(); // linked after this screen loaded its list
+          await fetchTutorBatches();
+          if (!mounted()) return;
+        }
+        // Same batch + today already open: nothing reloads, marks made before the scan stay.
+        selectedDate.value = today;
+        selectedBatch.value = target.id;
+        haptics.successPattern();
+      } catch (e) {
+        haptics.errorPattern();
+        toast.error(errorMessage(e, 'Could not check this QR code'));
+      } finally {
+        if (mounted()) verifying.value = false;
+      }
+    }
+
     Future<void> saveAttendance() async {
       if (selectedBatch.value.isEmpty || students.value.isEmpty) {
         toast.error('Select a batch with enrolled students');
         return;
       }
+      if (saving.value) return;
+      // The server rejects future dates; catch a picker/clock mismatch before queueing a doomed save.
+      if (selectedDate.value.compareTo(getTodayIST()) > 0) {
+        toast.error('Attendance cannot be marked for a future date');
+        return;
+      }
       saving.value = true;
+      final scanned = scan.value;
+      final classQr = scanned != null && scanned.covers(selectedBatch.value, selectedDate.value) ? scanned.qr : null;
       try {
         final list = students.value;
+        // The leave note travels only through save-sheet (batch-assignment checked). The route drops it until it
+        // persists entries[].note -> attendance.notes; there is no direct client write to attendance.
         final payload = {
           'batchId': selectedBatch.value,
           'date': selectedDate.value,
-          'entries': list.map((s) => {'studentId': s.id, 'status': s.status.name}).toList(),
+          'entries': [for (final s in list) attendanceEntry(s, onLeave: onLeave.value.contains(s.id), leaveNote: _leaveNote)],
+          // Travels inside the queued body too: an offline scan is checked by the server when the save syncs.
+          if (classQr != null) 'classQr': classQr.toJson(),
         };
         final batchLabel = batchName ?? 'batch';
         final r = await sendOrQueue<_Row?>(
@@ -358,6 +663,7 @@ class TutorAttendanceScreen extends HookConsumerWidget {
           lastSavedAt.value = now;
           pendingSync.value = true;
           syncFailure.value = false;
+          mode.value = null;
           toast.info('You are offline. Attendance queued for sync.');
           await writeCache(cacheKey, list, nextMap, now, serverRows.value, pending: true);
           return;
@@ -369,14 +675,20 @@ class TutorAttendanceScreen extends HookConsumerWidget {
         pendingSync.value = false;
         syncFailure.value = false;
         serverRows.value = list.length;
+        mode.value = null;
         await writeCache(cacheKey, list, nextMap, savedAt, list.length);
         haptics.successPattern();
         toast.success('Attendance saved (${summary['changedRows'] ?? 0} updated, ${summary['unchangedRows'] ?? 0} unchanged)');
         promptAbsentees(list);
       } catch (error) {
         haptics.errorPattern();
+        // Server's own reason, e.g. "Scan the class QR code to take attendance" when the centre requires a scan.
         toast.error(errorMessage(error, 'Failed to save attendance'));
-        if (mounted()) syncFailure.value = true;
+        if (mounted()) {
+          syncFailure.value = true;
+          // A rejected code (renewed or deactivated by the admin) is dropped so the card asks for a fresh scan.
+          if (classQr != null && error is ApiError && error.status == 403) scan.value = null;
+        }
       } finally {
         if (mounted()) saving.value = false;
       }
@@ -392,7 +704,8 @@ class TutorAttendanceScreen extends HookConsumerWidget {
         } else {
           pendingSync.value = false;
           syncFailure.value = true;
-          toast.error('Attendance sync failed. Please review and save again.');
+          // lastError carries the server's reason (e.g. a class QR that was renewed while the save waited offline).
+          toast.error('Attendance sync failed. Please review and save again.', entry.lastError);
         }
       });
     }, [selectedBatch.value, selectedDate.value]);
@@ -403,6 +716,7 @@ class TutorAttendanceScreen extends HookConsumerWidget {
     }
 
     final showRoster = selectedBatch.value.isNotEmpty && students.value.isNotEmpty;
+    final qrForSheet = scan.value != null && scan.value!.covers(selectedBatch.value, selectedDate.value) ? scan.value : null;
     // The sticky bar grows with the user's text scale; keep the scroll inset in step so the last row stays reachable.
     final saveBarHeight = 96.0 * MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 1.6);
 
@@ -457,11 +771,12 @@ class TutorAttendanceScreen extends HookConsumerWidget {
           ),
           if (batches.value.isEmpty && !loading.value)
             EmptyState(
-              title: 'No batches assigned yet',
-              description: 'Ask an admin to link you to a batch first.',
+              title: isAdmin ? 'No active batches' : 'No batches assigned yet',
+              description: isAdmin ? 'Create or reactivate a batch to take attendance.' : 'Ask an admin to link you to a batch first.',
               icon: Icon(LucideIcons.users, size: 26, color: c.mutedForeground),
             )
           else ...[
+            ClassQrCard(scan: qrForSheet, busy: verifying.value, onScan: scanClassQr),
             AppCard(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -475,6 +790,37 @@ class TutorAttendanceScreen extends HookConsumerWidget {
                     onChanged: (v) => selectedBatch.value = v,
                   ),
                   DateField(label: 'Select Date', value: selectedDate.value, onChanged: (v) => selectedDate.value = v, maximumDate: DateTime.now()),
+                  // Any past register can be opened and corrected; future dates stay closed (picker max = today).
+                  Wrap(
+                    spacing: Spacing.sm,
+                    runSpacing: Spacing.sm,
+                    children: [
+                      AppChip(label: 'Today', outline: true, selected: selectedDate.value == today, onTap: () => selectedDate.value = today),
+                      AppChip(label: 'Yesterday', outline: true, selected: selectedDate.value == yesterday, onTap: () => selectedDate.value = yesterday),
+                    ],
+                  ),
+                  if (selectedDate.value != today)
+                    Container(
+                      padding: const EdgeInsets.all(Spacing.sm),
+                      decoration: BoxDecoration(
+                        color: isDark ? const Color.fromRGBO(245, 158, 11, 0.12) : Palette.amber[50],
+                        border: Border.all(color: isDark ? const Color.fromRGBO(245, 158, 11, 0.35) : Palette.amber[200]!),
+                        borderRadius: BorderRadius.circular(Radii.md),
+                      ),
+                      child: Row(
+                        spacing: Spacing.sm,
+                        children: [
+                          Icon(LucideIcons.history, size: 16, color: Palette.amber[600]),
+                          Expanded(
+                            child: AppText(
+                              'Editing the register for ${formatDisplayDateIST(selectedDate.value, 'EEE, d MMM y')}. Only changes you save are updated.',
+                              variant: TextVariant.small,
+                              color: isDark ? Palette.amber[400] : Palette.amber[700],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   AppInput(
                     label: 'Find Student',
                     placeholder: 'Search by name or email',
@@ -513,6 +859,7 @@ class TutorAttendanceScreen extends HookConsumerWidget {
                 ],
               ),
             ),
+            if (showRoster) AttendanceModeSwitch(mode: mode.value, onLeaveCount: onLeave.value.length, onChanged: setMode),
             if (showRoster)
               StatGrid(
                 gap: Spacing.sm,
@@ -521,6 +868,14 @@ class TutorAttendanceScreen extends HookConsumerWidget {
                   summaryCard('Late', lateCount, Palette.amber[600]!),
                   summaryCard('Absent', absentCount, Palette.red[600]!),
                   summaryCard('Unsaved', unsavedStudentIds.length, Palette.indigo[600]!),
+                ],
+              ),
+            if (showRoster && lateUnsaved)
+              Row(
+                spacing: 6,
+                children: [
+                  Icon(LucideIcons.bellRing, size: 14, color: c.mutedForeground),
+                  const Expanded(child: AppText('Family will be notified of late arrivals', variant: TextVariant.small, tone: TextTone.muted)),
                 ],
               ),
             if (selectedBatch.value.isNotEmpty)
@@ -532,7 +887,26 @@ class TutorAttendanceScreen extends HookConsumerWidget {
                       spacing: Spacing.sm,
                       children: [
                         Icon(LucideIcons.calendar, size: 18, color: c.foreground),
-                        AppText('Students (${filteredStudents.length})', variant: TextVariant.heading),
+                        Expanded(child: AppText('Students (${filteredStudents.length})', variant: TextVariant.heading, maxLines: 1)),
+                        AppIconButton(
+                          label: 'Monthly register',
+                          onPressed: () => context.push(Uri(path: '${isAdmin ? '/admin' : '/tutor'}/attendance-register', queryParameters: {'batchId': selectedBatch.value}).toString()),
+                          icon: Icon(LucideIcons.table, size: 18, color: c.foreground),
+                        ),
+                        if (serverRows.value > 0)
+                          AppButton(
+                            title: 'History',
+                            variant: ButtonVariant.ghost,
+                            size: ButtonSize.sm,
+                            onPressed: () => showAttendanceHistorySheet(
+                              context,
+                              batchId: selectedBatch.value,
+                              date: selectedDate.value,
+                              batchName: batchName ?? 'Batch',
+                              names: {for (final s in students.value) s.id: s.displayName},
+                            ),
+                            icon: Icon(LucideIcons.rotateCcwClock, size: 14, color: c.foreground),
+                          ),
                       ],
                     ),
                     Padding(
@@ -553,6 +927,15 @@ class TutorAttendanceScreen extends HookConsumerWidget {
                           AppButton(title: 'Selected Present', variant: ButtonVariant.outline, size: ButtonSize.sm, onPressed: () => applyBulkStatus(AttendanceStatus.present, 'selected')),
                           AppButton(title: 'Selected Late', variant: ButtonVariant.outline, size: ButtonSize.sm, onPressed: () => applyBulkStatus(AttendanceStatus.late, 'selected')),
                           AppButton(title: 'Selected Absent', variant: ButtonVariant.outline, size: ButtonSize.sm, onPressed: () => applyBulkStatus(AttendanceStatus.absent, 'selected')),
+                          AppButton(
+                            title: 'Copy from last class',
+                            variant: ButtonVariant.outline,
+                            size: ButtonSize.sm,
+                            onPressed: copyLastClass,
+                            loading: copying.value,
+                            disabled: students.value.isEmpty || loading.value,
+                            icon: Icon(LucideIcons.copy, size: 14, color: c.foreground),
+                          ),
                         ],
                       ),
                     ),
@@ -596,7 +979,7 @@ class TutorAttendanceScreen extends HookConsumerWidget {
                           children: [
                             for (final s in rosterRows.visible)
                               // Identity-cached: only the toggled / (de)selected row rebuilds; callbacks read live notifiers.
-                              rowCache(s.id, [s, selectedStudentSet.contains(s.id), unsavedStudentSet.contains(s.id), isDark, c], () => AttendanceRosterRow(
+                              rowCache(s.id, [s, selectedStudentSet.contains(s.id), unsavedStudentSet.contains(s.id), isDark, c, onLeave.value.contains(s.id), mode.value != null], () => AttendanceRosterRow(
                                 key: ValueKey(s.id),
                                 student: s,
                                 isSelected: selectedStudentSet.contains(s.id),
@@ -605,6 +988,8 @@ class TutorAttendanceScreen extends HookConsumerWidget {
                                 c: c,
                                 onToggleSelect: () => toggleStudentSelection(s.id),
                                 onStatus: (status) => updateAttendance(s.id, status),
+                                onLeave: onLeave.value.contains(s.id),
+                                onTapBody: mode.value != null ? () => toggleQuick(s.id) : null,
                               )),
                             ShowMore(remaining: rosterRows.remaining, pageSize: rosterRows.pageSize, onTap: rosterRows.showMore),
                           ],
@@ -644,7 +1029,17 @@ class TutorAttendanceScreen extends HookConsumerWidget {
                           children: [
                             Padding(
                               padding: const EdgeInsets.only(top: 2),
-                              child: Icon(LucideIcons.circleAlert, size: 16, color: hasUnsavedChanges ? Palette.amber[500] : Palette.emerald[500]),
+                              child: Icon(
+                                syncFailure.value
+                                    ? LucideIcons.triangleAlert
+                                    : hasUnsavedChanges
+                                    ? LucideIcons.circleAlert
+                                    : pendingSync.value
+                                    ? LucideIcons.cloudOff
+                                    : LucideIcons.circleCheck,
+                                size: 16,
+                                color: syncFailure.value ? Palette.red[500] : (hasUnsavedChanges || pendingSync.value ? Palette.amber[500] : Palette.emerald[500]),
+                              ),
                             ),
                             Expanded(
                               child: Column(
@@ -655,6 +1050,8 @@ class TutorAttendanceScreen extends HookConsumerWidget {
                                         ? 'Sync failed - please review and retry'
                                         : hasUnsavedChanges
                                         ? '${unsavedStudentIds.length} unsaved change${unsavedStudentIds.length == 1 ? '' : 's'}'
+                                        : pendingSync.value
+                                        ? 'Saved on this phone · waiting to sync'
                                         : 'All changes are saved',
                                     variant: TextVariant.label,
                                   ),
@@ -707,6 +1104,10 @@ class TutorAttendanceScreen extends HookConsumerWidget {
     final ThemeColors c;
     final VoidCallback onToggleSelect;
     final ValueChanged<AttendanceStatus> onStatus;
+    /// Approved leave covers the selected date.
+    final bool onLeave;
+    /// Quick mode: tapping the name toggles present/absent.
+    final VoidCallback? onTapBody;
     const AttendanceRosterRow({
       super.key,
       required this.student,
@@ -716,6 +1117,8 @@ class TutorAttendanceScreen extends HookConsumerWidget {
       required this.c,
       required this.onToggleSelect,
       required this.onStatus,
+      this.onLeave = false,
+      this.onTapBody,
     });
 
     Widget _statusBtn(AttendanceStatus status, IconData icon) {
@@ -723,7 +1126,7 @@ class TutorAttendanceScreen extends HookConsumerWidget {
       return Semantics(
         button: true,
         selected: active,
-        label: 'Mark ${student.displayName} ${status.name}',
+        label: status == AttendanceStatus.late ? 'Mark ${student.displayName} late, pick minutes' : 'Mark ${student.displayName} ${status.name}',
         child: Material(
           color: active ? _statusTone(status).solid : c.muted,
           borderRadius: BorderRadius.circular(Radii.md),
@@ -739,6 +1142,14 @@ class TutorAttendanceScreen extends HookConsumerWidget {
         ),
       );
     }
+
+    Widget _tapBody(Widget child) => onTapBody == null
+        ? child
+        : Semantics(
+            button: true,
+            label: 'Mark ${student.displayName} ${student.status == AttendanceStatus.absent ? 'present' : 'absent'}',
+            child: GestureDetector(behavior: HitTestBehavior.opaque, onTap: onTapBody, child: child),
+          );
 
     @override
     Widget build(BuildContext context) {
@@ -777,7 +1188,7 @@ class TutorAttendanceScreen extends HookConsumerWidget {
                 ),
               ),
               Expanded(
-                child: Column(
+                child: _tapBody(Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     AppText((s.fullName ?? '').isNotEmpty ? s.fullName! : 'No name', variant: TextVariant.label, maxLines: 1),
@@ -793,16 +1204,28 @@ class TutorAttendanceScreen extends HookConsumerWidget {
                             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                             decoration: BoxDecoration(color: isDark ? tone.solid.withValues(alpha: 0.2) : tone.bg, borderRadius: BorderRadius.circular(Radii.full)),
                             child: Text(
-                              s.status.name.toUpperCase(),
+                              s.status == AttendanceStatus.late && s.lateMinutes != null ? 'LATE · ${formatLateMinutes(s.lateMinutes!).toUpperCase()}' : s.status.name.toUpperCase(),
                               style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, letterSpacing: 0.5, color: isDark ? tone.solid : tone.fg),
                             ),
                           ),
+                          if (onLeave)
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                              decoration: BoxDecoration(color: isDark ? const Color.fromRGBO(139, 92, 246, 0.2) : Palette.violet[50], borderRadius: BorderRadius.circular(Radii.full)),
+                              child: Text(
+                                'ON LEAVE',
+                                style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, letterSpacing: 0.5, color: isDark ? const Color(0xffc4b5fd) : Palette.violet[600]),
+                              ),
+                            ),
                           if (isUnsaved) AppText('Unsaved', variant: TextVariant.small, color: Palette.indigo[500]),
                         ],
                       ),
                     ),
+                    // Stored register note (the leave note already shows as the chip above).
+                    if ((s.note ?? '').isNotEmpty && !(onLeave && s.note == _leaveNote))
+                      Padding(padding: const EdgeInsets.only(top: 2), child: AppText(s.note!, variant: TextVariant.small, tone: TextTone.muted, maxLines: 1)),
                   ],
-                ),
+                )),
               ),
               Row(
                 spacing: 6,
@@ -864,12 +1287,14 @@ class _AbsentAlertSheet extends HookConsumerWidget {
       alerting.value = true;
       final sent = <String>[];
       var lastError = '';
-      for (final s in targets) {
-        try {
-          await api<Object?>('/api/notifications/send', body: {'title': 'Absence alert', 'message': absenceText(s), 'recipients': 'family:${s.id}', 'type': 'class', 'priority': 'high', 'link': '/student/attendance'});
-          sent.add(s.id);
-        } catch (e) {
-          lastError = errorMessage(e, 'Request failed');
+      // A 40-student batch was 40 sequential round trips; a few in flight at once, bounded by the device budget.
+      final results = await runPool(targets, downloadConcurrency, (s, _) => api<Object?>('/api/notifications/send', body: {'title': 'Absence alert', 'message': absenceText(s), 'recipients': 'family:${s.id}', 'type': 'class', 'priority': 'high', 'link': '/student/attendance'}));
+      for (var i = 0; i < targets.length; i++) {
+        switch (results[i]) {
+          case Fulfilled():
+            sent.add(targets[i].id);
+          case Rejected(:final reason):
+            lastError = errorMessage(reason, 'Request failed');
         }
       }
       if (context.mounted) alerting.value = false;

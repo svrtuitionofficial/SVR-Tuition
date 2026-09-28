@@ -3,6 +3,7 @@ import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 
 import '../../components/timings/today_tuition_schedule_widget.dart';
 import '../../core/supabase.dart';
@@ -20,7 +21,9 @@ import '../../navigation/router.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
 import '../student/homework/homework_shared.dart' show AmbientOrb;
+import '../student/attendance/attendance_data.dart' show withLateMinutes;
 import 'components/student_selector.dart';
+import 'components/weekly_summary_card.dart';
 import 'hooks/use_linked_students.dart';
 
 class _StudentData {
@@ -61,14 +64,63 @@ class _Dashboard {
       );
 }
 
+/// Marks shown (and averaged) per child.
+const kDashboardMarks = 5;
+
+/// Rows to ask for so one newest-first read covers [kDashboardMarks] per child in the usual case.
+int dashboardMarksWindow(int children) => children <= 1 ? kDashboardMarks : children * kDashboardMarks * 2;
+
+/// Children whose newest [kDashboardMarks] are not guaranteed to be inside [rows] (newest first across all
+/// children, cut at [window]): only a full window can have pushed a child's marks out of it.
+List<String> childrenNeedingOwnMarks(List<Map<String, dynamic>> rows, List<String> studentIds, int window) {
+  if (rows.length < window) return const [];
+  final seen = <Object?, int>{};
+  for (final r in rows) {
+    seen[r['student_id']] = (seen[r['student_id']] ?? 0) + 1;
+  }
+  return [for (final id in studentIds) if ((seen[id] ?? 0) < kDashboardMarks) id];
+}
+
+const _marksCols = 'id, exam_id, student_id, score, created_at, exam:exams(name, total_marks)';
+
+/// The newest 5 marks of every child from ONE read; a child crowded out of it by a sibling with many recent
+/// marks gets a targeted read of its own (was: one request per child, always).
+Future<List<Map<String, dynamic>>> _recentMarks(List<String> studentIds) async {
+  final window = dashboardMarksWindow(studentIds.length);
+  final rows = await supabase.from('marks').select(_marksCols).inFilter('student_id', studentIds).order('created_at', ascending: false).limit(window);
+  final missing = childrenNeedingOwnMarks(rows, studentIds, window);
+  if (missing.isEmpty) return rows;
+  final own = await Future.wait([
+    for (final id in missing) supabase.from('marks').select(_marksCols).eq('student_id', id).order('created_at', ascending: false).limit(kDashboardMarks),
+  ]);
+  final gone = missing.toSet();
+  return [
+    for (final r in rows)
+      if (!gone.contains(r['student_id'])) r,
+    for (final page in own) ...page,
+  ];
+}
+
+/// Only what the dues maths reads (lib/lib/tuition_dues.dart): no proof / gateway / audit columns.
+const _duesCols = 'id, student_id, amount, status, month, year, description, notes, waived_at, waived_by, created_at';
+
+Future<List<Map<String, dynamic>>> _duesPayments(List<String> studentIds) async {
+  Future<List<Map<String, dynamic>>> read(String cols) => supabase.from('payments').select(cols).inFilter('student_id', studentIds).order('created_at', ascending: false);
+  try {
+    return await read(_duesCols);
+  } on PostgrestException {
+    // A named column is missing on an older schema: every column, as before.
+    return read('*');
+  }
+}
+
 Future<_Dashboard> _loadDashboard(List<String> studentIds) async {
+  // Four reads in one round trip, whatever the number of children.
   final results = await Future.wait<Object?>([
-    supabase.from('attendance').select('*').inFilter('student_id', studentIds).gte('date', getDaysAgoIST(30)).order('date', ascending: false),
-    // Only the newest 5 per child are shown: one small query per child instead of every mark ever recorded.
-    Future.wait([
-      for (final id in studentIds) supabase.from('marks').select('*, exam:exams(name, total_marks)').eq('student_id', id).order('created_at', ascending: false).limit(5),
-    ]).then((perChild) => [for (final rows in perChild) ...rows]),
-    supabase.from('payments').select('*').inFilter('student_id', studentIds).order('created_at', ascending: false),
+    // Only the columns the cards read (late_minutes once migrated) — `*` shipped notes/marked_by for 30 days × children.
+    withLateMinutes((late) => supabase.from('attendance').select('id, student_id, batch_id, date, status$late').inFilter('student_id', studentIds).gte('date', getDaysAgoIST(30)).order('date', ascending: false)),
+    _recentMarks(studentIds),
+    _duesPayments(studentIds),
     supabase.from('tuition_timings').select('*').eq('date', getTodayIST()).isFilter('batch_id', null).maybeSingle(),
   ]);
   final attendance = (results[0] as List).map((e) => Attendance.fromJson((e as Map).cast<String, dynamic>())).toList();
@@ -80,8 +132,8 @@ Future<_Dashboard> _loadDashboard(List<String> studentIds) async {
     final present = rows.where((a) => a.status == AttendanceStatus.present).length;
     return _StudentData(
       studentId: id,
-      recentAttendance: rows.take(10).toList(),
-      recentMarks: marks.where((m) => m.studentId == id).take(5).toList(),
+      recentAttendance: rows, // all 30 days: the "This week" card needs every row of the last 7
+      recentMarks: marks.where((m) => m.studentId == id).take(kDashboardMarks).toList(),
       payments: payments.where((p) => p['student_id'] == id).toList(),
       attendanceRate: rows.isNotEmpty ? (present / rows.length) * 100 : 0,
     );
@@ -135,6 +187,11 @@ class ParentDashboardScreen extends HookConsumerWidget {
       () => computeStudentDues(student?.createdAt, cur?.payments ?? const [], currentYear),
       [student?.createdAt, cur?.payments, currentYear],
     );
+    final curData = cur;
+    final week = useMemoized(
+      () => curData == null ? null : computeWeeklySummary(attendance: curData.recentAttendance, marks: curData.recentMarks, fee: dues.currentMonthState?.status),
+      [curData, dues],
+    );
 
     final refreshing = ls.refreshing || dash.refreshing;
     Future<void> refresh() async {
@@ -160,6 +217,7 @@ class ParentDashboardScreen extends HookConsumerWidget {
       if (d == null) return const SizedBox.shrink();
       final avg = d.recentMarks.isNotEmpty ? d.recentMarks.fold<double>(0, (a, m) => a + (m.score / _totalMarks(m)) * 100) / d.recentMarks.length : null;
       final goodAtt = d.attendanceRate >= 75;
+      final late30 = d.recentAttendance.where((a) => a.status == AttendanceStatus.late).length;
       final pendingCount = dues.unpaidMonths.length;
       final totalDue = dues.totalDuePaise;
       final attColor = goodAtt ? Palette.green[600]! : Palette.red[600]!;
@@ -248,6 +306,15 @@ class ParentDashboardScreen extends HookConsumerWidget {
             ),
           ),
 
+          if (week != null) WeeklySummaryCard(summary: week),
+          // Full picture for this child: homework streak, marks trend, attendance.
+          AppButton(
+            title: 'View progress',
+            variant: ButtonVariant.outline,
+            icon: Icon(LucideIcons.trendingUp, size: 16, color: c.foreground),
+            onPressed: () => context.push(Uri(path: '/parent/progress', queryParameters: {'studentId': d.studentId}).toString()),
+          ),
+
           // Key metric stat cards
           StatGrid(children: [
             StatTile(
@@ -255,7 +322,7 @@ class ParentDashboardScreen extends HookConsumerWidget {
               value: '${d.attendanceRate.toStringAsFixed(0)}%',
               color: attColor,
               icon: Icon(LucideIcons.clipboardCheck, size: 20, color: attColor),
-              sub: goodAtt ? 'Regular Attendance' : 'Attendance Alert',
+              sub: '${goodAtt ? 'Regular Attendance' : 'Attendance Alert'}${late30 > 0 ? ' · $late30 late' : ''}',
               onTap: () => context.go('/parent/calendar'),
             ),
             StatTile(
@@ -328,7 +395,7 @@ class ParentDashboardScreen extends HookConsumerWidget {
                             for (final a in d.recentAttendance.take(5))
                               () {
                                 final s = _att(a.status);
-                                final label = a.status.name[0].toUpperCase() + a.status.name.substring(1);
+                                final label = a.lateLabel ?? a.status.name[0].toUpperCase() + a.status.name.substring(1);
                                 return Container(
                                   padding: const EdgeInsets.all(Spacing.md),
                                   decoration: BoxDecoration(
@@ -474,7 +541,7 @@ class ParentDashboardScreen extends HookConsumerWidget {
               accent: Palette.rose[500]!,
               border: c.cardBorder,
               color: c.card,
-              shadow: true,
+              shadow: ref.watch(perfProvider.select((p) => p.shadows)),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -669,7 +736,7 @@ class ChildHeaderCard extends ConsumerWidget {
         color: c.card,
         borderRadius: BorderRadius.circular(Radii.xxl),
         border: Border.all(color: issue != null ? (isDark ? Palette.rose[400]!.withValues(alpha: 0.5) : Palette.rose[300]!) : c.cardBorder),
-        boxShadow: Shadows.card,
+        boxShadow: ref.watch(perfProvider.select((p) => p.shadows)) ? Shadows.card : null,
       ),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(Radii.xxl),
@@ -898,7 +965,7 @@ class _ParentAction extends ConsumerWidget {
                           child: Container(
                             width: 38,
                             height: 38,
-                            decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(11), boxShadow: Shadows.raised),
+                            decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(11), boxShadow: shadows ? Shadows.raised : null),
                             child: Icon(icon, size: 20, color: Palette.white),
                           ),
                         ),

@@ -8,8 +8,10 @@ import '../models/profile.dart';
 class RoleNavItem {
   final String label;
   final IconData icon;
+
   /// go_router path (web path)
   final String path;
+
   /// true when this item lives in the bottom tab bar
   final bool tab;
   final String? description;
@@ -32,6 +34,10 @@ const Map<UserRole, List<RoleNavItem>> roleNav = {
     RoleNavItem(label: 'Question Papers', icon: LucideIcons.folderOpen, path: '/student/question-papers'),
     RoleNavItem(label: 'Class Materials', icon: LucideIcons.folderDown, path: '/student/materials'),
     RoleNavItem(label: 'Quizzes', icon: LucideIcons.listChecks, path: '/student/quizzes'),
+    RoleNavItem(label: 'My Progress', icon: LucideIcons.trendingUp, path: '/student/progress'),
+    RoleNavItem(label: 'Offline Downloads', icon: LucideIcons.hardDriveDownload, path: '/student/downloads'),
+    RoleNavItem(label: 'Leaderboard', icon: LucideIcons.trophy, path: '/student/leaderboard'),
+    RoleNavItem(label: 'Leave Requests', icon: LucideIcons.calendarMinus, path: '/student/leave'),
     RoleNavItem(label: 'Doubt Desk', icon: LucideIcons.messageCircleQuestionMark, path: '/student/doubts'),
   ],
   UserRole.tutor: [
@@ -40,10 +46,16 @@ const Map<UserRole, List<RoleNavItem>> roleNav = {
     RoleNavItem(label: 'Calendar', icon: LucideIcons.calendarDays, path: '/tutor/calendar'),
     RoleNavItem(label: 'My Batches', icon: LucideIcons.calendar, path: '/tutor/batches'),
     RoleNavItem(label: 'Attendance', icon: LucideIcons.clipboardCheck, path: '/tutor/attendance'),
+    RoleNavItem(label: 'Monthly Register', icon: LucideIcons.table, path: '/tutor/attendance-register'),
+    RoleNavItem(label: 'My Students', icon: LucideIcons.users, path: '/tutor/students'),
+    RoleNavItem(label: 'Announcements', icon: LucideIcons.megaphone, path: '/tutor/announcements'),
     RoleNavItem(label: 'Fee Collection', icon: LucideIcons.indianRupee, path: '/tutor/fees'),
     RoleNavItem(label: 'Class Materials', icon: LucideIcons.folderUp, path: '/tutor/materials'),
     RoleNavItem(label: 'Test Papers', icon: LucideIcons.fileText, path: '/tutor/test-papers', tab: true),
     RoleNavItem(label: 'Quiz Builder', icon: LucideIcons.listChecks, path: '/tutor/quiz-builder'),
+    RoleNavItem(label: 'Leave Approvals', icon: LucideIcons.calendarCheck, path: '/tutor/leave-approvals'),
+    RoleNavItem(label: 'Leaderboard', icon: LucideIcons.trophy, path: '/tutor/leaderboard'),
+    RoleNavItem(label: 'Report Cards', icon: LucideIcons.fileText, path: '/tutor/report-cards'),
     RoleNavItem(label: 'Marks Entry', icon: LucideIcons.award, path: '/tutor/marks', tab: true),
     RoleNavItem(label: 'Homework', icon: LucideIcons.bookOpen, path: '/tutor/homework', tab: true),
     RoleNavItem(label: 'Doubt Desk', icon: LucideIcons.messageCircleQuestionMark, path: '/tutor/doubts'),
@@ -55,6 +67,8 @@ const Map<UserRole, List<RoleNavItem>> roleNav = {
     RoleNavItem(label: 'Attendance', icon: LucideIcons.calendar, path: '/parent/attendance', tab: true, description: 'View attendance records'),
     RoleNavItem(label: 'Results', icon: LucideIcons.bookOpen, path: '/parent/results', tab: true, description: 'View exam results & grades'),
     RoleNavItem(label: 'Payments', icon: LucideIcons.creditCard, path: '/parent/payments', tab: true, description: 'View payment history'),
+    RoleNavItem(label: 'Leave Requests', icon: LucideIcons.calendarMinus, path: '/parent/leave', description: "Apply for your child's leave"),
+    RoleNavItem(label: 'Leaderboard', icon: LucideIcons.trophy, path: '/parent/leaderboard', description: 'Batch test and quiz ranks'),
   ],
   UserRole.admin: [
     RoleNavItem(label: 'Dashboard', icon: LucideIcons.layoutDashboard, path: '/admin', tab: true),
@@ -66,6 +80,18 @@ const Map<UserRole, List<RoleNavItem>> roleNav = {
     RoleNavItem(label: 'Link Audit', icon: LucideIcons.link2, path: '/admin/linking'),
     RoleNavItem(label: 'Exams', icon: LucideIcons.bookOpen, path: '/admin/exams'),
     RoleNavItem(label: 'Payments', icon: LucideIcons.creditCard, path: '/admin/payments', tab: true),
+    RoleNavItem(label: 'Payment Activity', icon: LucideIcons.rotateCcwClock, path: '/admin/activity'),
+    RoleNavItem(label: 'Finance', icon: LucideIcons.wallet, path: '/admin/finance'),
+    RoleNavItem(label: 'Report Cards', icon: LucideIcons.fileText, path: '/admin/report-cards'),
+    RoleNavItem(label: 'Search', icon: LucideIcons.search, path: '/admin/search'),
+    RoleNavItem(label: 'Announcements', icon: LucideIcons.megaphone, path: '/admin/announcements'),
+    RoleNavItem(label: 'Attendance', icon: LucideIcons.clipboardCheck, path: '/admin/attendance'),
+    RoleNavItem(label: 'Monthly Register', icon: LucideIcons.table, path: '/admin/attendance-register'),
+    RoleNavItem(label: 'Tutor Activity', icon: LucideIcons.userCheck, path: '/admin/tutor-activity'),
+    RoleNavItem(label: 'Attendance Insights', icon: LucideIcons.chartLine, path: '/admin/attendance-insights'),
+    RoleNavItem(label: 'Class QR Codes', icon: LucideIcons.qrCode, path: '/admin/class-qr'),
+    RoleNavItem(label: 'Leave Approvals', icon: LucideIcons.calendarCheck, path: '/admin/leave-approvals'),
+    RoleNavItem(label: 'Leaderboard', icon: LucideIcons.trophy, path: '/admin/leaderboard'),
     RoleNavItem(label: 'Analytics', icon: LucideIcons.chartColumn, path: '/admin/analytics'),
     RoleNavItem(label: 'Question Papers', icon: LucideIcons.fileText, path: '/admin/question-papers'),
     RoleNavItem(label: 'Export Data', icon: LucideIcons.fileSpreadsheet, path: '/admin/sheets'),
@@ -134,18 +160,26 @@ final rolePathRe = RegExp(r'^/(student|tutor|parent|admin)(?:[/?]|$)');
 /// Every routable web path (query string preserved). Unknown paths → null.
 final _known = <RegExp>[
   RegExp(r'^/(student|tutor|parent|admin)$'),
-  RegExp(r'^/student/(papers|homework|results|chat|attendance|payments|calendar|exams|test-papers|question-papers|notifications|materials|quizzes|doubts|profile)$'),
+  RegExp(
+    r'^/student/(papers|homework|results|chat|attendance|payments|calendar|exams|test-papers|question-papers|notifications|notification-settings|materials|quizzes|progress|downloads|leave|leaderboard|doubts|profile)$',
+  ),
   RegExp(r'^/student/homework/[^/]+/view$'),
   RegExp(r'^/student/quizzes/[^/]+$'),
   RegExp(r'^/student/chat/[^/]+$'),
-  RegExp(r'^/tutor/(test-papers|homework|marks|chat|timings|calendar|batches|attendance|fees|materials|quiz-builder|notifications|doubts|profile)$'),
+  RegExp(
+    r'^/tutor/(test-papers|homework|marks|chat|timings|calendar|batches|attendance|attendance-register|students|announcements|fees|materials|quiz-builder|leave-approvals|leaderboard|report-cards|notifications|notification-settings|doubts|profile)$',
+  ),
   RegExp(r'^/tutor/test-papers/upload$'),
   RegExp(r'^/tutor/test-papers/[^/]+/submissions$'),
   RegExp(r'^/tutor/homework/[^/]+/submissions$'),
   RegExp(r'^/tutor/chat/[^/]+$'),
-  RegExp(r'^/parent/(calendar|attendance|results|payments|notifications|profile|doubts)$'),
-  RegExp(r'^/admin/(students|tutors|parents|batches|payments|timings|linking|exams|analytics|question-papers|sheets|notifications|doubts|profile)$'),
+  RegExp(r'^/tutor/students/[^/]+$'),
+  RegExp(r'^/parent/(calendar|attendance|results|payments|notifications|notification-settings|progress|leave|leaderboard|profile|doubts)$'),
+  RegExp(
+    r'^/admin/(students|tutors|parents|batches|payments|timings|linking|exams|analytics|question-papers|sheets|activity|attendance|attendance-insights|attendance-register|announcements|search|tutor-activity|class-qr|finance|finance/expenses|finance/income|leave-approvals|leaderboard|report-cards|notifications|notification-settings|doubts|profile)$',
+  ),
   RegExp(r'^/admin/batches/[^/]+/enrollments$'),
+  RegExp(r'^/admin/students/[^/]+$'),
   RegExp(r'^/(student|tutor|admin|parent)/doubts/[^/]+$'),
 ];
 

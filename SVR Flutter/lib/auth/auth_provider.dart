@@ -73,6 +73,8 @@ Future<Profile?> ensureProfile(Session session) async {
 
 class AuthNotifier extends Notifier<AuthState> {
   String? _profileLoadedFor;
+  // signOut() cleans up itself; the listener cleans up for every sign-out it did not start.
+  bool _signingOut = false;
   // supabase's `AuthState` is shadowed by ours; the element type is irrelevant for cancel().
   StreamSubscription<Object?>? _authSub;
   StreamSubscription<Uri>? _linkSub;
@@ -120,6 +122,10 @@ class AuthNotifier extends Notifier<AuthState> {
         if (event == AuthChangeEvent.signedOut) {
           state = state.copyWith(clearProfile: true);
           _profileLoadedFor = null;
+          // Signed out by the server (session revoked, account deactivated, refresh token rejected): the same
+          // local cleanup as the Sign Out button, so the next account never paints this one's screens. The
+          // router's redirect then lands on the sign-in screen; nothing here signs out again (no loop).
+          if (!_signingOut) unawaited(_clearLocalData(keepQueue: true));
           return;
         }
         if (s != null && _profileLoadedFor != s.user.id) await _loadProfileFor(s);
@@ -167,7 +173,15 @@ class AuthNotifier extends Notifier<AuthState> {
     final cachedJson = await Storage.getJSON<Map<String, dynamic>?>(cacheKey, null);
     Profile? cached;
     if (cachedJson != null) {
-      cached = Profile.fromJson(cachedJson);
+      try {
+        cached = Profile.fromJson(cachedJson);
+      } catch (_) {
+        // Written by an older build or cut short: a bad cache entry must not strand a signed-in user without
+        // a profile on every launch. Drop it; the network load below rebuilds it.
+        await Storage.remove(cacheKey);
+      }
+    }
+    if (cached != null) {
       // Fast path: stale-while-revalidate. Unblock the splash screen immediately with the cached profile!
       state = state.copyWith(profile: cached, initializing: false);
       _profileLoadedFor = s.user.id;
@@ -355,10 +369,10 @@ class AuthNotifier extends Notifier<AuthState> {
     return const AuthResult(success: 'Password updated successfully.');
   }
 
-  Future<void> signOut() async {
-    try {
-      await disablePushOnServer();
-    } catch (_) {}
+  /// Everything this account left on the device. [keepQueue]: a sign-out the user did not ask for keeps the
+  /// offline write queue, so attendance marked without signal survives an expired session (the server still
+  /// authorises every replayed write against whoever signs in next).
+  Future<void> _clearLocalData({bool keepQueue = false}) async {
     // Whole read cache, not just the profile: a shared phone must not show the next user this account's data.
     await Storage.removeByPrefix(StorageKeys.cachePrefix);
     await DiskCache.clear();
@@ -368,14 +382,29 @@ class AuthNotifier extends Notifier<AuthState> {
     }
     clearMemoryCache();
     invalidateMyBatches();
-    await Storage.remove(StorageKeys.offlineQueue);
-    await unregisterBackgroundSync();
-    try {
-      await supabase.auth.signOut(scope: SignOutScope.local);
-    } catch (_) {}
+    if (!keepQueue) {
+      await Storage.remove(StorageKeys.offlineQueue);
+      await unregisterBackgroundSync();
+    }
     setMonitoringUser(id: null, role: null);
-    state = const AuthState(initializing: false);
-    _profileLoadedFor = null;
+  }
+
+  Future<void> signOut() async {
+    _signingOut = true;
+    try {
+      try {
+        await disablePushOnServer();
+      } catch (_) {}
+      await _clearLocalData();
+      try {
+        await supabase.auth.signOut(scope: SignOutScope.local);
+      } catch (_) {}
+      state = const AuthState(initializing: false);
+      _profileLoadedFor = null;
+    } finally {
+      // After the event queue turn: gotrue delivers `signedOut` to the listener asynchronously.
+      Future(() => _signingOut = false);
+    }
   }
 
   Future<Profile?> refreshProfile() async {

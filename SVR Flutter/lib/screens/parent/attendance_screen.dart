@@ -11,6 +11,7 @@ import '../../models/attendance.dart';
 import '../../models/enums.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
+import '../student/attendance/attendance_data.dart' show withLateMinutes;
 import 'components/read_only_notice.dart';
 import 'components/student_selector.dart';
 import 'hooks/use_linked_students.dart';
@@ -27,13 +28,13 @@ class _MonthData {
 }
 
 Future<_MonthData> _loadMonth(String studentId, DateTime month) async {
-  final data = await supabase
+  final data = await withLateMinutes((late) => supabase
       .from('attendance')
-      .select('*, batch:batches(name)')
+      .select('id, student_id, batch_id, date, status, notes$late, batch:batches(name)')
       .eq('student_id', studentId)
       .gte('date', getStartOfMonthIST(month))
       .lte('date', getEndOfMonthIST(month))
-      .order('date', ascending: true);
+      .order('date', ascending: true));
   return _MonthData('$studentId:${_monthKeyOf(month)}', data.map(Attendance.fromJson).toList());
 }
 
@@ -44,6 +45,9 @@ Future<_MonthData> _loadMonth(String studentId, DateTime month) async {
     };
 
 const _weekdays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+// Built once: DateFormat parses its pattern on construction.
+final _monthTitle = DateFormat('MMMM y');
 
 class ParentAttendanceScreen extends HookConsumerWidget {
   const ParentAttendanceScreen({super.key});
@@ -133,12 +137,33 @@ class ParentAttendanceScreen extends HookConsumerWidget {
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         AppIconButton(label: 'Previous month', onPressed: () => stepMonth(-1), icon: Icon(LucideIcons.chevronLeft, size: 20, color: c.foreground)),
-                        Expanded(child: FittedBox(fit: BoxFit.scaleDown, child: AppText(DateFormat('MMMM y').format(month.value), variant: TextVariant.heading, maxLines: 1))),
+                        Expanded(child: FittedBox(fit: BoxFit.scaleDown, child: AppText(_monthTitle.format(month.value), variant: TextVariant.heading, maxLines: 1))),
                         AppIconButton(label: 'Next month', onPressed: () => stepMonth(1), icon: Icon(LucideIcons.chevronRight, size: 20, color: c.foreground)),
                       ],
                     ),
                   ),
                   grid(),
+                  // How late, per day: the grid cell only has room for the clock icon.
+                  if (rows != null && rows.any((a) => (a.lateMinutes ?? 0) > 0 && a.status == AttendanceStatus.late))
+                    Padding(
+                      padding: const EdgeInsets.only(top: Spacing.md),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        spacing: Spacing.xs,
+                        children: [
+                          for (final a in rows)
+                            if ((a.lateMinutes ?? 0) > 0 && a.status == AttendanceStatus.late)
+                              Row(
+                                spacing: Spacing.sm,
+                                children: [
+                                  Icon(LucideIcons.clock, size: 14, color: Palette.amber[500]),
+                                  Expanded(child: AppText(formatDisplayDate(a.date, 'EEE, d MMM'), variant: TextVariant.small, maxLines: 1)),
+                                  AppText(a.lateLabel!, variant: TextVariant.small, color: Palette.amber[600], fontWeight: FontWeight.w700, maxLines: 1),
+                                ],
+                              ),
+                        ],
+                      ),
+                    ),
                   Container(
                     margin: const EdgeInsets.only(top: Spacing.md),
                     padding: const EdgeInsets.only(top: Spacing.md),

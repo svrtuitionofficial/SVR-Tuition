@@ -1,5 +1,6 @@
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 
 import '../../../auth/auth_provider.dart';
 import '../../../core/storage.dart';
@@ -11,6 +12,16 @@ String _selectionKey(String uid) => 'svr:parent:selected-student:$uid';
 
 /// Web loadStudents(): parent_student → profiles (cache offline:parent-students:${uid}).
 Future<List<Profile>> fetchLinkedStudents(String uid) async {
+  // One round trip: the children's profiles embedded on the link rows (every parent screen waits on this).
+  try {
+    final rows = await supabase.from('parent_student').select('student:profiles!student_id(*)').eq('parent_id', uid);
+    return [
+      for (final r in rows)
+        if (r['student'] is Map) Profile.fromJson(Map<String, dynamic>.from(r['student'] as Map)),
+    ];
+  } on PostgrestException {
+    // Embed refused (relationship/RLS differences on an older schema): the original two-step read below.
+  }
   final links = await supabase.from('parent_student').select('student_id').eq('parent_id', uid);
   final ids = links.map((l) => l['student_id'] as String).toList();
   if (ids.isEmpty) return [];

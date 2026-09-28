@@ -27,18 +27,31 @@ class Skeleton extends HookConsumerWidget {
     }, [controller, static]);
     final curved = useMemoized(() => CurvedAnimation(parent: controller, curve: Curves.easeInOut), [controller]);
     useEffect(() => curved.dispose, [curved]);
-    final block = Container(
-      width: width ?? (widthFactor == null ? double.infinity : null),
-      height: height,
-      decoration: BoxDecoration(color: c.muted, borderRadius: BorderRadius.circular(radius)),
-    );
-    // AnimatedBuilder + child: a SkeletonList(6 × 3 lines) is 18 tickers; only the Opacity rebuilds per tick,
-    // not 18 Containers and their theme lookups.
+    final opacity = useMemoized(() => Tween<double>(begin: 0.45, end: 0.9).animate(curved), [curved]);
+    // Static: the 0.45 goes into the colour (no Opacity layer per block). Animated: FadeTransition only moves the
+    // layer's alpha each tick, so the block is never rebuilt or repainted (a SkeletonList(6 × 3) is 18 tickers).
     final box = static
-        ? Opacity(opacity: 0.45, child: block)
-        : AnimatedBuilder(animation: curved, child: block, builder: (_, child) => Opacity(opacity: 0.45 + 0.45 * curved.value, child: child));
+        ? Container(
+            width: width ?? (widthFactor == null ? double.infinity : null),
+            height: height,
+            decoration: BoxDecoration(
+              color: c.muted.withValues(alpha: c.muted.a * 0.45),
+              borderRadius: BorderRadius.circular(radius),
+            ),
+          )
+        : FadeTransition(
+            opacity: opacity,
+            child: Container(
+              width: width ?? (widthFactor == null ? double.infinity : null),
+              height: height,
+              decoration: BoxDecoration(color: c.muted, borderRadius: BorderRadius.circular(radius)),
+            ),
+          );
     if (widthFactor == null) return box;
-    return Align(alignment: Alignment.centerLeft, child: FractionallySizedBox(widthFactor: widthFactor, child: box));
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: FractionallySizedBox(widthFactor: widthFactor, child: box),
+    );
   }
 }
 
@@ -53,7 +66,11 @@ class _SkeletonBox extends ConsumerWidget {
     final c = ref.watch(colorsProvider);
     return Container(
       padding: padding,
-      decoration: BoxDecoration(color: c.card, border: Border.all(color: c.cardBorder), borderRadius: BorderRadius.circular(radius)),
+      decoration: BoxDecoration(
+        color: c.card,
+        border: Border.all(color: c.cardBorder),
+        borderRadius: BorderRadius.circular(radius),
+      ),
       child: child,
     );
   }
@@ -65,15 +82,18 @@ class SkeletonCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => _SkeletonBox(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Skeleton(widthFactor: 0.55, height: 18),
-            for (var i = 0; i < lines; i++)
-              Padding(padding: const EdgeInsets.only(top: Spacing.sm), child: Skeleton(widthFactor: i.isOdd ? 0.75 : 0.9)),
-          ],
-        ),
-      );
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Skeleton(widthFactor: 0.55, height: 18),
+        for (var i = 0; i < lines; i++)
+          Padding(
+            padding: const EdgeInsets.only(top: Spacing.sm),
+            child: Skeleton(widthFactor: i.isOdd ? 0.75 : 0.9),
+          ),
+      ],
+    ),
+  );
 }
 
 class SkeletonList extends StatelessWidget {
@@ -83,10 +103,10 @@ class SkeletonList extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: Spacing.md,
-        children: [for (var i = 0; i < count; i++) SkeletonCard(lines: lines)],
-      );
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    spacing: Spacing.md,
+    children: [for (var i = 0; i < count; i++) SkeletonCard(lines: lines)],
+  );
 }
 
 /// Specialized skeleton layout for Student Attendance Screen.
@@ -95,85 +115,82 @@ class SkeletonAttendance extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: Spacing.md,
-        children: [
-          // Banner
-          _SkeletonBox(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              spacing: Spacing.md,
-              children: [
-                const Skeleton(widthFactor: 0.4, height: 14),
-                const Skeleton(widthFactor: 0.65, height: 22),
-                Padding(
-                  padding: const EdgeInsets.only(top: Spacing.sm),
-                  child: Row(
-                    spacing: Spacing.lg,
-                    children: [
-                      const Skeleton(width: 96, height: 96, radius: 48),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          spacing: Spacing.sm,
-                          children: const [Skeleton(widthFactor: 0.8, height: 20), Skeleton(widthFactor: 0.6, height: 14)],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-          // Grid tiles
-          Row(
-            spacing: Spacing.sm,
-            children: [
-              for (var i = 0; i < 4; i++)
-                const Expanded(
-                  child: _SkeletonBox(
-                    padding: EdgeInsets.all(Spacing.md),
-                    radius: Radii.lg,
-                    child: Column(
-                      spacing: 6,
-                      children: [Skeleton(width: 32, height: 22), Skeleton(width: 44, height: 12)],
-                    ),
-                  ),
-                ),
-            ],
-          ),
-          // Search and filter
-          const Skeleton(height: 46, radius: Radii.lg),
-          const Row(
-            spacing: Spacing.sm,
-            children: [
-              Skeleton(width: 72, height: 36, radius: Radii.full),
-              Skeleton(width: 76, height: 36, radius: Radii.full),
-              Skeleton(width: 68, height: 36, radius: Radii.full),
-            ],
-          ),
-          // Rows
-          for (var i = 0; i < 3; i++)
-            const _SkeletonBox(
-              padding: EdgeInsets.all(Spacing.md),
-              radius: Radii.lg,
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    spacing: Spacing.md,
+    children: [
+      // Banner
+      _SkeletonBox(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          spacing: Spacing.md,
+          children: [
+            const Skeleton(widthFactor: 0.4, height: 14),
+            const Skeleton(widthFactor: 0.65, height: 22),
+            Padding(
+              padding: const EdgeInsets.only(top: Spacing.sm),
               child: Row(
-                spacing: Spacing.md,
+                spacing: Spacing.lg,
                 children: [
-                  Skeleton(width: 40, height: 40, radius: Radii.md),
+                  const Skeleton(width: 96, height: 96, radius: 48),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
-                      spacing: 6,
-                      children: [Skeleton(widthFactor: 0.6, height: 16), Skeleton(widthFactor: 0.4, height: 12)],
+                      spacing: Spacing.sm,
+                      children: const [Skeleton(widthFactor: 0.8, height: 20), Skeleton(widthFactor: 0.6, height: 14)],
                     ),
                   ),
-                  Skeleton(width: 64, height: 24, radius: Radii.full),
                 ],
               ),
             ),
+          ],
+        ),
+      ),
+      // Grid tiles
+      Row(
+        spacing: Spacing.sm,
+        children: [
+          for (var i = 0; i < 4; i++)
+            const Expanded(
+              child: _SkeletonBox(
+                padding: EdgeInsets.all(Spacing.md),
+                radius: Radii.lg,
+                child: Column(spacing: 6, children: [Skeleton(width: 32, height: 22), Skeleton(width: 44, height: 12)]),
+              ),
+            ),
         ],
-      );
+      ),
+      // Search and filter
+      const Skeleton(height: 46, radius: Radii.lg),
+      const Row(
+        spacing: Spacing.sm,
+        children: [
+          Skeleton(width: 72, height: 36, radius: Radii.full),
+          Skeleton(width: 76, height: 36, radius: Radii.full),
+          Skeleton(width: 68, height: 36, radius: Radii.full),
+        ],
+      ),
+      // Rows
+      for (var i = 0; i < 3; i++)
+        const _SkeletonBox(
+          padding: EdgeInsets.all(Spacing.md),
+          radius: Radii.lg,
+          child: Row(
+            spacing: Spacing.md,
+            children: [
+              Skeleton(width: 40, height: 40, radius: Radii.md),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  spacing: 6,
+                  children: [Skeleton(widthFactor: 0.6, height: 16), Skeleton(widthFactor: 0.4, height: 12)],
+                ),
+              ),
+              Skeleton(width: 64, height: 24, radius: Radii.full),
+            ],
+          ),
+        ),
+    ],
+  );
 }
 
 /// Specialized skeleton layout for Student Payments Screen.
@@ -182,48 +199,53 @@ class SkeletonPayments extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: Spacing.md,
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    spacing: Spacing.md,
+    children: [
+      // 3 summary cards
+      Row(
+        spacing: Spacing.sm,
         children: [
-          // 3 summary cards
-          Row(
-            spacing: Spacing.sm,
-            children: [
-              for (var i = 0; i < 3; i++)
-                const Expanded(
-                  child: _SkeletonBox(
-                    padding: EdgeInsets.all(Spacing.md),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      spacing: 6,
-                      children: [
-                        Skeleton(width: 28, height: 28, radius: 14),
-                        Padding(padding: EdgeInsets.only(top: 4), child: Skeleton(widthFactor: 0.5, height: 12)),
-                        Skeleton(widthFactor: 0.85, height: 18),
-                      ],
-                    ),
-                  ),
-                ),
-            ],
-          ),
-          // Year filter
-          const Skeleton(height: 48, radius: Radii.lg),
-          // Receipt cards
           for (var i = 0; i < 3; i++)
-            const _SkeletonBox(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                spacing: Spacing.sm,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [Skeleton(widthFactor: 0.45, height: 18), Skeleton(width: 70, height: 22, radius: Radii.full)],
-                  ),
-                  Skeleton(widthFactor: 0.35, height: 14),
-                  Skeleton(widthFactor: 0.6, height: 14),
-                ],
+            const Expanded(
+              child: _SkeletonBox(
+                padding: EdgeInsets.all(Spacing.md),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  spacing: 6,
+                  children: [
+                    Skeleton(width: 28, height: 28, radius: 14),
+                    Padding(padding: EdgeInsets.only(top: 4), child: Skeleton(widthFactor: 0.5, height: 12)),
+                    Skeleton(widthFactor: 0.85, height: 18),
+                  ],
+                ),
               ),
             ),
         ],
-      );
+      ),
+      // Year filter
+      const Skeleton(height: 48, radius: Radii.lg),
+      // Receipt cards
+      for (var i = 0; i < 3; i++)
+        const _SkeletonBox(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            spacing: Spacing.sm,
+            children: [
+              // Expanded: a fractional width needs a bounded one. Bare in a Row it was "BoxConstraints forces an
+              // infinite width", so the payments screen threw while it was loading.
+              Row(
+                spacing: Spacing.sm,
+                children: [
+                  Expanded(child: Skeleton(widthFactor: 0.6, height: 18)),
+                  Skeleton(width: 70, height: 22, radius: Radii.full),
+                ],
+              ),
+              Skeleton(widthFactor: 0.35, height: 14),
+              Skeleton(widthFactor: 0.6, height: 14),
+            ],
+          ),
+        ),
+    ],
+  );
 }

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
+import 'package:go_router/go_router.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -19,6 +20,7 @@ import '../../navigation/router.dart';
 import '../../shell/role_shell.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
+import 'components/admin_data.dart';
 
 class _Stats {
   final int totalStudents, activeStudents, totalTutors, activeTutors, totalBatches, activeBatches, pendingPayments, totalPendingAmount, recentEnrollments, recentHomework, recentMessages;
@@ -122,6 +124,15 @@ final _exports = <_Export>[
 Color _rateColor(double r) => r >= 80 ? Palette.green[600]! : r >= 60 ? Palette.amber[500]! : Palette.red[500]!;
 int _pct(int a, int b) => b > 0 ? (a / b * 100).round() : 0;
 
+/// Pending fees: count and sum from Postgres (`payment_totals`) when the function is there, else the narrow
+/// pending rows, read page by page so more than 1000 of them still add up.
+Future<PaymentTotal> _pendingFees() async {
+  final pending = (await loadPaymentTotals())?['pending'];
+  if (pending != null) return pending;
+  final rows = await fetchAllPages((from, to) => supabase.from('payments').select('amount').eq('status', 'pending').order('id').range(from, to));
+  return (count: rows.length, amount: rows.fold<int>(0, (s, p) => s + ((p['amount'] as num?)?.toInt() ?? 0)));
+}
+
 Future<_Data> _loadAnalytics() async {
   final weekAgo = DateTime.now().toUtc().subtract(const Duration(days: 7)).toIso8601String();
   // All independent: one parallel round instead of five sequential ones. eagerError keeps the first failure's
@@ -135,8 +146,12 @@ Future<_Data> _loadAnalytics() async {
       supabase.from('batches').count(CountOption.exact),
       supabase.from('batches').count(CountOption.exact).eq('is_active', true),
     ]),
-    supabase.from('payments').select('amount').eq('status', 'pending'),
-    supabase.from('attendance').select('status').eq('date', getTodayIST()),
+    _pendingFees(),
+    // Today's rate from two head counts instead of every attendance row of the day.
+    Future.wait<int>([
+      supabase.from('attendance').count(CountOption.exact).eq('date', getTodayIST()),
+      supabase.from('attendance').count(CountOption.exact).eq('date', getTodayIST()).eq('status', 'present'),
+    ]),
     Future.wait<int>([
       supabase.from('enrollments').count(CountOption.exact).gte('enrolled_at', weekAgo),
       supabase.from('homework_submissions').count(CountOption.exact).gte('submitted_at', weekAgo),
@@ -144,12 +159,12 @@ Future<_Data> _loadAnalytics() async {
     supabase.from('analytics_daily').select('date, active_students, attendance_rate, payments_collected, new_enrollments, messages_sent').order('date', ascending: false).limit(30),
   ], eagerError: true);
   final counts = r[0] as List<int>;
-  final pend = r[1] as List<Map<String, dynamic>>;
-  final att = r[2] as List<Map<String, dynamic>>;
+  final pend = r[1] as PaymentTotal;
+  final att = r[2] as List<int>;
   final recent = r[3] as List<int>;
   final trend = r[4] as List<Map<String, dynamic>>;
-  final total = att.length;
-  final present = att.where((a) => a['status'] == 'present').length;
+  final total = att[0];
+  final present = att[1];
   // Counting `messages` directly runs under a policy that only exposes the admin's own messages, so the
   // tile always read near zero. analytics_daily is institution-wide and is already fetched here.
   final weekAgoDate = weekAgo.substring(0, 10);
@@ -162,8 +177,8 @@ Future<_Data> _loadAnalytics() async {
       activeTutors: counts[3],
       totalBatches: counts[4],
       activeBatches: counts[5],
-      pendingPayments: pend.length,
-      totalPendingAmount: pend.fold<int>(0, (s, p) => s + ((p['amount'] as num?)?.toInt() ?? 0)),
+      pendingPayments: pend.count,
+      totalPendingAmount: pend.amount,
       todayAttendanceRate: total > 0 ? present / total * 100 : 0,
       recentEnrollments: recent[0],
       recentHomework: recent[1],
@@ -493,6 +508,12 @@ class AdminAnalyticsScreen extends HookConsumerWidget {
                       variant: ButtonVariant.outline,
                       onPressed: () => context.pushShared('doubts'),
                       icon: Icon(LucideIcons.messageCircleQuestionMark, size: 16, color: c.foreground),
+                    ),
+                    AppButton(
+                      title: 'Attendance insights',
+                      variant: ButtonVariant.outline,
+                      onPressed: () => context.push('/admin/attendance-insights'),
+                      icon: Icon(LucideIcons.chartNoAxesColumn, size: 16, color: c.foreground),
                     ),
                   ],
                 ),

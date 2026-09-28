@@ -10,6 +10,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../../auth/auth_provider.dart';
 import '../../core/supabase.dart';
 import '../../hooks/use_async_data.dart';
+import '../../hooks/use_paged_query.dart';
 import '../../hooks/use_layout.dart';
 import '../../lib/device_profile.dart';
 import '../../lib/haptics.dart';
@@ -18,6 +19,7 @@ import '../../models/enums.dart';
 import '../../shell/role_shell.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
+import 'attendance/attendance_data.dart';
 
 // Intl formatting is the slowest call; each date is formatted once per process, not once per row per render.
 final _dateLabels = <String, String>{};
@@ -29,6 +31,12 @@ class _Row {
   const _Row(this.att, this.batchName);
   Map<String, dynamic> toJson() => {...att.raw, 'batch_name': batchName};
   factory _Row.fromJson(Map<String, dynamic> j) => _Row(Attendance.fromJson(j), (j['batch_name'] ?? 'General Batch').toString());
+
+  /// A network row with the `batch:batches(name)` embed.
+  factory _Row.fromRow(Map<String, dynamic> r) {
+    final name = (r['batch'] is Map ? (r['batch'] as Map)['name'] : null) as String?;
+    return _Row(Attendance.fromJson(r), name?.isNotEmpty == true ? name! : 'General Batch');
+  }
 }
 
 class _Stats {
@@ -38,40 +46,20 @@ class _Stats {
   factory _Stats.fromJson(Map<String, dynamic> j) => _Stats(total: (j['total'] as num?)?.toInt() ?? 0, present: (j['present'] as num?)?.toInt() ?? 0, absent: (j['absent'] as num?)?.toInt() ?? 0, late: (j['late'] as num?)?.toInt() ?? 0);
 }
 
-class _Data {
-  final List<_Row> attendance;
-  final _Stats stats;
-  const _Data(this.attendance, this.stats);
-  Map<String, dynamic> toJson() => {'attendance': attendance.map((r) => r.toJson()).toList(), 'stats': stats.toJson()};
-  factory _Data.fromJson(Map<String, dynamic> j) => _Data(
-        (j['attendance'] as List? ?? const []).whereType<Map>().map((m) => _Row.fromJson(Map<String, dynamic>.from(m))).toList(),
-        _Stats.fromJson(Map<String, dynamic>.from(j['stats'] as Map? ?? const {})),
-      );
+// Rates come from whole-history HEAD counts (same numbers as the dashboard tile); the log itself pages from the
+// server, newest first, with the batch name embedded instead of a second round trip for batches.
+Future<_Stats> _loadStats(String uid) async {
+  final n = await loadAttendanceCounts(uid);
+  return _Stats(total: n.total, present: n.present, absent: n.absent, late: n.late);
 }
 
-Future<_Data> _loadAttendance(String uid) async {
-  // Rows for the list are capped at 60; the rate is computed over every row so this screen and the
-  // dashboard tile ("Attendance Rate") always show the same number.
-  final results = await Future.wait<List<Map<String, dynamic>>>([
-    supabase.from('attendance').select('*').eq('student_id', uid).order('date', ascending: false).limit(60),
-    supabase.from('attendance').select('status').eq('student_id', uid),
-  ]);
-  final rows = results[0];
-  final all = results[1];
-  final ids = rows.map((r) => r['batch_id'].toString()).toSet().toList();
-  final batches = ids.isNotEmpty ? await supabase.from('batches').select('*').inFilter('id', ids) : const <Map<String, dynamic>>[];
-  final bm = {for (final b in batches) b['id'].toString(): b};
-  final attendance = rows.map((r) {
-    final b = bm[r['batch_id'].toString()];
-    return _Row(Attendance.fromJson({...r, 'batch': ?b}), (b?['name'] as String?)?.isNotEmpty == true ? b!['name'] as String : 'General Batch');
-  }).toList();
-  final stats = _Stats(
-    total: all.length,
-    present: all.where((r) => r['status'] == 'present').length,
-    absent: all.where((r) => r['status'] == 'absent').length,
-    late: all.where((r) => r['status'] == 'late').length,
-  );
-  return _Data(attendance, stats);
+Future<List<_Row>> _loadPage(String uid, AttendanceStatus? status, PageRequest<_Row> page) async {
+  final rows = await withLateMinutes((late) {
+    var q = supabase.from('attendance').select('id, student_id, batch_id, date, status, notes, created_at$late, batch:batches(name)').eq('student_id', uid);
+    if (status != null) q = q.eq('status', status.name);
+    return q.order('date', ascending: false).order('id').range(page.from, page.to);
+  });
+  return rows.map(_Row.fromRow).toList();
 }
 
 ({Color color, IconData icon}) _status(AttendanceStatus s) => switch (s) {
@@ -174,17 +162,24 @@ class StudentAttendanceScreen extends HookConsumerWidget {
     final perf = ref.watch(perfProvider);
     final layout = useLayout();
     final uid = ref.watch(profileProvider.select((p) => p!.id));
-    final res = useAsyncData<_Data>(
-      () => _loadAttendance(uid),
-      cacheKey: 'student-attendance:$uid',
+    final status = useState<AttendanceStatus?>(null); // null = 'all' (server-side filter)
+    final statsQ = useAsyncData<_Stats>(
+      () => _loadStats(uid),
+      cacheKey: 'student-attendance-stats:$uid',
       keys: [uid],
       encode: (v) => v.toJson(),
-      decode: (j) => _Data.fromJson(Map<String, dynamic>.from(j as Map)),
+      decode: (j) => _Stats.fromJson(Map<String, dynamic>.from(j as Map)),
     );
-    final data = res.data;
+    final paged = usePagedQuery<_Row>(
+      (page) => _loadPage(uid, status.value, page),
+      cacheKey: 'student-attendance-log:$uid:${status.value?.name ?? 'all'}',
+      keys: [uid, status.value],
+      idOf: (r) => r.att.id,
+      decodeItem: (j) => _Row.fromJson(Map<String, dynamic>.from(j as Map)),
+      encodeItem: (r) => r.toJson(),
+    );
     final search = useState('');
-    final status = useState<AttendanceStatus?>(null); // null = 'all'
-    final stats = data?.stats ?? const _Stats();
+    final stats = statsQ.data ?? const _Stats();
     final noSessions = stats.total == 0;
     final rate = noSessions ? 0 : (((stats.present + stats.late) / stats.total) * 100).round();
     final good = rate >= 75;
@@ -196,7 +191,7 @@ class StudentAttendanceScreen extends HookConsumerWidget {
 
     final entries = useMemoized(() {
       final q = search.value.trim().toLowerCase();
-      final rows = (data?.attendance ?? const <_Row>[]).where((r) => (status.value == null || r.att.status == status.value) && (q.isEmpty || r.batchName.toLowerCase().contains(q) || r.att.date.contains(q) || r.att.status.name.contains(q)));
+      final rows = paged.items.where((r) => q.isEmpty || r.batchName.toLowerCase().contains(q) || r.att.date.contains(q) || r.att.status.name.contains(q));
       final groups = <String, List<_Row>>{};
       for (final r in rows) {
         (groups[r.batchName] ??= []).add(r);
@@ -207,7 +202,7 @@ class StudentAttendanceScreen extends HookConsumerWidget {
         out.addAll(e.value.map(_Item.new));
       }
       return out;
-    }, [data, search.value, status.value]);
+    }, [paged.items, search.value]);
 
     final pills = <({AttendanceStatus? v, String label, Color color})>[
       (v: null, label: 'All (${stats.total})', color: Palette.slate[800]!),
@@ -343,10 +338,10 @@ class StudentAttendanceScreen extends HookConsumerWidget {
 
     final Widget? empty = entries.isNotEmpty
         ? null
-        : res.loading && data == null
+        : paged.loading && paged.isEmpty
             ? const SkeletonAttendance()
-            : res.error != null && data == null
-                ? ErrorState(error: res.error, onRetry: res.refetch)
+            : paged.error != null && paged.isEmpty
+                ? ErrorState(error: paged.error, onRetry: paged.refetch)
                 : const EmptyState(title: 'No attendance logs found matching criteria.');
 
     return Scaffold(
@@ -355,7 +350,7 @@ class StudentAttendanceScreen extends HookConsumerWidget {
         scroll: false,
         padded: false,
         child: RefreshIndicator(
-          onRefresh: res.refresh,
+          onRefresh: () => Future.wait([statsQ.refresh(), paged.refresh()]),
           color: c.primary,
           backgroundColor: c.card,
           child: ListView.builder(
@@ -364,10 +359,11 @@ class StudentAttendanceScreen extends HookConsumerWidget {
             keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
             scrollCacheExtent: ScrollCacheExtent.pixels(perf.listCacheExtent),
             addAutomaticKeepAlives: false,
-            itemCount: 1 + (empty != null ? 1 : entries.length),
+            itemCount: 1 + (empty != null ? 1 : entries.length + 1),
             itemBuilder: (context, i) {
               if (i == 0) return header;
               if (empty != null) return Padding(padding: const EdgeInsets.only(top: Spacing.sm), child: empty);
+              if (i > entries.length) return PagedFooter(data: paged);
               final e = entries[i - 1];
               return Padding(
                 padding: const EdgeInsets.only(top: Spacing.sm),
@@ -400,6 +396,8 @@ class StudentAttendanceScreen extends HookConsumerWidget {
                                 children: [
                                   AppText(_dateLabel(row.att.date), variant: TextVariant.subheading, fontWeight: FontWeight.w700, maxLines: 2),
                                   AppText(row.batchName, variant: TextVariant.small, tone: TextTone.muted, maxLines: 1),
+                                  if ((row.att.lateMinutes ?? 0) > 0 && row.att.lateLabel != null)
+                                    AppText(row.att.lateLabel!, variant: TextVariant.small, color: s.color, fontWeight: FontWeight.w700, maxLines: 1),
                                 ],
                               ),
                             ),

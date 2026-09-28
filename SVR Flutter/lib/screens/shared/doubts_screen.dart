@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -5,13 +6,15 @@ import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show CountOption, PostgrestException;
 
 import '../../auth/auth_provider.dart';
 import '../../auth/roles.dart';
 import '../../core/retry.dart';
 import '../../core/supabase.dart';
 import '../../hooks/use_async_data.dart';
-import '../../hooks/use_windowed.dart';
+import '../../hooks/use_paged_query.dart';
+import '../../lib/ai_doubts.dart';
 import '../../lib/date_utils.dart';
 import '../../lib/file_validation.dart';
 import '../../lib/images.dart';
@@ -32,25 +35,6 @@ class _BatchLite {
   factory _BatchLite.fromJson(Map<String, dynamic> j) => _BatchLite((j['id'] ?? '').toString(), (j['name'] ?? '').toString(), (j['subject'] ?? '').toString());
 }
 
-class _Data {
-  final List<Doubt> doubts;
-  final Map<String, String> names;
-  final Map<String, String> batches;
-  final List<_BatchLite> myBatches;
-  const _Data({required this.doubts, required this.names, required this.batches, required this.myBatches});
-
-  Map<String, dynamic> toJson() => {'doubts': doubts.map((d) => d.raw).toList(), 'names': names, 'batches': batches, 'myBatches': myBatches.map((b) => b.toJson()).toList()};
-  factory _Data.fromJson(Object? json) {
-    final j = asMap(json)!;
-    return _Data(
-      doubts: (asList(j['doubts']) ?? []).map((e) => Doubt.fromJson(asMap(e)!)).toList(),
-      names: Map<String, String>.from(asMap(j['names']) ?? {}),
-      batches: Map<String, String>.from(asMap(j['batches']) ?? {}),
-      myBatches: (asList(j['myBatches']) ?? []).map((e) => _BatchLite.fromJson(asMap(e)!)).toList(),
-    );
-  }
-}
-
 const slaHours = 24;
 double hoursSince(String? iso) => (DateTime.now().millisecondsSinceEpoch - (DateTime.tryParse(iso ?? '')?.millisecondsSinceEpoch ?? 0)) / 3600000;
 
@@ -58,6 +42,100 @@ double hoursSince(String? iso) => (DateTime.now().millisecondsSinceEpoch - (Date
   if (d.status == DoubtStatus.resolved) return (label: 'Resolved', tone: BadgeTone.success);
   if (d.firstResponseAt != null) return (label: 'Answered', tone: BadgeTone.info);
   return hoursSince(d.createdAt) > slaHours ? (label: 'Waiting ${hoursSince(d.createdAt).floor()}h', tone: BadgeTone.destructive) : (label: 'Awaiting reply', tone: BadgeTone.warning);
+}
+
+// ---------------------------------------------------------------- numbers (count-only) and rows (paged)
+
+/// Header numbers for the whole queue RLS lets the viewer see, not just the rows loaded so far.
+typedef DoubtStats = ({int open, int breached, int resolved, double? avgHours});
+
+Map<String, dynamic> _statsToJson(DoubtStats s) => {'open': s.open, 'breached': s.breached, 'resolved': s.resolved, 'avgHours': s.avgHours};
+
+DoubtStats _statsFromJson(Object? json) {
+  final j = asMap(json)!;
+  return (open: asInt(j['open']) ?? 0, breached: asInt(j['breached']) ?? 0, resolved: asInt(j['resolved']) ?? 0, avgHours: asDouble(j['avgHours']));
+}
+
+/// Mean hours from asking to the first staff reply (`created_at`, `first_response_at`); null with no replies.
+double? avgReplyHours(Iterable<Map<String, dynamic>> rows) {
+  var sum = 0.0, n = 0;
+  for (final r in rows) {
+    final asked = DateTime.tryParse((r['created_at'] ?? '').toString());
+    final replied = DateTime.tryParse((r['first_response_at'] ?? '').toString());
+    if (asked == null || replied == null) continue;
+    sum += replied.difference(asked).inMilliseconds / 3600000;
+    n++;
+  }
+  return n == 0 ? null : sum / n;
+}
+
+// ponytail: "Avg reply" covers the newest 200 answered doubts (two timestamps each); page the read with range()
+// if the average ever has to span the whole history.
+const _avgReplyWindow = 200;
+
+/// Counts travel as HEAD requests (no rows). Staff also get the SLA breaches and the reply-time sample; students
+/// only see the two tab counts.
+Future<DoubtStats> loadDoubtStats({required bool staff}) async {
+  Future<int> count(String status) => supabase.from('doubts').count(CountOption.exact).eq('status', status);
+  if (!staff) {
+    final r = await Future.wait([count('open'), count('resolved')]);
+    return (open: r[0], breached: 0, resolved: r[1], avgHours: null);
+  }
+  final cutoff = DateTime.now().toUtc().subtract(const Duration(hours: slaHours)).toIso8601String();
+  final r = await Future.wait<Object>([
+    count('open'),
+    count('resolved'),
+    supabase.from('doubts').count(CountOption.exact).eq('status', 'open').isFilter('first_response_at', null).lt('created_at', cutoff),
+    supabase.from('doubts').select('created_at, first_response_at').not('first_response_at', 'is', null).order('created_at', ascending: false).limit(_avgReplyWindow),
+  ]);
+  return (open: r[0] as int, breached: r[2] as int, resolved: r[1] as int, avgHours: avgReplyHours(r[3] as List<Map<String, dynamic>>));
+}
+
+/// What a list row prints: no attachment / resolver columns.
+const _doubtCols = 'id, student_id, batch_id, subject, chapter, question, status, first_response_at, created_at';
+
+/// One page, newest first, filtered by [status] on the server. Keyset on `created_at` (a doubt asked between two
+/// loads cannot shift the next page). Names ride along as embeds, so a page is one round trip.
+Future<List<Doubt>> fetchDoubtPage(PageRequest<Doubt> page, {String? status, required bool staff}) async {
+  Future<List<Map<String, dynamic>>> rows(String cols) {
+    var q = supabase.from('doubts').select(cols);
+    if (status != null) q = q.eq('status', status);
+    final after = page.after?.createdAt;
+    // lte + the hook's idOf dedupe: doubts sharing the boundary timestamp are repeated, never skipped.
+    if (after != null) q = q.lte('created_at', after);
+    return q.order('created_at', ascending: false).limit(page.size);
+  }
+
+  try {
+    return (await rows('$_doubtCols, batch:batches(name)${staff ? ', student:profiles!student_id(full_name, email)' : ''}')).map(Doubt.fromJson).toList();
+  } on PostgrestException {
+    // Embed refused (relationship not in the schema cache): plain rows + the two lookups, merged into the same shape.
+  }
+  final data = await rows(_doubtCols);
+  final studentIds = {for (final r in data) r['student_id']}.whereType<String>().toList();
+  final batchIds = {for (final r in data) r['batch_id']}.whereType<String>().toList();
+  final none = Future.value(const <Map<String, dynamic>>[]);
+  final found = await Future.wait([
+    staff && studentIds.isNotEmpty ? supabase.from('profiles').select('id, full_name, email').inFilter('id', studentIds) : none,
+    batchIds.isNotEmpty ? supabase.from('batches').select('id, name').inFilter('id', batchIds) : none,
+  ]);
+  final students = {for (final p in found[0]) p['id']: p}, batches = {for (final b in found[1]) b['id']: b};
+  return [for (final r in data) Doubt.fromJson({...r, 'student': students[r['student_id']], 'batch': batches[r['batch_id']]})];
+}
+
+/// Asker's name for staff rows (full name, else email, else "Student").
+String doubtStudentName(Doubt d) {
+  final s = d.student;
+  final name = (s?['full_name'] as String?)?.trim() ?? '';
+  if (name.isNotEmpty) return name;
+  final email = (s?['email'] as String?)?.trim() ?? '';
+  return email.isNotEmpty ? email : 'Student';
+}
+
+Future<List<_BatchLite>> _ownBatches(String uid) async {
+  final ids = (await studentEnrollmentRows(uid)).map((e) => e['batch_id'] as String).toList();
+  if (ids.isEmpty) return const [];
+  return (await supabase.from('batches').select('id, name, subject').inFilter('id', ids)).map(_BatchLite.fromJson).toList();
 }
 
 /// One queue for every role: RLS decides the rows (student = own, tutor = their batches, admin = all).
@@ -73,77 +151,67 @@ class DoubtsScreen extends HookConsumerWidget {
     final uid = profile.id;
     final isStudent = profile.role == UserRole.student;
     final filter = useState(isStudent ? _Filter.all : _Filter.open);
+    final status = filter.value == _Filter.all ? null : filter.value.name;
 
-    final state = useAsyncData<_Data>(
-      () async {
-        final doubtRows = await supabase.from('doubts').select('*').order('created_at', ascending: false).limit(200);
-        final rows = doubtRows.map(Doubt.fromJson).toList();
-        final studentIds = rows.map((d) => d.studentId).toSet().toList();
-        var myBatches = <_BatchLite>[];
-        if (isStudent) {
-          final enr = await studentEnrollmentRows(uid);
-          final ids = enr.map((e) => e['batch_id'] as String).toList();
-          if (ids.isNotEmpty) {
-            final b = await supabase.from('batches').select('id, name, subject').inFilter('id', ids);
-            myBatches = b.map(_BatchLite.fromJson).toList();
-          }
-        }
-        final batchIds = {...rows.map((d) => d.batchId), ...myBatches.map((b) => b.id)}.toList();
-        final results = await Future.wait([
-          !isStudent && studentIds.isNotEmpty ? supabase.from('profiles').select('id, full_name, email').inFilter('id', studentIds) : Future.value(<Map<String, dynamic>>[]),
-          batchIds.isNotEmpty ? supabase.from('batches').select('id, name').inFilter('id', batchIds) : Future.value(<Map<String, dynamic>>[]),
-        ]);
-        return _Data(
-          doubts: rows,
-          names: {for (final p in results[0]) p['id'] as String: ((p['full_name'] as String?)?.isNotEmpty ?? false) ? p['full_name'] as String : (p['email'] ?? '').toString()},
-          batches: {for (final b in results[1]) b['id'] as String: (b['name'] ?? '').toString()},
-          myBatches: myBatches,
-        );
-      },
-      cacheKey: 'doubts:$uid',
-      keys: [uid],
-      encode: (d) => d.toJson(),
-      decode: _Data.fromJson,
+    // Rows: one page per tab, filtered and ordered by the server, first page cached per tab.
+    final paged = usePagedQuery<Doubt>(
+      (page) => fetchDoubtPage(page, status: status, staff: !isStudent),
+      cacheKey: 'doubts:$uid:${filter.value.name}',
+      keys: [uid, filter.value],
+      idOf: (d) => d.id,
+      decodeItem: (j) => Doubt.fromJson(asMap(j)!),
+      encodeItem: (d) => d.raw,
     );
-    final data = state.data;
+    // Numbers: count-only requests, so the header is right however many rows are loaded.
+    final stats = useAsyncData<DoubtStats>(
+      () => loadDoubtStats(staff: !isStudent),
+      cacheKey: 'doubt-stats:$uid',
+      keys: [uid, isStudent],
+      encode: _statsToJson,
+      decode: _statsFromJson,
+    );
+    final mine = useAsyncData<List<_BatchLite>>(
+      () => _ownBatches(uid),
+      cacheKey: 'doubt-batches:$uid',
+      keys: [uid],
+      enabled: isStudent,
+      encode: (v) => [for (final b in v) b.toJson()],
+      decode: (j) => [for (final e in asList(j) ?? const []) _BatchLite.fromJson(asMap(e)!)],
+    );
+    final s = stats.data;
 
-    final doubts = data?.doubts ?? const <Doubt>[];
-    final shown = useMemoized(() => doubts.where((d) => filter.value == _Filter.all || d.status.name == filter.value.name).toList(), [doubts, filter.value]);
-    final rows = useWindowed(shown);
-    final stats = useMemoized(() {
-      final open = doubts.where((d) => d.status == DoubtStatus.open).toList();
-      final responded = doubts.where((d) => d.firstResponseAt != null).toList();
-      final avgHours = responded.isEmpty
-          ? null
-          : responded.fold<double>(0, (s, d) => s + ((DateTime.tryParse(d.firstResponseAt!)?.millisecondsSinceEpoch ?? 0) - (DateTime.tryParse(d.createdAt ?? '')?.millisecondsSinceEpoch ?? 0)) / 3600000) / responded.length;
-      return (open: open.length, breached: open.where((d) => d.firstResponseAt == null && hoursSince(d.createdAt) > slaHours).length, resolved: doubts.length - open.length, avgHours: avgHours);
-    }, [doubts]);
+    Future<void> reload() async {
+      await Future.wait([paged.refetch(), stats.refetch()]);
+    }
+
+    // Back from a thread (replied, resolved, reopened): rows and counts reload even inside the 30 s freshness window.
+    final reloadRef = useRef(reload);
+    reloadRef.value = reload;
 
     void openAsk() {
-      final first = data?.myBatches.firstOrNull;
+      final batches = mine.data ?? const <_BatchLite>[];
+      final first = batches.firstOrNull;
       if (first == null) {
-        toast.error('You are not enrolled in any batch yet');
+        toast.error(mine.loading ? 'Loading your batches, try again in a moment' : 'You are not enrolled in any batch yet');
         return;
       }
       showAppSheet<void>(
         context,
         title: 'Ask a Doubt',
         subtitle: 'Your tutor gets notified instantly',
-        builder: (_) => _AskDoubtSheet(uid: uid, profile: profile, myBatches: data!.myBatches, first: first, onSent: state.refetch),
+        builder: (_) => _AskDoubtSheet(uid: uid, profile: profile, myBatches: batches, first: first, onSent: reload),
       );
     }
 
     final accent = isDark ? Palette.teal[500]! : Palette.teal[600]!;
-    Widget stat(String value, String label, {Color? color}) => Expanded(
-          child: Column(children: [AppText(value, variant: TextVariant.heading, color: color), AppText(label, variant: TextVariant.small, tone: TextTone.muted)]),
-        );
-
+    final items = paged.items;
+    final prefix = context.rolePrefix;
     Widget body;
-    if (state.loading && data == null) {
+    if (paged.loading && items.isEmpty) {
       body = const SkeletonList(count: 4);
-    } else if (state.error != null && data == null) {
-      body = ErrorState(error: state.error, onRetry: state.refetch);
-    } else if (shown.isEmpty) {
+    } else if (paged.error != null && items.isEmpty) {
+      body = ErrorState(error: paged.error, onRetry: paged.refetch);
+    } else if (items.isEmpty) {
       body = EmptyState(
         title: filter.value == _Filter.open ? 'No open doubts' : 'Nothing here yet',
         description: isStudent ? 'Stuck on a problem? Tap Ask and attach a photo.' : 'Student doubts from your batches appear here.',
@@ -155,54 +223,8 @@ class DoubtsScreen extends HookConsumerWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           spacing: Spacing.sm,
           children: [
-            for (final d in rows.visible)
-              () {
-                final st = doubtStatus(d);
-                final who = !isStudent ? ' · ${data?.names[d.studentId] ?? 'Student'}' : '';
-                final batch = data?.batches[d.batchId] != null ? ' · ${data!.batches[d.batchId]}' : '';
-                return RepaintBoundary(
-                  key: ValueKey(d.id),
-                  child: Tap(
-                  onTap: () => context.push('${context.rolePrefix}/doubts/${d.id}'),
-                  child: Container(
-                    padding: const EdgeInsets.all(Spacing.md),
-                    decoration: BoxDecoration(color: c.surface, border: Border.all(color: c.border), borderRadius: BorderRadius.circular(Radii.lg)),
-                    child: Row(
-                      spacing: Spacing.sm,
-                      children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            spacing: 3,
-                            children: [
-                              Wrap(
-                                spacing: 6,
-                                runSpacing: 6,
-                                crossAxisAlignment: WrapCrossAlignment.center,
-                                children: [
-                                  AppBadge(label: st.label, tone: st.tone),
-                                  if (d.subject != null && d.subject!.isNotEmpty) AppText('${d.subject}${d.chapter != null && d.chapter!.isNotEmpty ? ' · ${d.chapter}' : ''}', variant: TextVariant.small, color: accent, fontWeight: FontWeight.w700, maxLines: 1),
-                                ],
-                              ),
-                              AppText(d.question, variant: TextVariant.label, maxLines: 2),
-                              Row(
-                                spacing: 6,
-                                children: [
-                                  Icon(LucideIcons.clock, size: 12, color: c.mutedForeground),
-                                  Expanded(child: AppText('${formatRelativeTime(d.createdAt ?? '')}$who$batch', variant: TextVariant.small, tone: TextTone.muted, maxLines: 1)),
-                                ],
-                              ),
-                            ],
-                          ),
-                        ),
-                        Icon(LucideIcons.chevronRight, size: 16, color: c.mutedForeground),
-                      ],
-                    ),
-                  ),
-                  ),
-                );
-              }(),
-            ShowMore(remaining: rows.remaining, pageSize: rows.pageSize, onTap: rows.showMore),
+            for (final d in items) DoubtRow(key: ValueKey(d.id), doubt: d, showStudent: !isStudent, onTap: () => context.push('$prefix/doubts/${d.id}').then((_) => reloadRef.value())),
+            PagedFooter(data: paged, auto: false),
           ],
         ),
       );
@@ -211,8 +233,8 @@ class DoubtsScreen extends HookConsumerWidget {
     return Scaffold(
       appBar: stackAppBar(context, ref, 'Doubt Desk'),
       body: AppScreen(
-        refreshing: state.refreshing,
-        onRefresh: state.refresh,
+        refreshing: paged.refreshing,
+        onRefresh: () => Future.wait([paged.refresh(), stats.refresh(), if (isStudent) mine.refresh()]),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           spacing: Spacing.md,
@@ -243,16 +265,7 @@ class DoubtsScreen extends HookConsumerWidget {
                       if (isStudent) AppButton(title: 'Ask', size: ButtonSize.sm, onPressed: openAsk, color: accent, icon: const Icon(LucideIcons.plus, size: 16, color: Palette.white)),
                     ],
                   ),
-                  if (!isStudent && data != null)
-                    Row(
-                      spacing: Spacing.sm,
-                      children: [
-                        stat('${stats.open}', 'Open', color: accent),
-                        stat('${stats.breached}', 'Over ${slaHours}h', color: stats.breached > 0 ? Palette.rose[600] : c.foreground),
-                        stat('${stats.resolved}', 'Resolved'),
-                        stat(stats.avgHours == null ? '—' : '${stats.avgHours! < 1 ? '<1' : stats.avgHours!.round()}h', 'Avg reply'),
-                      ],
-                    ),
+                  if (!isStudent && s != null) DoubtStatsRow(stats: s, accent: accent),
                 ],
               ),
             ),
@@ -260,8 +273,8 @@ class DoubtsScreen extends HookConsumerWidget {
               value: filter.value,
               onChanged: (v) => filter.value = v,
               options: [
-                SegmentOption(value: _Filter.open, label: 'Open', count: stats.open),
-                SegmentOption(value: _Filter.resolved, label: 'Resolved', count: stats.resolved),
+                SegmentOption(value: _Filter.open, label: 'Open', count: s?.open ?? 0),
+                SegmentOption(value: _Filter.resolved, label: 'Resolved', count: s?.resolved ?? 0),
                 const SegmentOption(value: _Filter.all, label: 'All'),
               ],
             ),
@@ -273,7 +286,100 @@ class DoubtsScreen extends HookConsumerWidget {
   }
 }
 
-/// "Ask a Doubt" sheet body (RN kept the form state on the screen; here it lives with the sheet so the
+/// Staff header: open / over-SLA / resolved / average first reply.
+class DoubtStatsRow extends ConsumerWidget {
+  final DoubtStats stats;
+  final Color accent;
+  const DoubtStatsRow({super.key, required this.stats, required this.accent});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final c = ref.watch(colorsProvider);
+    final s = stats;
+    Widget stat(String value, String label, {Color? color}) => Expanded(
+          child: Column(
+            children: [
+              FittedBox(fit: BoxFit.scaleDown, child: AppText(value, variant: TextVariant.heading, color: color, maxLines: 1)),
+              AppText(label, variant: TextVariant.small, tone: TextTone.muted, textAlign: TextAlign.center),
+            ],
+          ),
+        );
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: Spacing.sm,
+      children: [
+        stat('${s.open}', 'Open', color: accent),
+        stat('${s.breached}', 'Over ${slaHours}h', color: s.breached > 0 ? Palette.rose[600] : c.foreground),
+        stat('${s.resolved}', 'Resolved'),
+        stat(s.avgHours == null ? '—' : '${s.avgHours! < 1 ? '<1' : s.avgHours!.round()}h', 'Avg reply'),
+      ],
+    );
+  }
+}
+
+/// One doubt in the queue. Its own widget (and layer): paging or a tab count update does not rebuild loaded rows.
+class DoubtRow extends ConsumerWidget {
+  final Doubt doubt;
+
+  /// Staff see who asked; a student's queue is all their own.
+  final bool showStudent;
+  final VoidCallback onTap;
+  const DoubtRow({super.key, required this.doubt, required this.showStudent, required this.onTap});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final c = ref.watch(colorsProvider);
+    final isDark = ref.watch(isDarkProvider);
+    final d = doubt;
+    final st = doubtStatus(d);
+    final accent = isDark ? Palette.teal[500]! : Palette.teal[600]!;
+    final who = showStudent ? ' · ${doubtStudentName(d)}' : '';
+    final batchName = (d.batch?['name'] as String?) ?? '';
+    final batch = batchName.isNotEmpty ? ' · $batchName' : '';
+    return RepaintBoundary(
+      child: Tap(
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.all(Spacing.md),
+          decoration: BoxDecoration(color: c.surface, border: Border.all(color: c.border), borderRadius: BorderRadius.circular(Radii.lg)),
+          child: Row(
+            spacing: Spacing.sm,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  spacing: 3,
+                  children: [
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        AppBadge(label: st.label, tone: st.tone),
+                        if (d.subject != null && d.subject!.isNotEmpty) AppText('${d.subject}${d.chapter != null && d.chapter!.isNotEmpty ? ' · ${d.chapter}' : ''}', variant: TextVariant.small, color: accent, fontWeight: FontWeight.w700, maxLines: 1),
+                      ],
+                    ),
+                    AppText(d.question, variant: TextVariant.label, maxLines: 2),
+                    Row(
+                      spacing: 6,
+                      children: [
+                        Icon(LucideIcons.clock, size: 12, color: c.mutedForeground),
+                        Expanded(child: AppText('${formatRelativeTime(d.createdAt ?? '')}$who$batch', variant: TextVariant.small, tone: TextTone.muted, maxLines: 1)),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              Icon(LucideIcons.chevronRight, size: 16, color: c.mutedForeground),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// "Ask a Doubt" sheet body (RN kept the form state on the screen; here it lives with the sheet so the
 /// modal route rebuilds independently).
 class _AskDoubtSheet extends HookConsumerWidget {
   final String uid;
@@ -311,14 +417,16 @@ class _AskDoubtSheet extends HookConsumerWidget {
       saving.value = true;
       try {
         final upload = file.value != null ? await uploadFile(file.value!, UploadEntityType.chatAttachment, subPath: 'doubts/$uid') : null;
-        await supabase.from('doubts').insert({
+        final row = await supabase.from('doubts').insert({
           'batch_id': batchId.value,
           'subject': subject.value.trim().isEmpty ? null : subject.value.trim(),
           'chapter': chapter.value.trim().isEmpty ? null : chapter.value.trim(),
           'question': question.value.trim(),
           'attachment_url': upload?.url,
           'attachment_name': upload?.fileName,
-        });
+        }).select('id').single();
+        // AI Tutor first response runs in the background; the thread shows it (or nothing) when it lands.
+        unawaited(askAiTutor(row['id'] as String).catchError((_) => null));
         toast.success('Doubt sent to your tutor');
         if (context.mounted) Navigator.of(context).pop();
         await onSent();

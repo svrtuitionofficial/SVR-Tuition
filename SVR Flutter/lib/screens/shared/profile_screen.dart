@@ -144,12 +144,18 @@ class ProfileScreen extends HookConsumerWidget {
     }
 
     Future<void> removePhoto() async {
+      final prev = avatarUrl.value;
       avatarUrl.value = null;
       if (profile?.id != null) {
         try {
           await supabase.from('profiles').update({'avatar_url': null, 'updated_at': DateTime.now().toUtc().toIso8601String()}).eq('id', profile!.id);
           await refreshProfile();
-        } catch (_) {}
+        } catch (e) {
+          // Not saved (offline): put the photo back instead of claiming it is gone.
+          if (context.mounted) avatarUrl.value = prev;
+          toast.error(errorMessage(e, 'Could not remove the photo'));
+          return;
+        }
       }
       toast.info('Reverted to default profile avatar');
     }
@@ -248,36 +254,51 @@ class ProfileScreen extends HookConsumerWidget {
                       ),
                     ],
                   ),
+                  // The camera badge looks 32 dp and sits 4 dp outside the avatar; its tap area is the full 48 dp.
+                  // A Stack only hit-tests inside its own box, so the box is the avatar + 12 dp all round, and
+                  // those 12 dp come back out of the paddings above and below (nothing moves on screen).
                   Padding(
-                    padding: const EdgeInsets.only(top: Spacing.lg),
+                    padding: const EdgeInsets.only(top: Spacing.lg - 12),
                     child: Column(
                       children: [
-                        Stack(
-                          clipBehavior: Clip.none,
-                          children: [
-                            Avatar(name: fullName.value.isNotEmpty ? fullName.value : profile?.email, email: profile?.email, url: avatarUrl.value, gender: gender.value.name, size: 96),
-                            Positioned(
-                              right: -4,
-                              bottom: -4,
-                              child: Semantics(
-                                button: true,
-                                label: 'Change photo',
-                                child: GestureDetector(
-                                  onTap: uploading.value ? null : upload,
-                                  child: Container(
-                                    width: 32,
-                                    height: 32,
-                                    alignment: Alignment.center,
-                                    decoration: BoxDecoration(color: c.primary, shape: BoxShape.circle, border: Border.all(color: c.card, width: 2)),
-                                    child: const Icon(LucideIcons.camera, size: 16, color: Palette.white),
+                        SizedBox(
+                          width: 120,
+                          height: 120,
+                          child: Stack(
+                            children: [
+                              Positioned(
+                                left: 12,
+                                top: 12,
+                                child: Avatar(name: fullName.value.isNotEmpty ? fullName.value : profile?.email, email: profile?.email, url: avatarUrl.value, gender: gender.value.name, size: 96),
+                              ),
+                              Positioned(
+                                right: 0,
+                                bottom: 0,
+                                child: Semantics(
+                                  button: true,
+                                  enabled: !uploading.value,
+                                  label: 'Change photo',
+                                  child: GestureDetector(
+                                    behavior: HitTestBehavior.opaque,
+                                    onTap: uploading.value ? null : upload,
+                                    child: Padding(
+                                      padding: const EdgeInsets.all((kTouchTarget - 32) / 2),
+                                      child: Container(
+                                        width: 32,
+                                        height: 32,
+                                        alignment: Alignment.center,
+                                        decoration: BoxDecoration(color: c.primary, shape: BoxShape.circle, border: Border.all(color: c.card, width: 2)),
+                                        child: const Icon(LucideIcons.camera, size: 16, color: Palette.white),
+                                      ),
+                                    ),
                                   ),
                                 ),
                               ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
                         Padding(
-                          padding: const EdgeInsets.only(top: Spacing.md),
+                          padding: const EdgeInsets.only(top: Spacing.md - 12),
                           child: AppText(avatarUrl.value != null ? 'Custom Profile Photo Active' : 'Default Photo Active (${gender.value == CharacterGender.female ? 'Girl' : 'Boy'})', variant: TextVariant.label),
                         ),
                         AppText(
@@ -324,8 +345,24 @@ class ProfileScreen extends HookConsumerWidget {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 spacing: Spacing.md,
                 children: [
-                  AppInput(label: 'Full Name', placeholder: 'Your full name', value: fullName.value, onChanged: (v) => fullName.value = v, textCapitalization: TextCapitalization.words),
-                  AppInput(label: 'Phone Number (Optional)', placeholder: 'e.g. +91 9876543210', value: phone.value, onChanged: (v) => phone.value = v, keyboardType: TextInputType.phone),
+                  AppInput(
+                    label: 'Full Name',
+                    placeholder: 'Your full name',
+                    value: fullName.value,
+                    onChanged: (v) => fullName.value = v,
+                    textCapitalization: TextCapitalization.words,
+                    autofillHints: const [AutofillHints.name],
+                    textInputAction: TextInputAction.next,
+                  ),
+                  AppInput(
+                    label: 'Phone Number (Optional)',
+                    placeholder: 'e.g. +91 9876543210',
+                    value: phone.value,
+                    onChanged: (v) => phone.value = v,
+                    keyboardType: TextInputType.phone,
+                    autofillHints: const [AutofillHints.telephoneNumber],
+                    textInputAction: TextInputAction.done,
+                  ),
                   Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     spacing: 6,

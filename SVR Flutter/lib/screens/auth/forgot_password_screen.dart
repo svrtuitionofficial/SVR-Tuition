@@ -34,6 +34,7 @@ class ForgotPasswordScreen extends HookConsumerWidget {
     }, [cooldown.value]);
 
     Future<void> submit() async {
+      if (loading.value) return;
       final value = email.value.trim();
       if (value.isEmpty) {
         error.value = 'Please enter your email address.';

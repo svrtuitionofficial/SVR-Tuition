@@ -42,6 +42,25 @@ function isPaidStatus(status: string): boolean {
   return isPaidLikePaymentStatus(status)
 }
 
+type Page<T> = { data: T[] | null; error: unknown }
+type Rangeable<T> = { range: (from: number, to: number) => PromiseLike<Page<T>> }
+
+/**
+ * PostgREST returns at most 1000 rows per request, which silently truncated exports of a growing centre.
+ * Re-issues [query] page by page with .range() until a short page (hard cap [max] rows).
+ */
+async function all<T>(query: Rangeable<T>, max = 50_000): Promise<{ data: T[]; error: unknown }> {
+  const PAGE = 1000
+  const data: T[] = []
+  for (let from = 0; from < max; from += PAGE) {
+    const { data: page, error } = await query.range(from, Math.min(from + PAGE, max) - 1)
+    if (error) return { data, error }
+    data.push(...(page ?? []))
+    if (!page || page.length < PAGE) break
+  }
+  return { data, error: null }
+}
+
 // ─── Individual sync functions ────────────────────────────────────────────────
 
 async function syncDashboard(): Promise<SyncResult> {
@@ -50,11 +69,11 @@ async function syncDashboard(): Promise<SyncResult> {
 
   try {
     const [students, tutors, batches, payments, attendance] = await Promise.all([
-      supabase.from('profiles').select('id, is_active').eq('role', 'student'),
-      supabase.from('profiles').select('id, is_active').eq('role', 'tutor'),
-      supabase.from('batches').select('id, is_active'),
-      supabase.from('payments').select('amount, status'),
-      supabase.from('attendance').select('status').gte('date', getDaysAgoIST(30)),
+      all(supabase.from('profiles').select('id, is_active').eq('role', 'student')),
+      all(supabase.from('profiles').select('id, is_active').eq('role', 'tutor')),
+      all(supabase.from('batches').select('id, is_active')),
+      all(supabase.from('payments').select('amount, status')),
+      all(supabase.from('attendance').select('status').gte('date', getDaysAgoIST(30))),
     ])
 
     const studentsData = students.data as Array<{ id: string; is_active: boolean }> | null
@@ -100,11 +119,11 @@ async function syncStudents(): Promise<SyncResult> {
   if (!supabase) return { sheet: 'Students', rowCount: 0, success: false, error: 'Supabase admin client not configured' }
 
   try {
-    const { data, error } = await supabase
+    const { data, error } = await all(supabase
       .from('profiles')
       .select('id, full_name, email, phone, is_active, is_suspended, suspension_reason, created_at')
       .eq('role', 'student')
-      .order('full_name')
+      .order('full_name'))
 
     if (error) throw error
 
@@ -144,11 +163,11 @@ async function syncTutors(): Promise<SyncResult> {
   if (!supabase) return { sheet: 'Tutors', rowCount: 0, success: false, error: 'Supabase admin client not configured' }
 
   try {
-    const { data, error } = await supabase
+    const { data, error } = await all(supabase
       .from('profiles')
       .select('id, full_name, email, phone, is_active, created_at')
       .eq('role', 'tutor')
-      .order('full_name')
+      .order('full_name'))
 
     if (error) throw error
 
@@ -185,10 +204,10 @@ async function syncBatches(): Promise<SyncResult> {
 
   try {
     const [batchesRes, enrollmentsRes, batchTutorsRes, profilesRes] = await Promise.all([
-      supabase.from('batches').select('*').order('name'),
-      supabase.from('enrollments').select('batch_id, student_id').eq('is_active', true),
-      supabase.from('batch_tutors').select('batch_id, tutor_id, is_primary'),
-      supabase.from('profiles').select('id, full_name').eq('role', 'tutor'),
+      all(supabase.from('batches').select('*').order('name')),
+      all(supabase.from('enrollments').select('batch_id, student_id').eq('is_active', true)),
+      all(supabase.from('batch_tutors').select('batch_id, tutor_id, is_primary')),
+      all(supabase.from('profiles').select('id, full_name').eq('role', 'tutor')),
     ])
 
     if (batchesRes.error) throw batchesRes.error
@@ -241,13 +260,13 @@ async function syncAttendance(): Promise<SyncResult> {
 
   try {
     const [attendanceRes, profilesRes, batchesRes] = await Promise.all([
-      supabase
+      all(supabase
         .from('attendance')
         .select('*')
         .order('date', { ascending: false })
-        .limit(5000),
-      supabase.from('profiles').select('id, full_name'),
-      supabase.from('batches').select('id, name'),
+        .limit(5000), 5000),
+      all(supabase.from('profiles').select('id, full_name')),
+      all(supabase.from('batches').select('id, name')),
     ])
 
     if (attendanceRes.error) throw attendanceRes.error
@@ -290,8 +309,8 @@ async function syncPayments(): Promise<SyncResult> {
 
   try {
     const [paymentsRes, profilesRes] = await Promise.all([
-      supabase.from('payments').select('*').order('created_at', { ascending: false }),
-      supabase.from('profiles').select('id, full_name, email').eq('role', 'student'),
+      all(supabase.from('payments').select('*').order('created_at', { ascending: false })),
+      all(supabase.from('profiles').select('id, full_name, email').eq('role', 'student')),
     ])
 
     if (paymentsRes.error) throw paymentsRes.error
@@ -338,10 +357,10 @@ async function syncMarks(): Promise<SyncResult> {
 
   try {
     const [marksRes, examsRes, profilesRes, batchesRes] = await Promise.all([
-      supabase.from('marks').select('*').order('created_at', { ascending: false }),
-      supabase.from('exams').select('id, name, batch_id, total_marks, exam_date'),
-      supabase.from('profiles').select('id, full_name'),
-      supabase.from('batches').select('id, name'),
+      all(supabase.from('marks').select('*').order('created_at', { ascending: false })),
+      all(supabase.from('exams').select('id, name, batch_id, total_marks, exam_date')),
+      all(supabase.from('profiles').select('id, full_name')),
+      all(supabase.from('batches').select('id, name')),
     ])
 
     if (marksRes.error) throw marksRes.error
@@ -399,9 +418,9 @@ async function syncHomework(): Promise<SyncResult> {
 
   try {
     const [hwRes, submissionsRes, batchesRes] = await Promise.all([
-      supabase.from('homework').select('*').order('created_at', { ascending: false }),
-      supabase.from('homework_submissions').select('homework_id'),
-      supabase.from('batches').select('id, name'),
+      all(supabase.from('homework').select('*').order('created_at', { ascending: false })),
+      all(supabase.from('homework_submissions').select('homework_id')),
+      all(supabase.from('batches').select('id, name')),
     ])
 
     if (hwRes.error) throw hwRes.error

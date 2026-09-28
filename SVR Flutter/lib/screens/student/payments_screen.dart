@@ -14,6 +14,7 @@ import '../../components/payments/receipt_sheet.dart';
 import '../../core/supabase.dart';
 import '../../hooks/use_async_data.dart';
 import '../../hooks/use_layout.dart';
+import '../../hooks/use_windowed.dart';
 import '../../lib/date_utils.dart';
 import '../../lib/device_profile.dart';
 import '../../lib/payment_status.dart';
@@ -25,6 +26,8 @@ import '../../ui/ui.dart';
 import 'account_notice.dart';
 import 'payments/fee_tracker_card.dart';
 import 'payments/pay_chooser_sheet.dart';
+
+final _fmtDay = DateFormat('d MMM y');
 
 class StudentPaymentsData {
   final List<PaymentJson> payments;
@@ -42,19 +45,18 @@ class StudentPaymentsData {
 }
 
 Future<StudentPaymentsData> loadStudentPayments(String uid) async {
-  Map<String, dynamic>? student;
-  try {
-    student = await supabase.from('profiles').select('id, full_name, created_at').eq('id', uid).maybeSingle();
-  } on PostgrestException {
-    student = null;
-  }
-  List<Map<String, dynamic>> data;
-  try {
-    data = await supabase.from('payments').select('*').eq('student_id', uid).order('created_at', ascending: false);
-  } on PostgrestException {
-    throw Exception('Failed to load payments');
-  }
-  return StudentPaymentsData(payments: data, studentInfo: student);
+  // Both reads in parallel (was two sequential round trips on every open). Future.wait rethrows the original
+  // error, so an offline failure still reaches the cache fallback as a network error.
+  final student = supabase.from('profiles').select('id, full_name, created_at').eq('id', uid).maybeSingle().then<Map<String, dynamic>?>((r) => r, onError: (Object e) {
+    if (e is PostgrestException) return null;
+    throw e;
+  });
+  final payments = supabase.from('payments').select('*').eq('student_id', uid).order('created_at', ascending: false).then((r) => r, onError: (Object e) {
+    if (e is PostgrestException) throw Exception('Failed to load payments');
+    throw e;
+  });
+  final r = await Future.wait<Object?>([student, payments]);
+  return StudentPaymentsData(payments: r[1] as List<Map<String, dynamic>>, studentInfo: r[0] as Map<String, dynamic>?);
 }
 
 int? _int(Object? v) => v is num ? v.toInt() : null;
@@ -109,6 +111,8 @@ class StudentPaymentsScreen extends HookConsumerWidget {
       return y == currentYear ? dues : computeStudentDues(createdAt, payments, y);
     }, [dues, createdAt, payments, yearFilter.value, currentYear]);
     final filteredHistory = useMemoized(() => payments.where((p) => '${p['year']}' == yearFilter.value).toList(), [payments, yearFilter.value]);
+    // A year holds twelve months plus the odd extra fee, but nothing caps it: mount a page of rows at a time.
+    final history = useWindowed(filteredHistory);
     final studentLabel = _str(data?.studentInfo?['full_name']) ?? _str(profile.fullName) ?? 'Student';
 
     // Open direct payment modal
@@ -446,10 +450,11 @@ class StudentPaymentsScreen extends HookConsumerWidget {
                       if (filteredHistory.isEmpty)
                         EmptyState(title: 'No payment records for ${yearFilter.value}', icon: Icon(LucideIcons.receipt, size: 26, color: c.mutedForeground))
                       else
-                        for (final (i, p) in filteredHistory.indexed)
+                        for (final (i, p) in history.visible.indexed)
                           Container(
+                            key: ValueKey(p['id']),
                             padding: const EdgeInsets.symmetric(vertical: Spacing.md),
-                            decoration: i < filteredHistory.length - 1 ? BoxDecoration(border: Border(bottom: BorderSide(width: hairline, color: c.border))) : null,
+                            decoration: i < history.visible.length - 1 ? BoxDecoration(border: Border(bottom: BorderSide(width: hairline, color: c.border))) : null,
                             child: Row(
                               spacing: Spacing.md,
                               children: [
@@ -485,6 +490,7 @@ class StudentPaymentsScreen extends HookConsumerWidget {
                               ],
                             ),
                           ),
+                      ShowMore(remaining: history.remaining, pageSize: history.pageSize, onTap: history.showMore),
                     ],
                   ),
                 ),
@@ -500,5 +506,5 @@ class StudentPaymentsScreen extends HookConsumerWidget {
 /// `new Date(p.created_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })`
 String _historyDate(Object? v) {
   final dt = v is String ? DateTime.tryParse(v)?.toLocal() : null;
-  return dt == null ? 'Invalid Date' : DateFormat('d MMM y').format(dt);
+  return dt == null ? 'Invalid Date' : _fmtDay.format(dt);
 }

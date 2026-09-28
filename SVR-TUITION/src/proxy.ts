@@ -1,6 +1,6 @@
 import { type NextRequest, NextResponse } from 'next/server'
 import { updateSession } from '@/lib/supabase/middleware'
-import { ratelimit, getClientIdentifier, rateLimitHeaders, getRetryAfterSeconds } from '@/lib/rate-limit'
+import { checkApiRateLimit, getClientIdentifier, ratelimit, tooManyRequests } from '@/lib/rate-limit'
 import { canRoleAccessPath, getDashboardPathForRole } from '@/lib/role-permissions'
 
 // Routes that need stricter rate limiting
@@ -10,7 +10,6 @@ const strictRateLimitRoutes = [
   '/forgot-password',
   '/reset-password',
   '/auth',
-  '/api/auth',
 ]
 
 function sanitizeRedirectPath(value: string | null): string | null {
@@ -87,8 +86,6 @@ function buildUnavailableResponse(request: NextRequest, pathname: string) {
 
 export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl
-  const clientId = getClientIdentifier(request)
-  const shouldApplyRateLimit = process.env.NODE_ENV === 'production'
   const publicRoutes = [
     '/',
     '/login',
@@ -110,34 +107,13 @@ export async function proxy(request: NextRequest) {
   const isAuthFlowRoute = pathname.startsWith('/auth/')
   const isPublicRoute = publicRoutes.some(route => matchesRoute(pathname, route)) || isAuthFlowRoute
 
-  // Apply rate limiting for API routes and auth routes
-  if (shouldApplyRateLimit && (pathname.startsWith('/api/') || strictRateLimitRoutes.some(r => pathname.startsWith(r)))) {
-    const isAuthRoute = strictRateLimitRoutes.some(r => pathname.startsWith(r))
-    const apiBucket = `${clientId}:${request.method}:${pathname}`
-    
-    // Use stricter rate limiting for auth routes
-    const result = isAuthRoute 
-      ? await ratelimit.auth(clientId)
-      : await ratelimit.api(apiBucket)
-
-    if (!result.success) {
-      const retryAfter = getRetryAfterSeconds(result.reset)
-      return new NextResponse(
-        JSON.stringify({ 
-          error: 'Too many requests',
-          message: 'Please try again later',
-          retryAfter,
-        }),
-        {
-          status: 429,
-          headers: {
-            'Content-Type': 'application/json',
-            'Retry-After': String(retryAfter),
-            ...rateLimitHeaders(result),
-          },
-        }
-      )
-    }
+  // Every /api/* request: per-IP ceiling + per-session limit by route class (crons exempt). Sign-in pages: per IP.
+  if (pathname.startsWith('/api/')) {
+    const limited = await checkApiRateLimit(request, pathname)
+    if (limited) return limited
+  } else if (strictRateLimitRoutes.some(r => pathname.startsWith(r))) {
+    const result = await ratelimit.auth(getClientIdentifier(request))
+    if (!result.success) return tooManyRequests(result)
   }
 
   // Avoid unnecessary session refresh for anonymous users on public routes.

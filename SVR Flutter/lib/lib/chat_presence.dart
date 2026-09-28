@@ -97,15 +97,23 @@ class ChatPrivacy {
   const ChatPrivacy({required this.readReceipts, required this.onlineStatus});
 }
 
+// Last known flags per peer: a reopened thread starts with them, so the header, the ticks and the typing channel
+// do not flip (and re-join) a moment after the first frame. Refreshed behind the scenes on every open.
+final _privacy = <String, ChatPrivacy>{};
+
 /// Peer's privacy flags; defaults to "on" until loaded or if the columns are missing.
 ChatPrivacy useChatPrivacy(String peerId) {
-  final p = useState(const ChatPrivacy(readReceipts: true, onlineStatus: true));
+  final p = useState(_privacy[peerId] ?? const ChatPrivacy(readReceipts: true, onlineStatus: true));
   useEffect(() {
     var alive = true;
+    final known = _privacy[peerId];
+    if (known != null) p.value = known;
     supabase.from('profiles').select('show_read_receipts, show_online_status').eq('id', peerId).maybeSingle().then((data) {
-      if (alive && data != null) {
-        p.value = ChatPrivacy(readReceipts: (data['show_read_receipts'] as bool?) ?? true, onlineStatus: (data['show_online_status'] as bool?) ?? true);
-      }
+      if (data == null) return;
+      final next = ChatPrivacy(readReceipts: (data['show_read_receipts'] as bool?) ?? true, onlineStatus: (data['show_online_status'] as bool?) ?? true);
+      _privacy[peerId] = next;
+      // Unchanged flags keep the instance: no rebuild of the thread for a refresh that found nothing new.
+      if (alive && (next.readReceipts != p.value.readReceipts || next.onlineStatus != p.value.onlineStatus)) p.value = next;
     }).catchError((_) {});
     return () => alive = false;
   }, [peerId]);

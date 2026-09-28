@@ -11,14 +11,18 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import '../../auth/auth_provider.dart';
+import '../../components/files/save_offline_button.dart';
 import '../../core/api.dart';
 import '../../core/supabase.dart';
+import '../../lib/my_batches.dart';
 import '../../hooks/use_async_data.dart';
 import '../../lib/files.dart';
 import '../../lib/images.dart';
+import '../../lib/offline_files.dart';
 import '../../lib/offline_queue.dart';
 import '../../lib/upload.dart';
 import '../../models/models.dart' hide FileEntityType;
+import '../../lib/device_profile.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
 import 'homework/homework_item.dart';
@@ -38,15 +42,36 @@ class _HomeworkViewData {
   final Submission? submission;
   final String? materialUrl;
   const _HomeworkViewData({required this.homework, this.batch, this.submission, this.materialUrl});
+
+  Map<String, dynamic> toJson() => {'homework': homework.toJson(), 'batch': batch?.toJson(), 'submission': submission?.toJson(), 'materialUrl': materialUrl};
+  factory _HomeworkViewData.fromJson(Map<String, dynamic> j) => _HomeworkViewData(
+        homework: Homework.fromJson(Map<String, dynamic>.from(j['homework'] as Map)),
+        batch: j['batch'] is Map ? BatchLite.fromJson(Map<String, dynamic>.from(j['batch'] as Map)) : null,
+        submission: j['submission'] is Map ? Submission.fromJson(Map<String, dynamic>.from(j['submission'] as Map)) : null,
+        materialUrl: j['materialUrl'] as String?,
+      );
 }
+
+final _imageExt = RegExp(r'\.(png|jpe?g|webp|gif|svg)$', caseSensitive: false);
+final _fmtSubmittedAt = DateFormat('MMM d, y, hh:mm a');
 
 bool _isImageFile(String? url) {
   if (url == null || url.isEmpty) return false;
   final clean = url.split('?')[0].toLowerCase();
-  return RegExp(r'\.(png|jpe?g|webp|gif|svg)$', caseSensitive: false).hasMatch(clean);
+  return _imageExt.hasMatch(clean);
 }
 
 Future<_HomeworkViewData> _loadHomeworkView(String id, String uid) async {
+  // The student's own submission only needs the ids, so it starts with the homework read instead of after the
+  // access check; it is only used once that check passes.
+  final submissionF = supabase
+      .from('homework_submissions')
+      .select('id, file_url, submitted_at, grade, feedback')
+      .eq('student_id', uid)
+      .eq('homework_id', id)
+      .order('submitted_at', ascending: false)
+      .maybeSingle()
+      .then<Map<String, dynamic>?>((r) => r, onError: (_) => null);
   Map<String, dynamic> hw;
   try {
     hw = await supabase.from('homework').select('id, title, description, batch_id, student_id, due_date, file_url, homework_type').eq('id', id).single();
@@ -59,30 +84,24 @@ Future<_HomeworkViewData> _loadHomeworkView(String id, String uid) async {
     throw const _ViewError('You are not authorized to view this assignment.');
   }
   if (homework.studentId == null) {
-    Map<String, dynamic>? enr;
+    // Same active-enrollment rows the Homework list just loaded (shared + memoised), not a fresh query.
+    List<Map<String, dynamic>> enr;
     try {
-      enr = await supabase.from('enrollments').select('id').eq('student_id', uid).eq('batch_id', homework.batchId).eq('is_active', true).maybeSingle();
+      enr = await studentEnrollmentRows(uid);
     } catch (e) {
       if (isNetworkError(e)) rethrow;
-      enr = null;
+      enr = const [];
     }
-    if (enr == null) throw const _ViewError('You are not authorized to view this assignment.');
+    if (!enr.any((e) => e['batch_id'] == homework.batchId)) throw const _ViewError('You are not authorized to view this assignment.');
   }
 
-  // The material link resolves alongside the batch/submission reads instead of after them.
+  // The material link resolves alongside the batch read instead of after it.
   final materialF = homework.fileUrl != null && homework.fileUrl!.isNotEmpty
       ? resolveFileUrl('/api/student/homework/$id/material').then<String?>((u) => u, onError: (_) => null)
       : Future<String?>.value(null);
   final results = await Future.wait<Map<String, dynamic>?>([
     supabase.from('batches').select('id, name, subject').eq('id', homework.batchId).maybeSingle().then((r) => r, onError: (_) => null),
-    supabase
-        .from('homework_submissions')
-        .select('id, file_url, submitted_at, grade, feedback')
-        .eq('student_id', uid)
-        .eq('homework_id', id)
-        .order('submitted_at', ascending: false)
-        .maybeSingle()
-        .then((r) => r, onError: (_) => null),
+    submissionF,
   ]);
 
   final materialUrl = await materialF;
@@ -101,6 +120,7 @@ class StudentHomeworkViewScreen extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final shadows = ref.watch(perfProvider.select((p) => p.shadows));
     final c = ref.watch(colorsProvider);
     final isDark = ref.watch(isDarkProvider);
     final toast = ref.read(toastProvider);
@@ -108,30 +128,16 @@ class StudentHomeworkViewScreen extends HookConsumerWidget {
     final insets = MediaQuery.paddingOf(context);
     final topPad = math.max(insets.top, 12.0);
 
-    final data = useAsyncData<_HomeworkViewData>(() => _loadHomeworkView(id, uid), keys: [id, uid]);
-    final webError = useState(false);
-    final webLoading = useState(true);
+    // Cached: an assignment opened once reads offline (instructions, due date, submission status).
+    final data = useAsyncData<_HomeworkViewData>(
+      () => _loadHomeworkView(id, uid),
+      cacheKey: 'student-homework-view:$uid:$id',
+      keys: [id, uid],
+      encode: (v) => v.toJson(),
+      decode: (j) => _HomeworkViewData.fromJson(Map<String, dynamic>.from(j as Map)),
+    );
 
     final materialRoute = '/api/student/homework/$id/material';
-
-    // Hooks must run unconditionally, so the WebView controller is memoised before the loading/error early returns.
-    final loadedMaterialUrl = data.data?.materialUrl;
-    final loadedIsImage = _isImageFile(loadedMaterialUrl ?? data.data?.homework.fileUrl);
-    final loadedViewerUrl = loadedMaterialUrl != null ? 'https://docs.google.com/gview?embedded=true&url=${Uri.encodeComponent(loadedMaterialUrl)}' : null;
-    final webController = useMemoized<WebViewController?>(() {
-      if (loadedIsImage || loadedViewerUrl == null) return null;
-      return WebViewController()
-        ..setJavaScriptMode(JavaScriptMode.unrestricted)
-        ..setBackgroundColor(c.surface)
-        ..setNavigationDelegate(NavigationDelegate(
-          onPageStarted: (_) => webLoading.value = true,
-          onPageFinished: (_) => webLoading.value = false,
-          onWebResourceError: (e) {
-            if (e.isForMainFrame ?? true) webError.value = true;
-          },
-        ))
-        ..loadRequest(Uri.parse(loadedViewerUrl));
-    }, [loadedViewerUrl, loadedIsImage]);
 
     Future<void> openMaterial() async {
       try {
@@ -156,7 +162,8 @@ class StudentHomeworkViewScreen extends HookConsumerWidget {
         title: d?.homework.title ?? '',
         batchName: d?.batch?.name,
         onConfirm: (file, onProgress) async {
-          final up = await uploadFile(file, UploadEntityType.homeworkSubmission, subPath: uid, options: UploadFileOptions(onProgress: (f, _, _) => onProgress(f)));
+          // A dropped connection mid-upload is tried once more before the student has to.
+          final up = await withRetry(() => uploadFile(file, UploadEntityType.homeworkSubmission, subPath: uid, options: UploadFileOptions(onProgress: (f, _, _) => onProgress(f))), retries: 1);
           final res = await sendOrQueue<dynamic>(
             '/api/student/homework/submit',
             {'homeworkId': id, 'fileUrl': up.url},
@@ -283,6 +290,37 @@ class StudentHomeworkViewScreen extends HookConsumerWidget {
       );
     }
 
+    // Shown when there is no inline preview, and by the document viewer when the page fails to load.
+    Widget documentReady() => Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          spacing: 6,
+          children: [
+            Icon(LucideIcons.fileText, size: 28, color: Palette.indigo[500]),
+            AppText('Document Ready', fontSize: 14.5, fontWeight: FontWeight.w800, color: c.foreground),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 260),
+              child: AppText(
+                "Tap below to open or download the assignment file in your device's viewer.",
+                fontSize: 11.5,
+                color: c.mutedForeground,
+                textAlign: TextAlign.center,
+                style: const TextStyle(height: 16 / 11.5),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: AppButton(
+                title: 'Open Document in Fullscreen',
+                variant: ButtonVariant.outline,
+                onPressed: openMaterial,
+                icon: Icon(LucideIcons.maximize2, size: 14, color: c.foreground),
+              ),
+            ),
+          ],
+        ),
+        );
+
     return Scaffold(
       backgroundColor: c.background,
       body: AppScreen(
@@ -312,6 +350,13 @@ class StudentHomeworkViewScreen extends HookConsumerWidget {
                     spacing: 6,
                     children: [
                       if (hasFile) topActionBtn(onTap: openMaterial, icon: LucideIcons.download, size: 15, label: 'Download material'),
+                      if (hasFile)
+                        SaveOfflineButton(
+                          item: OfflineItem(url: materialRoute, name: offlineFileName(url: homework.fileUrl!, title: homework.title), title: homework.title, kind: OfflineKind.homework),
+                          size: 34,
+                          iconSize: 15,
+                          color: actionBg,
+                        ),
                       topActionBtn(onTap: data.refetch, icon: LucideIcons.refreshCw, size: 14, label: 'Refresh'),
                     ],
                   ),
@@ -337,7 +382,7 @@ class StudentHomeworkViewScreen extends HookConsumerWidget {
                       Reveal(
                         child: Container(
                           clipBehavior: Clip.antiAlias,
-                          decoration: BoxDecoration(color: c.card, borderRadius: BorderRadius.circular(Radii.xl), border: Border.all(color: c.cardBorder), boxShadow: Shadows.card),
+                          decoration: BoxDecoration(color: c.card, borderRadius: BorderRadius.circular(Radii.xl), border: Border.all(color: c.cardBorder), boxShadow: shadows ? Shadows.card : null),
                           child: Stack(
                             children: [
                               AmbientOrb(top: -20, right: -20, size: 80, color: write ? const Color(0xFFF59E0B) : const Color(0xFF6366F1), opacity: isDark ? 0.12 : 0.06),
@@ -412,7 +457,7 @@ class StudentHomeworkViewScreen extends HookConsumerWidget {
                                       color: c.card,
                                       borderRadius: BorderRadius.circular(Radii.xl),
                                       border: Border.all(color: due.isOverdue ? const Color.fromRGBO(244, 63, 94, 0.35) : const Color(0xFFFED7AA)),
-                                      boxShadow: Shadows.card,
+                                      boxShadow: shadows ? Shadows.card : null,
                                     ),
                                     child: Column(
                                       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -468,7 +513,7 @@ class StudentHomeworkViewScreen extends HookConsumerWidget {
                         delay: 100,
                         child: Container(
                           clipBehavior: Clip.antiAlias,
-                          decoration: BoxDecoration(color: c.card, borderRadius: BorderRadius.circular(Radii.xl), border: Border.all(color: c.cardBorder), boxShadow: Shadows.card),
+                          decoration: BoxDecoration(color: c.card, borderRadius: BorderRadius.circular(Radii.xl), border: Border.all(color: c.cardBorder), boxShadow: shadows ? Shadows.card : null),
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
@@ -541,7 +586,18 @@ class StudentHomeworkViewScreen extends HookConsumerWidget {
                                           onTap: openLightbox,
                                           child: ClipRRect(
                                             borderRadius: BorderRadius.circular(Radii.lg),
-                                            child: CachedNetworkImage(imageUrl: materialUrl, cacheKey: 'hw-material-$id', fadeInDuration: imageFade(), width: double.infinity, height: 340, fit: BoxFit.contain, memCacheWidth: cacheWidthFor(context, MediaQuery.sizeOf(context).width)),
+                                            child: CachedNetworkImage(
+                                              imageUrl: materialUrl,
+                                              cacheKey: 'hw-material-$id',
+                                              fadeInDuration: imageFade(),
+                                              width: double.infinity,
+                                              height: 340,
+                                              fit: BoxFit.contain,
+                                              memCacheWidth: cacheWidthFor(context, MediaQuery.sizeOf(context).width),
+                                              placeholder: (_, _) => const Skeleton(height: 340, radius: Radii.lg),
+                                              // Offline and never opened before: say so instead of an empty frame.
+                                              errorWidget: (_, _, _) => Center(child: AppText('Image unavailable offline — tap Download once you are back online.', fontSize: 12, color: c.mutedForeground, textAlign: TextAlign.center)),
+                                            ),
                                           ),
                                         ),
                                       ),
@@ -549,56 +605,14 @@ class StudentHomeworkViewScreen extends HookConsumerWidget {
                                     ],
                                   ),
                                 )
-                              else if (materialUrl != null && !webError.value && webController != null)
-                                SizedBox(
-                                  height: 480,
-                                  child: Stack(
-                                    children: [
-                                      ColoredBox(color: c.surface, child: WebViewWidget(controller: webController)),
-                                      if (webLoading.value)
-                                        Positioned.fill(
-                                          child: Column(
-                                            mainAxisAlignment: MainAxisAlignment.center,
-                                            spacing: 6,
-                                            children: [
-                                              const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF5B4DF0))),
-                                              AppText('Rendering document...', fontSize: 12, fontWeight: FontWeight.w600, color: c.mutedForeground),
-                                            ],
-                                          ),
-                                        ),
-                                    ],
-                                  ),
+                              else if (materialUrl != null && !isImage)
+                                _DocumentViewer(
+                                  key: ValueKey(materialUrl),
+                                  url: 'https://docs.google.com/gview?embedded=true&url=${Uri.encodeComponent(materialUrl)}',
+                                  fallback: documentReady(),
                                 )
                               else
-                                Padding(
-                                  padding: const EdgeInsets.all(24),
-                                  child: Column(
-                                    spacing: 6,
-                                    children: [
-                                      Icon(LucideIcons.fileText, size: 28, color: Palette.indigo[500]),
-                                      AppText('Document Ready', fontSize: 14.5, fontWeight: FontWeight.w800, color: c.foreground),
-                                      ConstrainedBox(
-                                        constraints: const BoxConstraints(maxWidth: 260),
-                                        child: AppText(
-                                          "Tap below to open or download the assignment file in your device's viewer.",
-                                          fontSize: 11.5,
-                                          color: c.mutedForeground,
-                                          textAlign: TextAlign.center,
-                                          style: const TextStyle(height: 16 / 11.5),
-                                        ),
-                                      ),
-                                      Padding(
-                                        padding: const EdgeInsets.only(top: 6),
-                                        child: AppButton(
-                                          title: 'Open Document in Fullscreen',
-                                          variant: ButtonVariant.outline,
-                                          onPressed: openMaterial,
-                                          icon: Icon(LucideIcons.maximize2, size: 14, color: c.foreground),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
+                                documentReady(),
                             ],
                           ),
                         ),
@@ -615,6 +629,66 @@ class StudentHomeworkViewScreen extends HookConsumerWidget {
   }
 }
 
+/// The embedded document (Google viewer in a WebView). Its own widget: page start / finish / error repaint
+/// this box, not the screen, and leaving the screen stops the page — the renderer of a 40-page PDF must not
+/// outlive it on a 2 GB phone.
+class _DocumentViewer extends HookConsumerWidget {
+  final String url;
+  final Widget fallback;
+  const _DocumentViewer({super.key, required this.url, required this.fallback});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final c = ref.watch(colorsProvider);
+    final loading = useState(true);
+    final failed = useState(false);
+    final controller = useMemoized(() {
+      return WebViewController()
+        ..setJavaScriptMode(JavaScriptMode.unrestricted)
+        ..setBackgroundColor(c.surface)
+        ..setNavigationDelegate(NavigationDelegate(
+          onPageStarted: (_) {
+            if (context.mounted) loading.value = true;
+          },
+          onPageFinished: (_) {
+            if (context.mounted) loading.value = false;
+          },
+          onWebResourceError: (e) {
+            if (context.mounted && (e.isForMainFrame ?? true)) failed.value = true;
+          },
+        ))
+        ..loadRequest(Uri.parse(url));
+    }, [url]);
+    useEffect(() {
+      return () {
+        // The controller has no dispose(): drop the callbacks and unload the document so its memory goes now.
+        controller.setNavigationDelegate(NavigationDelegate()).then((_) => controller.loadRequest(Uri.parse('about:blank'))).catchError((_) {});
+      };
+    }, [controller]);
+
+    if (failed.value) return fallback;
+    return SizedBox(
+      height: 480,
+      child: Stack(
+        children: [
+          ColoredBox(color: c.surface, child: WebViewWidget(controller: controller)),
+          if (loading.value)
+            Positioned.fill(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                spacing: 6,
+                children: [
+                  const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF5B4DF0))),
+                  AppText('Rendering document...', fontSize: 12, fontWeight: FontWeight.w600, color: c.mutedForeground),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
 class _SubmissionReceipt extends ConsumerWidget {
   final Submission submission;
   final bool isDark;
@@ -623,6 +697,7 @@ class _SubmissionReceipt extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final shadows = ref.watch(perfProvider.select((p) => p.shadows));
     final c = ref.watch(colorsProvider);
     final at = DateTime.tryParse(submission.submittedAt);
     return Container(
@@ -631,7 +706,7 @@ class _SubmissionReceipt extends ConsumerWidget {
         color: isDark ? const Color.fromRGBO(16, 185, 129, 0.1) : const Color(0xFFECFDF5),
         borderRadius: BorderRadius.circular(Radii.xl),
         border: Border.all(color: isDark ? const Color.fromRGBO(16, 185, 129, 0.3) : const Color(0xFFA7F3D0)),
-        boxShadow: Shadows.card,
+        boxShadow: shadows ? Shadows.card : null,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -653,7 +728,7 @@ class _SubmissionReceipt extends ConsumerWidget {
                     children: [
                       AppText('Assignment Submitted', fontSize: 13.5, fontWeight: FontWeight.w800, color: isDark ? const Color(0xFF6EE7B7) : const Color(0xFF047857)),
                       AppText(
-                        at == null ? submission.submittedAt : DateFormat('MMM d, y, hh:mm a').format(at.toLocal()),
+                        at == null ? submission.submittedAt : _fmtSubmittedAt.format(at.toLocal()),
                         fontSize: 11,
                         fontWeight: FontWeight.w600,
                         color: isDark ? const Color(0xFFA7F3D0) : const Color(0xFF065F46),

@@ -79,6 +79,17 @@ Future<File?> cachedFile(String url) async {
   }
 }
 
+/// The per-URL cache folder [cachedFile] reads from (may not exist yet).
+Future<Directory> cacheDirFor(String url) => _cacheDir(url);
+
+/// Drop the cached copy of [url] (its whole per-URL folder). Missing is fine.
+Future<void> deleteCached(String url) async {
+  try {
+    final dir = await _cacheDir(url);
+    if (dir.existsSync()) await dir.delete(recursive: true);
+  } catch (_) {}
+}
+
 /// Download into the persistent cache (Bearer auth on our backend). Reuses an existing copy unless `force`.
 Future<File> downloadToCache(
   DownloadItem item, {

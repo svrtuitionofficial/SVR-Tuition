@@ -7,6 +7,9 @@ import { runSync } from '@/lib/sheets-sync'
 import { isValidDateString } from '@/lib/date-utils'
 import type { UserRole } from '@/types/database'
 
+/** Google Drive calls can be slow under load; never beyond the plan limit. */
+export const maxDuration = 60
+
 function normalizeFileUrl(raw: unknown): string | null {
   if (typeof raw !== 'string') return null
 

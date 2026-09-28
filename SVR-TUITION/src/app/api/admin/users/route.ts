@@ -1,6 +1,7 @@
 import { createClient as createServerClient } from '@/lib/supabase/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { NextRequest, NextResponse } from 'next/server'
+import { addPrivateCacheHeaders } from '@/lib/api-cache'
 
 const PHONE_PATTERN = /^\+?[0-9]{10,15}$/
 
@@ -54,17 +55,27 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: 'Admin client unavailable' }, { status: 503 })
   }
 
-  const { data, error } = await adminClient
-    .from('profiles')
-    .select('*')
-    .eq('role', role)
-    .order('created_at', { ascending: false })
+  // PostgREST returns at most 1000 rows per request: page through so a large centre's roster is never truncated
+  // (same order and shape as before). Hard stop at 20k rows.
+  const PAGE = 1000
+  const data: unknown[] = []
+  for (let from = 0; from < 20_000; from += PAGE) {
+    const { data: page, error } = await adminClient
+      .from('profiles')
+      .select('*')
+      .eq('role', role as 'student' | 'tutor' | 'parent')
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: true })
+      .range(from, from + PAGE - 1)
 
-  if (error) {
-    return NextResponse.json({ error: error.message }, { status: 400 })
+    if (error) {
+      return NextResponse.json({ error: error.message }, { status: 400 })
+    }
+    data.push(...(page || []))
+    if (!page || page.length < PAGE) break
   }
 
-  return NextResponse.json({ data })
+  return addPrivateCacheHeaders(NextResponse.json({ data }))
 }
 
 export async function PATCH(request: NextRequest) {

@@ -43,7 +43,9 @@ class _SubmitBody extends HookConsumerWidget {
     final toast = ref.read(toastProvider);
     final file = useState<PickedFile?>(null);
     final busy = useState(false);
-    final progress = useState(0.0);
+    // A notifier, in whole percent: the upload reports every 64 KB chunk; only the "42%" text and the bar
+    // repaint, a hundred times at most — not the sheet on every chunk.
+    final progress = useValueNotifier(0.0);
 
     Future<void> pick() async {
       final f = await pickAttachment(context, documentExtensions: kHomeworkAccept);
@@ -63,12 +65,13 @@ class _SubmitBody extends HookConsumerWidget {
       progress.value = 0;
       try {
         await onConfirm(f, (p) {
-          if (context.mounted) progress.value = p;
+          final whole = (p * 100).floor() / 100;
+          if (context.mounted && whole != progress.value) progress.value = whole;
         });
         if (context.mounted) Navigator.of(context).pop();
       } catch (e) {
         final msg = errorMessage(e, 'Failed to submit homework');
-        toast.error(RegExp(r'google drive is required', caseSensitive: false).hasMatch(msg) ? 'Google Drive is not configured. Please contact admin.' : msg);
+        toast.error(msg.toLowerCase().contains('google drive is required') ? 'Google Drive is not configured. Please contact admin.' : msg);
       } finally {
         // The sheet may have been drag-dismissed mid-upload; never touch disposed hook state.
         if (context.mounted) busy.value = false;
@@ -130,11 +133,13 @@ class _SubmitBody extends HookConsumerWidget {
                     ),
                     if (f != null) ...[
                       AppText(f.name, fontSize: 13, fontWeight: FontWeight.w700, color: c.foreground, textAlign: TextAlign.center, maxLines: 2),
-                      AppText(
-                        busy.value ? 'Uploading… ${(progress.value * 100).round()}%' : '${((f.size ?? 0) / (1024 * 1024)).toStringAsFixed(2)} MB • Ready to submit',
-                        fontSize: 11,
-                        color: c.mutedForeground,
-                      ),
+                      if (busy.value)
+                        ValueListenableBuilder<double>(
+                          valueListenable: progress,
+                          builder: (_, p, _) => AppText('Uploading… ${(p * 100).round()}%', fontSize: 11, color: c.mutedForeground),
+                        )
+                      else
+                        AppText('${((f.size ?? 0) / (1024 * 1024)).toStringAsFixed(2)} MB • Ready to submit', fontSize: 11, color: c.mutedForeground),
                     ] else ...[
                       AppText('Tap to choose solution file', fontSize: 13.5, fontWeight: FontWeight.w700, color: c.foreground),
                       AppText('Allowed: PDF, DOC, DOCX, JPG, JPEG, PNG (max 10MB)', fontSize: 11, color: c.mutedForeground, textAlign: TextAlign.center),
@@ -149,11 +154,14 @@ class _SubmitBody extends HookConsumerWidget {
               padding: const EdgeInsets.only(top: Spacing.sm),
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(3),
-                child: LinearProgressIndicator(
-                  value: progress.value > 0 ? progress.value : null,
-                  minHeight: 5,
-                  color: const Color(0xFFF59E0B),
-                  backgroundColor: isDark ? const Color.fromRGBO(255, 255, 255, 0.08) : const Color(0xFFF1F5F9),
+                child: ValueListenableBuilder<double>(
+                  valueListenable: progress,
+                  builder: (_, p, _) => LinearProgressIndicator(
+                    value: p > 0 ? p : null,
+                    minHeight: 5,
+                    color: const Color(0xFFF59E0B),
+                    backgroundColor: isDark ? const Color.fromRGBO(255, 255, 255, 0.08) : const Color(0xFFF1F5F9),
+                  ),
                 ),
               ),
             ),

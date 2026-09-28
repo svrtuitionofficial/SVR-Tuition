@@ -11,6 +11,7 @@ import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 
 import '../../core/retry.dart';
 import '../../core/supabase.dart';
+import '../../lib/csv_export.dart' show fetchAllPages;
 import '../../hooks/use_async_data.dart';
 import '../../hooks/use_windowed.dart';
 import '../../lib/confirm.dart';
@@ -64,7 +65,8 @@ Future<_Data> _load(String batchId) async {
   // Roster and student directory are independent: one parallel round, same error messages.
   final (enrRes, profRes) = await (
     supabase.from('enrollments').select('id, enrolled_at, student_id, is_active').eq('batch_id', batchId).eq('is_active', true).then<List<_Row>?>((r) => r, onError: (_) => null),
-    supabase.from('profiles').select('id, full_name, email, is_active').eq('role', 'student').then<List<_Row>?>((r) => r, onError: (_) => null),
+    // Paged: an unpaged directory stopped at PostgREST's 1000-row cap.
+    fetchAllPages((from, to) => supabase.from('profiles').select('id, full_name, email, is_active').eq('role', 'student').order('id').range(from, to)).then<List<_Row>?>((r) => r, onError: (_) => null),
   ).wait;
   final enrRows = enrRes ?? (throw Exception('Failed to load enrollments'));
   final profRows = profRes ?? (throw Exception('Failed to load available students'));

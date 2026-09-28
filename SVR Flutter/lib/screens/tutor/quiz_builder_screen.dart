@@ -16,6 +16,8 @@ import '../../hooks/use_windowed.dart';
 import '../../lib/confirm.dart';
 import '../../lib/isolates.dart';
 import '../../lib/date_utils.dart';
+import '../../lib/device_tier.dart' show downloadConcurrency;
+import '../../lib/pool.dart';
 import '../../lib/haptics.dart';
 import '../../lib/quiz_parse.dart';
 import '../../lib/share.dart';
@@ -24,6 +26,7 @@ import '../../shell/role_shell.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
 import '../../lib/my_batches.dart';
+import 'components/revision_quiz_schedule_card.dart';
 
 enum _Tab { create, tests }
 
@@ -375,10 +378,9 @@ class TutorQuizBuilderScreen extends HookConsumerWidget {
           'relatedId': created['id'],
           'link': '/student/quizzes/${created['id']}',
         };
-        final sends = ids != null
-            ? [for (final id in ids) api<Object?>('/api/notifications/send', body: {...body, 'recipients': 'student:$id'})]
-            : [api<Object?>('/api/notifications/send', body: {...body, 'recipients': 'batch:${batch.id}'})];
-        await Future.wait(sends.map((f) => f.catchError((_) => null)));
+        // Per-student sends go out a few at a time (bounded by the device budget), not all at once.
+        final recipients = ids != null ? [for (final id in ids) 'student:$id'] : ['batch:${batch.id}'];
+        await runPool(recipients, downloadConcurrency, (r, _) => api<Object?>('/api/notifications/send', body: {...body, 'recipients': r}));
         haptics.successPattern();
         toast.success('Test assigned');
         title.value = '';
@@ -620,6 +622,7 @@ class TutorQuizBuilderScreen extends HookConsumerWidget {
               if (data.data?.warning != null) AppText(data.data!.warning!, variant: TextVariant.small, color: Palette.amber[600], textAlign: TextAlign.center),
               if (data.data != null && data.data!.batches.isEmpty) const AppText('No active batches found', variant: TextVariant.small, tone: TextTone.muted, textAlign: TextAlign.center),
             ] else ...[
+              RevisionQuizScheduleCard(batches: [for (final b in data.data?.batches ?? const <_BatchLite>[]) (id: b.id, name: b.name)]),
               if (data.data?.warning != null) AppText(data.data!.warning!, variant: TextVariant.small, color: Palette.amber[600]),
               if (data.loading && data.data == null)
                 const SkeletonList(count: 3)
@@ -1002,7 +1005,7 @@ class _DetailSheet extends HookConsumerWidget {
 
     Future<void> remindPending() async {
       if (pending.isEmpty) return;
-      final results = await Future.wait(pending.map((r) => api<Object?>('/api/notifications/send', body: {
+      final results = await runPool(pending, downloadConcurrency, (r, _) => api<Object?>('/api/notifications/send', body: {
             'title': 'Reminder: ${quiz.title}',
             'message': 'Please attempt "${quiz.title}" · ${quiz.durationMinutes}m · ${quiz.maxScore} pts',
             'recipients': 'student:${r.row.studentId}',
@@ -1010,8 +1013,8 @@ class _DetailSheet extends HookConsumerWidget {
             'priority': 'high',
             'relatedId': quiz.id,
             'link': '/student/quizzes/${quiz.id}',
-          }).then((_) => true).catchError((_) => false)));
-      final ok = results.where((r) => r).length;
+          }));
+      final ok = results.whereType<Fulfilled<Object?>>().length;
       if (ok > 0) {
         toast.success('Reminded $ok student${ok == 1 ? '' : 's'}');
       } else {

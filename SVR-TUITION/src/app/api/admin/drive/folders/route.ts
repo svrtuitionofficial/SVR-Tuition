@@ -3,6 +3,9 @@ import { createClient as createServerClient } from '@/lib/supabase/server'
 import { listSubfolders } from '@/lib/google-drive'
 import { getQuestionPapersFolderId } from '@/lib/google-config'
 
+/** Google Drive calls can be slow under load; never beyond the plan limit. */
+export const maxDuration = 60
+
 export async function GET() {
   try {
     const supabase = await createServerClient()

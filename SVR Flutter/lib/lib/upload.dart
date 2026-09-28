@@ -216,7 +216,7 @@ Future<Uint8List> getFileBytes(String uri) async {
 }
 
 /// Upload a file directly to Supabase Storage.
-/// Used directly for avatars, and as a resilient fallback when Drive/Next.js API is unreachable.
+/// Resilient fallback when the Drive upload route (Next.js API) is unreachable or fails.
 Future<UploadResult> uploadToSupabaseStorage(PickedFile file, UploadEntityType entityType, [String subPath = 'general', UploadFileOptions options = const UploadFileOptions()]) async {
   final bucket = _bucketMap[entityType] ?? 'homework';
   final cleanSubPath = (subPath.isEmpty ? 'general' : subPath).replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
@@ -335,18 +335,13 @@ Future<UploadResult> _uploadToDrive(PickedFile file, UploadEntityType entityType
   }
 }
 
-/// Upload a picked file. Avatars upload directly to Supabase Storage's public bucket.
-/// Other files attempt Drive upload first, falling back to Supabase Storage if the endpoint fails.
+/// Upload a picked file to its Google Drive folder (via `/api/drive/upload`), falling back to Supabase Storage
+/// when the endpoint fails. Profile photos come back as a direct image URL. Payment proofs are stored privately
+/// (no public link) under the student's folder and come back as `/api/files/payment-proof/<id>`, which admins,
+/// the student, linked parents and the student's tutors can open.
 /// [batchId] is the RN string-overload shorthand for `UploadFileOptions(batchId:)`.
 Future<UploadResult> uploadFile(PickedFile file, UploadEntityType entityType, {String subPath = 'general', UploadFileOptions? options, String? batchId}) async {
   final opts = options ?? UploadFileOptions(batchId: batchId);
-
-  // Avatars always upload directly to Supabase Storage's public 'avatars' bucket.
-  // Payment proofs go straight to the private 'payment-proofs' bucket under <student_id>/: the Drive route makes
-  // files "anyone with the link" readable and returns an uploader-bound token admins cannot open.
-  if (entityType == UploadEntityType.avatar || entityType == UploadEntityType.paymentProof) {
-    return uploadToSupabaseStorage(file, entityType, subPath, opts);
-  }
 
   // Attempt Google Drive upload first; fall back to Supabase Storage if the endpoint fails.
   try {

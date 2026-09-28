@@ -11,12 +11,14 @@ import '../../../lib/device_profile.dart';
 import '../../../theme/theme.dart';
 import '../../../ui/ui.dart';
 
+final _fmtDue = DateFormat('MMM d, y');
+
 const kHomeworkAccept = ['pdf', 'doc', 'docx', 'jpg', 'jpeg', 'png'];
 
 /// RN `fmtDate`: `toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })`.
 String fmtHomeworkDate(String d) {
   final dt = DateTime.tryParse(d);
-  return dt == null ? d : DateFormat('MMM d, y').format(dt.toLocal());
+  return dt == null ? d : _fmtDue.format(dt.toLocal());
 }
 
 class SubjectTheme {

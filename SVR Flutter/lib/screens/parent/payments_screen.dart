@@ -9,6 +9,7 @@ import '../../core/supabase.dart';
 import '../../hooks/use_async_data.dart';
 import '../../hooks/use_windowed.dart';
 import '../../lib/date_utils.dart';
+import '../../lib/device_profile.dart';
 import '../../lib/payment_status.dart';
 import '../../lib/tuition_dues.dart';
 import '../../lib/upi_payment.dart';
@@ -29,6 +30,8 @@ class _PaymentsData {
       _PaymentsData(j['key'] as String, ((j['payments'] as List?) ?? const []).map((e) => Payment.fromJson((e as Map).cast<String, dynamic>())).toList());
 }
 
+// One bounded read per child (about 12 rows a year): the dues maths in lib/lib/tuition_dues.dart needs every row,
+// so a separate paged history read would only add a request. Receipts are windowed on the phone below.
 Future<_PaymentsData> _loadPayments(String studentId) async {
   final data = await supabase.from('payments').select('*').eq('student_id', studentId).order('created_at', ascending: false);
   return _PaymentsData(studentId, data.map(Payment.fromJson).toList());
@@ -87,6 +90,8 @@ class ParentPaymentsScreen extends HookConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final c = ref.watch(colorsProvider);
     final isDark = ref.watch(isDarkProvider);
+    // Lite phones: hairline borders instead of a blurred shadow under every receipt row.
+    final shadows = ref.watch(perfProvider.select((p) => p.shadows));
     final toast = ref.read(toastProvider);
     final ls = useLinkedStudents(ref);
     final sid = ls.selectedId;
@@ -358,7 +363,7 @@ class ParentPaymentsScreen extends HookConsumerWidget {
                     key: ValueKey(p.id),
                     color: c.card,
                     border: c.cardBorder,
-                    shadow: true,
+                    shadow: shadows,
                     children: [
                       Expanded(
                         child: Column(

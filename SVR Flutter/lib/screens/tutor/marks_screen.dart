@@ -184,6 +184,14 @@ class TutorMarksScreen extends HookConsumerWidget {
     final selectedBatch = useState('all');
     final currentExam = useState<Exam?>(null);
     final drafts = useRef(<String, _Draft>{});
+    // One focus node per visible score field, so "next" on a remarks keyboard lands on the next student's marks.
+    final scoreFocus = useRef(<String, FocusNode>{});
+    useEffect(() => () {
+          for (final n in scoreFocus.value.values) {
+            n.dispose();
+          }
+        }, const []);
+    FocusNode focusFor(String id) => scoreFocus.value[id] ??= FocusNode(debugLabel: 'marks:$id');
     final pendingSync = useState(false);
     final syncFailure = useState(false);
     final lastSavedAt = useState<String?>(null);
@@ -218,7 +226,7 @@ class TutorMarksScreen extends HookConsumerWidget {
         final batchTutors = await tutorBatchLinkRows(userId);
         if (!mounted()) return;
         if (batchTutors.isNotEmpty) {
-          final data = await supabase.from('batches').select('*').inFilter('id', batchTutors.map((bt) => bt['batch_id'] as String).toList()).eq('is_active', true);
+          final data = await supabase.from('batches').select('id, name, subject, is_active').inFilter('id', batchTutors.map((bt) => bt['batch_id'] as String).toList()).eq('is_active', true);
           if (!mounted()) return;
           batches.value = data.map(Batch.fromJson).toList();
         }
@@ -255,6 +263,10 @@ class TutorMarksScreen extends HookConsumerWidget {
       }
       final batchIds = batches.value.map((b) => b.id).toList();
       final today = getTodayIST();
+      // The test-paper lookup does not depend on the exam list: both reads go out together.
+      var tpQuery = supabase.from('test_papers').select('id, title, description, batch_id, student_id, test_date, test_type').inFilter('batch_id', batchIds).isFilter('student_id', null).lte('test_date', today);
+      if (selectedBatch.value != 'all') tpQuery = tpQuery.eq('batch_id', selectedBatch.value);
+      final testPapersF = tpQuery.order('test_date', ascending: false).then<List<Map<String, dynamic>>?>((r) => r).catchError((_) => null);
       List<Exam> nextExams;
       try {
         nextExams = (await queryExams(batchIds, today)).map(Exam.fromJson).toList();
@@ -269,14 +281,7 @@ class TutorMarksScreen extends HookConsumerWidget {
       }
       if (!mounted()) return;
 
-      List<Map<String, dynamic>>? testPaperData;
-      try {
-        var tpQuery = supabase.from('test_papers').select('id, title, description, batch_id, student_id, test_date, test_type').inFilter('batch_id', batchIds).isFilter('student_id', null).lte('test_date', today);
-        if (selectedBatch.value != 'all') tpQuery = tpQuery.eq('batch_id', selectedBatch.value);
-        testPaperData = await tpQuery.order('test_date', ascending: false);
-      } catch (_) {
-        testPaperData = null;
-      }
+      final testPaperData = await testPapersF;
       if (!mounted()) return;
       if (testPaperData != null && testPaperData.isNotEmpty) {
         final linkedPaperIds = nextExams.map((e) => _getLinkedTestPaperId(e.description)).whereType<String>().toSet();
@@ -360,8 +365,10 @@ class TutorMarksScreen extends HookConsumerWidget {
           loading.value = false;
           return;
         }
-        final profiles = await supabase.from('profiles').select('*').inFilter('id', enrollments.map((e) => e['student_id'] as String).toList());
-        final existingMarks = await supabase.from('marks').select('student_id, score, remarks, marksheet_url, marksheet_file_name, marksheet_photos').eq('exam_id', examId);
+        final (profiles, existingMarks) = await (
+          supabase.from('profiles').select('id, full_name, email').inFilter('id', enrollments.map((e) => e['student_id'] as String).toList()),
+          supabase.from('marks').select('student_id, score, remarks, marksheet_url, marksheet_file_name, marksheet_photos').eq('exam_id', examId),
+        ).wait;
         if (!mounted()) return;
         final marksMap = {for (final m in existingMarks) m['student_id'] as String: m};
         final list = [
@@ -454,12 +461,14 @@ class TutorMarksScreen extends HookConsumerWidget {
 
     void applyCsv(List<CsvMarkRow> csvRows) {
       final rows = csvRows.where((r) => r.studentId != null && r.include && r.score != null).toList();
+      // First matching row wins, as before.
+      final byStudent = <String, CsvMarkRow>{};
+      for (final r in rows) {
+        byStudent.putIfAbsent(r.studentId!, () => r);
+      }
       students.value = [
         for (final s in students.value)
-          () {
-            final r = rows.where((x) => x.studentId == s.studentId).firstOrNull;
-            return r != null ? s.copyWith(score: r.score) : s;
-          }(),
+          if (byStudent[s.studentId] case final r?) s.copyWith(score: r.score) else s,
       ];
       drafts.value.clear();
       toast.success('${rows.length} mark${rows.length == 1 ? '' : 's'} filled in. Review and tap Save Marks.');
@@ -569,6 +578,12 @@ class TutorMarksScreen extends HookConsumerWidget {
             ? await supabase.from('marks').select('exam_id, student_id, score').inFilter('exam_id', others.map((e) => e['id'] as String).toList()).inFilter('student_id', ids)
             : const <Map<String, dynamic>>[];
         final markOf = {for (final m in otherMarks) '${m['exam_id']}:${m['student_id']}': m['score'] as num?};
+        final attBy = <String, ({int present, int total})>{};
+        for (final a in att) {
+          final id = (a['student_id'] ?? '').toString();
+          final p = attBy[id] ?? (present: 0, total: 0);
+          attBy[id] = (present: p.present + (a['status'] != 'absent' ? 1 : 0), total: p.total + 1);
+        }
         final scored = [for (final s in students.value) if (s.score != null) s.score!];
         String fmt(String d) => formatDisplayDateIST(d.length >= 10 ? d.substring(0, 10) : d, 'd MMM y');
         final batch = batchMap[exam.batchId];
@@ -584,7 +599,6 @@ class TutorMarksScreen extends HookConsumerWidget {
           students: [
             for (final s in students.value)
               () {
-                final rows = att.where((a) => a['student_id'] == s.studentId).toList();
                 return _ReportCard(
                   s.studentId,
                   ReportCardStudent(
@@ -592,7 +606,7 @@ class TutorMarksScreen extends HookConsumerWidget {
                     email: s.email,
                     rank: s.score == null ? null : 1 + scored.where((x) => x > s.score!).length,
                     classSize: students.value.length,
-                    attendance: (present: rows.where((a) => a['status'] != 'absent').length, total: rows.length),
+                    attendance: attBy[s.studentId] ?? (present: 0, total: 0),
                     remark: s.remarks,
                     rows: [
                       ReportCardRow(exam: exam.name, date: fmt(exam.examDate), score: s.score, total: total),
@@ -838,12 +852,15 @@ class TutorMarksScreen extends HookConsumerWidget {
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           spacing: Spacing.md,
                           children: [
-                            for (final s in studentRows.visible)
-                              rowCache(s.studentId, [s, exam.totalMarks, uploadingStudentId.value == s.studentId], () => MarksStudentCard(
+                            for (final (i, s) in studentRows.visible.indexed)
+                              // Every card's upload buttons disable while any upload runs, so the upload id is a dep.
+                              rowCache(s.studentId, [s, exam.totalMarks, uploadingStudentId.value, i + 1 < studentRows.visible.length ? studentRows.visible[i + 1].studentId : null], () => MarksStudentCard(
                                     key: ValueKey(s.studentId),
                                     student: s,
                                     totalMarks: exam.totalMarks,
                                     uploading: uploadingStudentId.value,
+                                    scoreFocus: focusFor(s.studentId),
+                                    nextScoreFocus: i + 1 < studentRows.visible.length ? focusFor(studentRows.visible[i + 1].studentId) : null,
                                     onDraft: (d) => drafts.value[s.studentId] = d,
                                     onCommit: (d) => commitDraft(s.studentId, d),
                                     onRemovePhoto: (url) => removePhoto(s.studentId, url),
@@ -873,6 +890,9 @@ class MarksStudentCard extends HookConsumerWidget {
   final ValueChanged<({String score, String remarks})> onCommit;
   final ValueChanged<String> onRemovePhoto;
   final ValueChanged<ImageSourceKind> onUpload;
+  /// Focus of this card's marks field (owned by the roster) and of the next card's, for keyboard "next".
+  final FocusNode? scoreFocus;
+  final FocusNode? nextScoreFocus;
   const MarksStudentCard({
     super.key,
     required this.student,
@@ -882,6 +902,8 @@ class MarksStudentCard extends HookConsumerWidget {
     required this.onCommit,
     required this.onRemovePhoto,
     required this.onUpload,
+    this.scoreFocus,
+    this.nextScoreFocus,
   });
 
   @override
@@ -938,6 +960,9 @@ class MarksStudentCard extends HookConsumerWidget {
                         placeholder: '-',
                         keyboardType: const TextInputType.numberWithOptions(signed: true, decimal: true),
                         controller: scoreCtl,
+                        focusNode: scoreFocus,
+                        // Default "next" moves to this card's remarks field.
+                        textInputAction: TextInputAction.next,
                         onChanged: (_) => draft(),
                       ),
                     ),
@@ -956,7 +981,15 @@ class MarksStudentCard extends HookConsumerWidget {
                 onFocusChange: (has) {
                   if (!has) commit();
                 },
-                child: AppInput(label: 'Remarks', placeholder: 'Optional remarks', controller: remarksCtl, onChanged: (_) => draft()),
+                child: AppInput(
+                  label: 'Remarks',
+                  placeholder: 'Optional remarks',
+                  controller: remarksCtl,
+                  onChanged: (_) => draft(),
+                  textInputAction: nextScoreFocus != null ? TextInputAction.next : TextInputAction.done,
+                  // Skip this card's photo buttons: straight to the next student's marks (blur commits this card).
+                  onSubmitted: () => nextScoreFocus != null ? nextScoreFocus!.requestFocus() : FocusScope.of(context).unfocus(),
+                ),
               ),
             ),
             Padding(

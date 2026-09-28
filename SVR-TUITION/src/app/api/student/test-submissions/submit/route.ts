@@ -3,6 +3,9 @@ import { createClient as createServerClient } from '@/lib/supabase/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { sanitizeUUID } from '@/lib/sanitize'
 
+/** Google Drive calls can be slow under load; never beyond the plan limit. */
+export const maxDuration = 60
+
 type SubmitTestSubmissionBody = {
   testPaperId?: string
   fileUrl?: string

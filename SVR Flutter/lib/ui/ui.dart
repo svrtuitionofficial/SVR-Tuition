@@ -7,6 +7,7 @@ export 'icon.dart';
 export 'input.dart';
 export 'motion.dart';
 export 'page_state.dart';
+export 'paged_footer.dart';
 export 'screen.dart';
 export 'select.dart';
 export 'sheet.dart';

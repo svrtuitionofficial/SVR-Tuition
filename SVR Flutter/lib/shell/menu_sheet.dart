@@ -48,6 +48,15 @@ const Map<String, ({Color bg, Color color, String desc})> _itemMeta = {
 
 typedef _NavGroup = ({String title, List<RoleNavItem> items});
 
+/// The role's destinations in their menu groups. Whatever `roleNav` lists that no group names lands in a
+/// final MORE group, so a screen added to the nav is reachable from the menu without touching this file.
+List<({String title, List<RoleNavItem> items})> groupedNav(UserRole role) {
+  final groups = _groupedNav(role);
+  final placed = {for (final g in groups) ...g.items};
+  final rest = [for (final i in roleNav[role] ?? const <RoleNavItem>[]) if (!placed.contains(i)) i];
+  return [...groups, if (rest.isNotEmpty) (title: 'MORE', items: rest)];
+}
+
 List<_NavGroup> _groupedNav(UserRole role) {
   final all = roleNav[role] ?? const [];
   List<RoleNavItem> pick(List<String> labels) => all.where((i) => labels.contains(i.label)).toList();
@@ -119,34 +128,44 @@ class _MenuHeader extends ConsumerWidget {
               ),
             ),
           ),
-          Row(
-            spacing: 8,
-            children: [
-              Container(
-                width: 24,
-                height: 24,
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(color: isDark ? const Color.fromRGBO(255, 255, 255, 0.12) : const Color.fromRGBO(0, 0, 0, 0.08)),
+          // Flexible + scale-down: at 320 dp with 1.6x text the brand shrinks; Back and Close keep their size.
+          Flexible(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: Spacing.sm),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  spacing: 8,
+                  children: [
+                    Container(
+                      width: 24,
+                      height: 24,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: isDark ? const Color.fromRGBO(255, 255, 255, 0.12) : const Color.fromRGBO(0, 0, 0, 0.08)),
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: Image.asset('assets/svr-logo.jpeg', fit: BoxFit.contain, cacheWidth: cacheWidthFor(context, 24)),
+                    ),
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text.rich(TextSpan(
+                          style: TextStyle(fontSize: 15, color: c.foreground),
+                          children: [
+                            const TextSpan(text: 'SVR ', style: TextStyle(fontWeight: FontWeight.w900, letterSpacing: -0.3)),
+                            TextSpan(text: 'Tuition', style: TextStyle(color: theme.primary, fontWeight: FontWeight.w700)),
+                          ],
+                        )),
+                        Text('${role.name.toUpperCase()} PORTAL', style: TextStyle(fontSize: 9, fontWeight: FontWeight.w700, letterSpacing: 1, color: c.mutedForeground)),
+                      ],
+                    ),
+                  ],
                 ),
-                clipBehavior: Clip.antiAlias,
-                child: Image.asset('assets/svr-logo.jpeg', fit: BoxFit.contain, cacheWidth: cacheWidthFor(context, 24)),
               ),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text.rich(TextSpan(
-                    style: TextStyle(fontSize: 15, color: c.foreground),
-                    children: [
-                      const TextSpan(text: 'SVR ', style: TextStyle(fontWeight: FontWeight.w900, letterSpacing: -0.3)),
-                      TextSpan(text: 'Tuition', style: TextStyle(color: theme.primary, fontWeight: FontWeight.w700)),
-                    ],
-                  )),
-                  Text('${role.name.toUpperCase()} PORTAL', style: TextStyle(fontSize: 9, fontWeight: FontWeight.w700, letterSpacing: 1, color: c.mutedForeground)),
-                ],
-              ),
-            ],
+            ),
           ),
           Tap(
             semanticsLabel: 'Close navigation menu',
@@ -180,7 +199,7 @@ class MenuSheet extends HookConsumerWidget {
     final toast = ref.read(toastProvider);
     final theme = roleTheme[role]!;
     final sendingReminders = useState(false);
-    final navGroups = useMemoized(() => _groupedNav(role), [role]);
+    final navGroups = useMemoized(() => groupedNav(role), [role]);
     final hairline = 1 / MediaQuery.devicePixelRatioOf(context);
     final cardBg = isDark ? const Color.fromRGBO(15, 23, 42, 0.5) : const Color(0xffffffff);
 
@@ -276,7 +295,7 @@ class MenuSheet extends HookConsumerWidget {
                           Container(
                             padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                             decoration: BoxDecoration(color: theme.soft, borderRadius: BorderRadius.circular(Radii.full)),
-                            child: Text(role.name.toUpperCase(), style: TextStyle(fontSize: 10, fontWeight: FontWeight.w800, letterSpacing: 0.5, color: theme.primary)),
+                            child: Text(role.name.toUpperCase(), maxLines: 1, style: TextStyle(fontSize: 10, fontWeight: FontWeight.w800, letterSpacing: 0.5, color: theme.primary)),
                           ),
                         ],
                       ),
@@ -323,8 +342,8 @@ class MenuSheet extends HookConsumerWidget {
                           final item = group.items[idx];
                           final meta = _itemMeta[item.label] ?? (bg: theme.soft, color: theme.primary, desc: item.description ?? '');
                           final isLast = idx == group.items.length - 1;
+                          // No semanticsLabel: the row's own text is the label (both made TalkBack say it twice).
                           return Tap(
-                            semanticsLabel: item.label,
                             onTap: () => go((h) => item.tab ? h.go(item.path) : h.push(item.path)),
                             child: Container(
                               padding: const EdgeInsets.symmetric(horizontal: Spacing.md, vertical: 12),
@@ -502,7 +521,7 @@ class _ParentExtras extends HookConsumerWidget {
                     spacing: Spacing.md,
                     children: [
                       _IconChip(bg: const Color.fromRGBO(217, 119, 6, 0.14), child: Icon(LucideIcons.graduationCap, size: 18, color: Palette.amber[600])),
-                      AppText((students.value[idx]['full_name'] as String?) ?? '', variant: TextVariant.subheading, fontWeight: FontWeight.w600, fontSize: 14),
+                      Expanded(child: AppText((students.value[idx]['full_name'] as String?) ?? '', variant: TextVariant.subheading, fontWeight: FontWeight.w600, fontSize: 14, maxLines: 2)),
                     ],
                   ),
                 ),

@@ -6,6 +6,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../core/retry.dart';
 import '../../core/supabase.dart';
+import '../../lib/csv_export.dart' show fetchAllPages;
 import '../../hooks/use_async_data.dart';
 import '../../hooks/use_debounced.dart';
 import '../../hooks/use_layout.dart';
@@ -75,13 +76,14 @@ Future<_Res> _try(Future<List<_Row>> f) async {
 
 Future<_Data> _loadLinking() async {
   final res = await Future.wait([
-    _try(supabase.from('profiles').select('id, full_name, email').eq('role', 'student').eq('is_active', true).order('full_name', ascending: true)),
-    _try(supabase.from('profiles').select('id, full_name, email').eq('role', 'tutor').eq('is_active', true).order('full_name', ascending: true)),
-    _try(supabase.from('profiles').select('id, full_name, email').eq('role', 'parent').eq('is_active', true).order('full_name', ascending: true)),
+    // Paged 1000 at a time: an audit that silently stopped at PostgREST's row cap would report false issues.
+    _try(fetchAllPages((f, t) => supabase.from('profiles').select('id, full_name, email').eq('role', 'student').eq('is_active', true).order('full_name', ascending: true).order('id').range(f, t))),
+    _try(fetchAllPages((f, t) => supabase.from('profiles').select('id, full_name, email').eq('role', 'tutor').eq('is_active', true).order('full_name', ascending: true).order('id').range(f, t))),
+    _try(fetchAllPages((f, t) => supabase.from('profiles').select('id, full_name, email').eq('role', 'parent').eq('is_active', true).order('full_name', ascending: true).order('id').range(f, t))),
     _try(supabase.from('batches').select('id, name, subject, is_active').eq('is_active', true).order('name', ascending: true)),
-    _try(supabase.from('enrollments').select('id, student_id, batch_id, is_active, enrolled_at').eq('is_active', true).order('enrolled_at', ascending: false)),
-    _try(supabase.from('batch_tutors').select('id, batch_id, tutor_id, is_primary, assigned_at').order('assigned_at', ascending: false)),
-    _try(supabase.from('parent_student').select('id, parent_id, student_id, relationship, is_primary, created_at').order('created_at', ascending: false)),
+    _try(fetchAllPages((f, t) => supabase.from('enrollments').select('id, student_id, batch_id, is_active, enrolled_at').eq('is_active', true).order('enrolled_at', ascending: false).order('id').range(f, t))),
+    _try(fetchAllPages((f, t) => supabase.from('batch_tutors').select('id, batch_id, tutor_id, is_primary, assigned_at').order('assigned_at', ascending: false).order('id').range(f, t))),
+    _try(fetchAllPages((f, t) => supabase.from('parent_student').select('id, parent_id, student_id, relationship, is_primary, created_at').order('created_at', ascending: false).order('id').range(f, t))),
   ]);
   final studentRes = res[0], tutorRes = res[1], parentRes = res[2], batchRes = res[3], enrollmentRes = res[4], batchTutorRes = res[5], parentLinkRes = res[6];
   final required = [('Students', studentRes.error), ('Tutors', tutorRes.error), ('Batches', batchRes.error), ('Enrollments', enrollmentRes.error), ('Batch tutors', batchTutorRes.error)];

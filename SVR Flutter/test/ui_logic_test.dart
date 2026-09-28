@@ -86,8 +86,7 @@ void main() {
 
     test('ledger CSV: rupees, method and status labels, escaping', () {
       final csv = feeLedgerCsv([pay('1', 'a', 150050, PaymentStatus.paid, method: 'cash')], {'a': (name: 'Ravi, K', email: 'r@x.in')});
-      final lines = csv.trim().split(RegExp(r'?
-'));
+      final lines = csv.trim().split(String.fromCharCode(10));
       expect(lines.first, contains('Amount (Rs)'));
       expect(lines[1], contains('"Ravi, K"'));
       expect(lines[1], contains('1500.50'));

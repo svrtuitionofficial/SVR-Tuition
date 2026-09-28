@@ -5,6 +5,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../core/supabase.dart';
+import '../../lib/chat_typing.dart';
 import '../../lib/device_profile.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
@@ -64,7 +65,8 @@ class ConversationView extends HookConsumerWidget {
   final List<String> quickPrompts;
   final Color accent;
   final EmptyCopy emptyCopy;
-  final Future<void> Function(String text) onSendText;
+  /// [replyToId] = the message quoted via swipe / long-press → Reply (null for a plain message).
+  final Future<void> Function(String text, String? replyToId) onSendText;
   final Future<void> Function() onPickAttachment;
   final void Function(ChatMessage msg) onRetry;
   final void Function(ChatMessage msg) onDiscard;
@@ -121,6 +123,20 @@ class ConversationView extends HookConsumerWidget {
     final listController = useScrollController();
     // Not listened to here: a keystroke must not rebuild the whole thread. ChatComposer watches it for the send button.
     final textController = useTextEditingController();
+    final focusNode = useFocusNode();
+    // Reply target lives in a notifier: only the composer's reply bar listens, the thread never rebuilds for it.
+    final replyTo = useValueNotifier<ChatReply?>(null);
+    // Typing indicator only when both sides share online status (peerOnline == null → hidden by privacy).
+    final typing = useChatTyping(myId, peer.id, enabled: peerOnline != null);
+    useEffect(() {
+      // A controller listener, not a rebuild: the hook throttles to one broadcast per 2.5 s.
+      void onText() {
+        if (textController.text.trim().isNotEmpty) typing.ping();
+      }
+
+      textController.addListener(onText);
+      return () => textController.removeListener(onText);
+    }, [textController, typing.ping]);
     final activePrompts = quickPrompts.isNotEmpty ? quickPrompts : defaultQuickDoubts;
 
     // Bearer token for protected Drive attachments. Token once per thread: re-running per message gave every
@@ -150,6 +166,11 @@ class ConversationView extends HookConsumerWidget {
       if (loadingOlder || (!hasMore && messages.isNotEmpty)) reversed.add(_EdgeRow(loadingOlder));
       return reversed;
     }, [messages, loadingOlder, hasMore]);
+    // Reply quotes resolve against the loaded thread.
+    final byId = useMemoized(() => {for (final m in messages) m.id: m}, [messages]);
+    // Row keys → index: a new message shifts every index by one, and without this lookup each visible row would
+    // be matched by position and re-inflated as a different bubble.
+    final rowIndex = useMemoized(() => {for (var i = 0; i < rows.length; i++) rows[i].id: i}, [rows]);
 
     // Scroll position lives in a notifier: only the jump-to-latest button listens, never the thread.
     final awayFromLatest = useMemoized(() => ValueNotifier(false));
@@ -181,6 +202,8 @@ class ConversationView extends HookConsumerWidget {
     final newest = messages.isEmpty ? null : messages.last;
     useEffect(() {
       if (newest == null) return null;
+      // Their message arrived: whatever they were typing is sent.
+      if (newest.senderId != myId && typing.peerTyping.value) typing.peerTyping.value = false;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!listController.hasClients) return;
         if (listController.position.pixels < 240 || newest.senderId == myId) jumpToLatest();
@@ -191,38 +214,90 @@ class ConversationView extends HookConsumerWidget {
     Future<void> send(String value) async {
       final t = value.trim();
       if (t.isEmpty) return;
+      final replyToId = replyTo.value?.message.id;
       textController.clear();
-      await onSendText(t);
+      replyTo.value = null;
+      await onSendText(t, replyToId);
     }
 
     void openProfile() => showPeerProfileSheet(context, peer);
 
+    // Bubble isolation: a new message, a tick update or the typing line must not rebuild every visible bubble.
+    // Each bubble widget is reused (same instance → Flutter skips its build) until its own message or quoted
+    // message changes. Callbacks are stable and read the latest props through a ref.
+    final latest = useRef(this);
+    latest.value = this;
+    final headersRef = useRef(authHeaders.value);
+    headersRef.value = authHeaders.value;
+    final callbacks = useMemoized(
+      () => (
+        profile: () => showPeerProfileSheet(context, latest.value.peer),
+        lightbox: (ChatMessage m) => showLightboxSheet(context, m, headersRef.value),
+        retry: (ChatMessage m) => latest.value.onRetry(m),
+        discard: (ChatMessage m) => latest.value.onDiscard(m),
+        delete: (ChatMessage m) => latest.value.onDeleteForEveryone?.call(m),
+        reply: (ChatMessage m) {
+          replyTo.value = (message: m, sender: chatSenderLabel(m, latest.value.peer));
+          focusNode.requestFocus();
+        },
+      ),
+    );
+    final bubbles = useMemoized(() => <String, (ChatMessage, ChatMessage?, Widget)>{}, [myId, peer.id, peer.name, readReceipts, authHeaders.value, canSend, onDeleteForEveryone == null]);
+    if (bubbles.length > messages.length + 64) bubbles.clear();
+    Widget bubbleFor(ChatMessage msg) {
+      final quoted = msg.replyToId == null ? null : byId[msg.replyToId];
+      final hit = bubbles[msg.id];
+      if (hit != null && identical(hit.$1, msg) && identical(hit.$2, quoted)) return hit.$3;
+      final w = MessageBubble(
+        key: ValueKey(msg.id),
+        message: msg,
+        mine: msg.senderId == myId,
+        peer: peer,
+        readReceipts: readReceipts,
+        authHeaders: authHeaders.value,
+        onOpenProfile: callbacks.profile,
+        onOpenLightbox: callbacks.lightbox,
+        onRetry: callbacks.retry,
+        onDiscard: callbacks.discard,
+        onDeleteForEveryone: onDeleteForEveryone == null ? null : callbacks.delete,
+        onReply: canSend ? callbacks.reply : null,
+        replyTo: quoted,
+      );
+      bubbles[msg.id] = (msg, quoted, w);
+      return w;
+    }
+
     final roundBtnBg = isDark ? const Color.fromRGBO(255, 255, 255, 0.06) : Palette.slate[100]!;
     final roundBtnBorder = isDark ? const Color.fromRGBO(255, 255, 255, 0.1) : Palette.slate[200]!;
 
-    Widget headerBtn(Widget icon, VoidCallback onTap, {double size = 34, String? label}) => Tap(
+    // Header buttons look 34-36 dp but take taps on a 48 dp tall target: the transparent padding around each is
+    // taken back out of the header's own paddings and gaps, so the header keeps its height and spacing.
+    Widget headerBtn(Widget icon, VoidCallback onTap, {double size = 34, double pad = 2.5, String? label}) => Tap(
           onTap: onTap,
           semanticsLabel: label,
-          child: Container(
-            width: size,
-            height: size,
-            decoration: BoxDecoration(color: roundBtnBg, border: Border.all(color: roundBtnBorder), borderRadius: BorderRadius.circular(10)),
-            child: Center(child: icon),
+          child: Padding(
+            padding: EdgeInsets.symmetric(horizontal: pad, vertical: (kTouchTarget - size) / 2),
+            child: Container(
+              width: size,
+              height: size,
+              decoration: BoxDecoration(color: roundBtnBg, border: Border.all(color: roundBtnBorder), borderRadius: BorderRadius.circular(10)),
+              child: Center(child: icon),
+            ),
           ),
         );
 
     // 1. Master-grade unified header
     final header = Container(
-      padding: EdgeInsets.only(left: 12, right: 12, bottom: 8, top: insetTop > 0 ? insetTop + 2 : 8),
+      padding: EdgeInsets.only(left: 8, right: 9.5, bottom: insetTop > 0 ? 0 : 3, top: insetTop > 0 ? insetTop : 3),
       decoration: BoxDecoration(
         color: c.card,
         border: Border(bottom: BorderSide(color: c.cardBorder, width: 0.5)),
         boxShadow: perf.shadows ? const [BoxShadow(color: Color(0x0a0f172a), blurRadius: 4, offset: Offset(0, 2))] : null,
       ),
       child: Row(
-        spacing: 8,
         children: [
-          if (onBack != null) headerBtn(Icon(LucideIcons.arrowLeft, size: 18, color: c.foreground), onBack!, size: 36, label: 'Back to messages directory'),
+          if (onBack != null) headerBtn(Icon(LucideIcons.arrowLeft, size: 18, color: c.foreground), onBack!, size: 36, pad: 4, label: 'Back to messages directory'),
+          const SizedBox(width: 4),
           // Peer info area
           Expanded(
             child: Semantics(
@@ -274,19 +349,33 @@ class ConversationView extends HookConsumerWidget {
                           ),
                           Padding(
                             padding: const EdgeInsets.only(top: 0.5),
-                            child: Row(
-                              spacing: 4,
-                              children: [
-                                Container(width: 6, height: 6, decoration: BoxDecoration(color: peerOnline == true ? Palette.emerald[500] : c.mutedForeground, shape: BoxShape.circle)),
-                                Text(
-                                  peerOnline == true
-                                      ? 'Online'
-                                      : peerOnline == false
-                                          ? 'Offline'
-                                          : (peer.statusLine ?? 'Ready to help'),
-                                  style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: peerOnline == true ? (isDark ? const Color(0xff34d399) : const Color(0xff059669)) : c.mutedForeground),
-                                ),
-                              ],
+                            // Only this status line rebuilds for typing events.
+                            child: ValueListenableBuilder<bool>(
+                              valueListenable: typing.peerTyping,
+                              builder: (_, peerTyping, _) {
+                                final isTyping = peerTyping && peerOnline != null;
+                                final live = isTyping || peerOnline == true;
+                                return Row(
+                                  spacing: 4,
+                                  children: [
+                                    Container(width: 6, height: 6, decoration: BoxDecoration(color: live ? Palette.emerald[500] : c.mutedForeground, shape: BoxShape.circle)),
+                                    Flexible(
+                                      child: Text(
+                                        isTyping
+                                            ? 'typing…'
+                                            : peerOnline == true
+                                            ? 'Online'
+                                            : peerOnline == false
+                                            ? 'Offline'
+                                            : (peer.statusLine ?? 'Ready to help'),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: live ? (isDark ? const Color(0xff34d399) : const Color(0xff059669)) : c.mutedForeground),
+                                      ),
+                                    ),
+                                  ],
+                                );
+                              },
                             ),
                           ),
                         ],
@@ -298,10 +387,15 @@ class ConversationView extends HookConsumerWidget {
             ),
           ),
           // Right action buttons
+          const SizedBox(width: 5.5),
           Row(
             mainAxisSize: MainAxisSize.min,
-            spacing: 5,
             children: [
+              headerBtn(
+                Icon(LucideIcons.search, size: 15, color: c.mutedForeground),
+                () => showChatSearchSheet(context, myId: myId, peer: peer, messages: messages),
+                label: 'Search conversation',
+              ),
               headerBtn(Icon(LucideIcons.info, size: 15, color: c.mutedForeground), openProfile, label: '${peer.name} info'),
               headerBtn(Icon(LucideIcons.refreshCw, size: 14, color: c.mutedForeground), onRefresh, label: 'Refresh conversation'),
             ],
@@ -383,9 +477,11 @@ class ConversationView extends HookConsumerWidget {
         addAutomaticKeepAlives: false,
         addRepaintBoundaries: true,
         itemCount: rows.length,
+        findChildIndexCallback: (key) => key is ValueKey<String> ? rowIndex[key.value] : null,
         itemBuilder: (_, i) {
           final row = rows[i];
           return Padding(
+            key: ValueKey(row.id),
             padding: const EdgeInsets.symmetric(vertical: 1),
             child: switch (row) {
               _DayRow(:final label) => DayChip(label: label),
@@ -395,19 +491,7 @@ class ConversationView extends HookConsumerWidget {
                       child: Center(child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2.2, color: kChatAccent))),
                     )
                   : const DayChip(label: 'Start of conversation'),
-              _MsgRow(:final msg) => MessageBubble(
-                  key: ValueKey(msg.id),
-                  message: msg,
-                  mine: msg.senderId == myId,
-                  peer: peer,
-                  readReceipts: readReceipts,
-                  authHeaders: authHeaders.value,
-                  onOpenProfile: openProfile,
-                  onOpenLightbox: (m) => showLightboxSheet(context, m, authHeaders.value),
-                  onRetry: onRetry,
-                  onDiscard: onDiscard,
-                  onDeleteForEveryone: onDeleteForEveryone,
-                ),
+              _MsgRow(:final msg) => bubbleFor(msg),
             },
           );
         },
@@ -433,8 +517,9 @@ class ConversationView extends HookConsumerWidget {
                   if (orbs) Positioned(bottom: -40, left: -30, child: orb(const Color(0xff10B981), 0.04)),
                   Positioned.fill(child: canvas),
                   Positioned(
-                    right: 14,
-                    bottom: 12,
+                    // 40 dp button inside a 48 dp tap area (4 dp of transparent padding all round).
+                    right: 10,
+                    bottom: 8,
                     child: ValueListenableBuilder<bool>(
                       valueListenable: awayFromLatest,
                       builder: (_, away, child) => AnimatedScale(
@@ -446,16 +531,19 @@ class ConversationView extends HookConsumerWidget {
                       child: Tap(
                         onTap: jumpToLatest,
                         semanticsLabel: 'Jump to latest message',
-                        child: Container(
-                          width: 40,
-                          height: 40,
-                          decoration: BoxDecoration(
-                            color: c.card,
-                            shape: BoxShape.circle,
-                            border: Border.all(color: c.cardBorder),
-                            boxShadow: perf.shadows ? const [BoxShadow(color: Color(0x1a0f172a), blurRadius: 8, offset: Offset(0, 2))] : null,
+                        child: Padding(
+                          padding: const EdgeInsets.all(4),
+                          child: Container(
+                            width: 40,
+                            height: 40,
+                            decoration: BoxDecoration(
+                              color: c.card,
+                              shape: BoxShape.circle,
+                              border: Border.all(color: c.cardBorder),
+                              boxShadow: perf.shadows ? const [BoxShadow(color: Color(0x1a0f172a), blurRadius: 8, offset: Offset(0, 2))] : null,
+                            ),
+                            child: Icon(LucideIcons.chevronsDown, size: 18, color: c.foreground),
                           ),
-                          child: Icon(LucideIcons.chevronsDown, size: 18, color: c.foreground),
                         ),
                       ),
                     ),
@@ -475,6 +563,8 @@ class ConversationView extends HookConsumerWidget {
             onAttach: () => onPickAttachment(),
             enabled: canSend,
             disabledHint: restrictionReason,
+            replyTo: replyTo,
+            focusNode: focusNode,
           ),
         ],
       ),

@@ -1,8 +1,10 @@
 import { createClient as createServerClient } from '@/lib/supabase/server'
 import { NextResponse } from 'next/server'
 import { runPaymentReminderDispatch } from '@/lib/payment-reminders'
+import { deadlineFor } from '@/lib/cron'
 
 export const dynamic = 'force-dynamic'
+export const maxDuration = 60
 
 async function requireAdmin() {
   const supabase = await createServerClient()
@@ -32,11 +34,12 @@ async function requireAdmin() {
 }
 
 export async function POST() {
+  const started = Date.now()
   try {
     const adminCheck = await requireAdmin()
     if (adminCheck.error) return adminCheck.error
 
-    const result = await runPaymentReminderDispatch({ force: true })
+    const result = await runPaymentReminderDispatch({ force: true, deadlineAt: deadlineFor(started, maxDuration) })
 
     return NextResponse.json({
       ...result,

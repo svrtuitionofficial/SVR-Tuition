@@ -8,6 +8,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../core/api.dart';
 import '../../core/supabase.dart';
+import '../../lib/csv_export.dart' show fetchAllPages;
 import '../../hooks/use_async_data.dart';
 import '../../hooks/use_windowed.dart';
 import '../../lib/confirm.dart';
@@ -15,6 +16,7 @@ import '../../models/batch.dart';
 import '../../models/profile.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
+import 'components/admin_list.dart' show routeQueryParam;
 import 'components/check_row.dart';
 
 typedef _Row = Map<String, dynamic>;
@@ -70,8 +72,9 @@ Future<List<_Row>?> _settle(Future<List<_Row>> f) => f.then<List<_Row>?>((v) => 
 
 Future<_Data> _loadData() async {
   // Active tutor/student lists do not depend on the batch chain: in flight alongside it (were 2 trailing round trips).
-  final tutorsF = _settle(supabase.from('profiles').select('id, full_name, email').eq('role', 'tutor').eq('is_active', true));
-  final studentsF = _settle(supabase.from('profiles').select('id, full_name, email').eq('role', 'student').eq('is_active', true));
+  // Paged: PostgREST answers at most 1000 rows per request.
+  final tutorsF = _settle(fetchAllPages((f, t) => supabase.from('profiles').select('id, full_name, email').eq('role', 'tutor').eq('is_active', true).order('id').range(f, t)));
+  final studentsF = _settle(fetchAllPages((f, t) => supabase.from('profiles').select('id, full_name, email').eq('role', 'student').eq('is_active', true).order('id').range(f, t)));
   List<_Row> batchRows;
   try {
     batchRows = await supabase.from('batches').select('id, name, subject, description, capacity, schedule, is_active, created_at').order('created_at', ascending: false);
@@ -86,7 +89,7 @@ Future<_Data> _loadData() async {
     List<List<_Row>> res;
     try {
       res = await Future.wait([
-        supabase.from('enrollments').select('batch_id, student_id').inFilter('batch_id', ids).eq('is_active', true),
+        fetchAllPages((f, t) => supabase.from('enrollments').select('batch_id, student_id').inFilter('batch_id', ids).eq('is_active', true).order('id').range(f, t)),
         supabase.from('batch_tutors').select('batch_id, tutor_id').inFilter('batch_id', ids),
       ]);
     } catch (_) {
@@ -124,7 +127,9 @@ Future<_Data> _loadData() async {
 }
 
 class AdminBatchesScreen extends HookConsumerWidget {
-  const AdminBatchesScreen({super.key});
+  /// Search the list opens with (`/admin/batches?q=`, global search → "See all").
+  final String? initialQuery;
+  const AdminBatchesScreen({super.key, this.initialQuery});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -133,7 +138,13 @@ class AdminBatchesScreen extends HookConsumerWidget {
     final toast = ref.read(toastProvider);
     final data = useAsyncData<_Data>(_loadData, cacheKey: 'admin-batches-list', decode: (j) => _Data.fromJson(_Row.from(j as Map)), encode: (v) => v.toJson());
 
-    final search = useState('');
+    final seed = initialQuery ?? routeQueryParam(context, 'q');
+    final seedStamp = routeQueryParam(context, 't');
+    final search = useState(seed ?? '');
+    useEffect(() {
+      if (seed != null && search.value != seed) search.value = seed;
+      return null;
+    }, [seed, seedStamp]);
     final q = useDebounced(search.value, const Duration(milliseconds: 300)) ?? search.value;
     final togglingId = useState<String?>(null);
 

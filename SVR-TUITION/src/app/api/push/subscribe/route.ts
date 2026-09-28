@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
-import { ratelimit } from '@/lib/rate-limit';
 
 /**
  * Push notification subscription endpoint
@@ -8,17 +7,6 @@ import { ratelimit } from '@/lib/rate-limit';
  */
 export async function POST(request: NextRequest) {
   try {
-    // Rate limiting
-    const ip = request.headers.get('x-forwarded-for') || 'unknown';
-    const rateLimitResult = await ratelimit.api(ip);
-    
-    if (!rateLimitResult.success) {
-      return NextResponse.json(
-        { error: 'Too many requests' },
-        { status: 429 }
-      );
-    }
-
     const supabase = await createClient();
     if (!supabase) {
       return NextResponse.json(

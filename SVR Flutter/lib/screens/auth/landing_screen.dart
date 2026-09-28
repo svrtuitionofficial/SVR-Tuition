@@ -151,13 +151,11 @@ class LandingScreen extends HookConsumerWidget {
                                   Expanded(
                                     child: FractionallySizedBox(
                                       heightFactor: _bars[i] / 100,
-                                      child: Opacity(
-                                        opacity: 0.85,
-                                        child: Container(
-                                          decoration: BoxDecoration(
-                                            color: i.isOdd ? Palette.cyan[400] : Palette.blue[600],
-                                            borderRadius: const BorderRadius.vertical(top: Radius.circular(8)),
-                                          ),
+                                      // Alpha in the fill, not an Opacity layer: no offscreen buffer per bar on the first screen.
+                                      child: Container(
+                                        decoration: BoxDecoration(
+                                          color: (i.isOdd ? Palette.cyan[400]! : Palette.blue[600]!).withValues(alpha: 0.85),
+                                          borderRadius: const BorderRadius.vertical(top: Radius.circular(8)),
                                         ),
                                       ),
                                     ),

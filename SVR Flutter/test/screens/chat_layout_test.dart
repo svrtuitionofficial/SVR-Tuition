@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:svr_tuition/components/chat/chat_composer.dart';
 import 'package:svr_tuition/components/chat/chat_message.dart';
 import 'package:svr_tuition/components/chat/message_bubble.dart';
 
@@ -13,7 +14,7 @@ import 'package:svr_tuition/components/chat/message_bubble.dart';
 const _sizes = [(Size(320, 568), 1.6), (Size(360, 780), 1.0), (Size(800, 1280), 1.0), (Size(1280, 800), 1.0)];
 const _peer = ConversationPeer(id: 'p', name: 'Lakshmi Narayanan Subramaniam', roleLabel: 'Faculty');
 
-ChatMessage _msg(String id, {String? text, String? file, bool mine = false, bool failed = false, String? deletedAt}) => ChatMessage(
+ChatMessage _msg(String id, {String? text, String? file, bool mine = false, bool failed = false, String? deletedAt, String? replyTo}) => ChatMessage(
       id: id,
       senderId: mine ? 'me' : 'p',
       receiverId: mine ? 'p' : 'me',
@@ -23,6 +24,7 @@ ChatMessage _msg(String id, {String? text, String? file, bool mine = false, bool
       createdAt: '2026-09-27T10:05:00Z',
       isFailed: failed,
       deletedAt: deletedAt,
+      replyToId: replyTo,
     );
 
 final _messages = [
@@ -35,7 +37,13 @@ final _messages = [
   _msg('7', deletedAt: '2026-09-27T10:06:00Z'),
   _msg('8', text: 'Did this send?', mine: true, failed: true),
   _msg('9', mine: true),
+  // Reply quotes: resolved long text, a file, a deleted original, and one outside the loaded page.
+  _msg('10', text: 'ok', mine: true, replyTo: '3'),
+  _msg('11', text: 'Got it', replyTo: '5'),
+  _msg('12', text: 'Why was that removed?', mine: true, replyTo: '7'),
+  _msg('13', text: 'ok', replyTo: 'not-in-page'),
 ];
+final _byId = {for (final m in _messages) m.id: m};
 
 /// The test font draws every glyph 1 em wide (about twice Roboto); load the SDK's Roboto like the other layout tests.
 Future<void> _loadRoboto() async {
@@ -75,7 +83,18 @@ void main() {
                     onOpenLightbox: (_) {},
                     onRetry: (_) {},
                     onDiscard: (_) {},
+                    onReply: (_) {},
+                    replyTo: m.replyToId == null ? null : _byId[m.replyToId],
                   ),
+                // Composer with the reply bar open over the longest message.
+                ChatComposer(
+                  controller: TextEditingController(),
+                  peerFirstName: 'Lakshmi',
+                  sending: false,
+                  onSend: () {},
+                  onAttach: () {},
+                  replyTo: ValueNotifier((message: _messages[2], sender: _peer.name)),
+                ),
               ]),
             ),
           ),
@@ -84,6 +103,9 @@ void main() {
       await tester.pump();
       expect(tester.takeException(), isNull);
       expect(find.text('Retry'), findsOneWidget);
+      expect(find.text('Original message not loaded'), findsOneWidget);
+      expect(find.text('Deleted message'), findsOneWidget);
+      expect(find.byType(ReplyPreviewBar), findsOneWidget);
     });
   }
 }

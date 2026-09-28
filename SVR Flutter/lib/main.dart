@@ -14,7 +14,8 @@ import 'lib/orientation.dart';
 import 'lib/push.dart';
 
 Future<void> main() async {
-  WidgetsFlutterBinding.ensureInitialized();
+  // Sentry's binding when monitoring is on (slow/frozen frame tracking); the plain binding otherwise.
+  ensureMonitoringBinding();
   // Phones portrait, tablets/unfolded foldables free rotation (re-checked on fold/unfold).
   initOrientationPolicy();
   await Storage.init();

@@ -5,6 +5,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../auth/auth_provider.dart';
+import '../../components/announcements/announce_sheet.dart';
 import '../../core/supabase.dart';
 import '../../hooks/use_async_data.dart';
 import '../../lib/churn_risk.dart';
@@ -13,7 +14,6 @@ import '../../navigation/router.dart';
 import '../../shell/role_shell.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
-import 'components/batch_message_sheet.dart';
 
 typedef _Row = Map<String, dynamic>;
 
@@ -70,7 +70,7 @@ class TutorBatchesScreen extends HookConsumerWidget {
         final ids = links.map((l) => (l['batch_id'] ?? '').toString()).toList();
         if (ids.isEmpty) return <BatchWithCount>[];
         final results = await Future.wait<List<_Row>>([
-          supabase.from('batches').select().inFilter('id', ids).order('name'),
+          supabase.from('batches').select('id, name, subject, description, schedule, is_active').inFilter('id', ids).order('name'),
           supabase.from('enrollments').select('batch_id, student_id').inFilter('batch_id', ids).eq('is_active', true).catchError((_) => <_Row>[]),
         ]);
         final batches = results[0], enr = results[1];
@@ -100,19 +100,46 @@ class TutorBatchesScreen extends HookConsumerWidget {
       cacheKey: 'tutor-risk:$uid',
       keys: [allIds.join(',')],
       enabled: allIds.isNotEmpty,
+      // Six-plus reads over 6 weeks of data: refresh on open, pull-to-refresh or a roster change, not every app resume.
+      refetchOnFocus: false,
       encode: (list) => list.map((r) => r.toJson()).toList(),
       decode: (j) => (j as List).whereType<Map>().map((m) => RiskRow.fromJson(Map<String, dynamic>.from(m))).toList(),
     );
 
+    // Risk rows per batch, computed once per data change (not a list scan per card per build).
+    final atRiskByBatch = useMemoized(() {
+      final risks = risk.data ?? const <RiskRow>[];
+      if (risks.isEmpty) return const <String, List<RiskRow>>{};
+      return {
+        for (final item in data ?? const <BatchWithCount>[])
+          item.batch.id: () {
+            final ids = item.studentIds.toSet();
+            return [for (final r in risks) if (ids.contains(r.risk.studentId)) r];
+          }(),
+      };
+    }, [data, risk.data]);
+
     return Scaffold(
       appBar: stackAppBar(context, ref, 'My Batches'),
       body: AppScreen(
-        onRefresh: q.refresh,
+        onRefresh: () async {
+          await q.refresh();
+          await risk.refresh();
+        },
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           spacing: Spacing.md,
           children: [
             const Column(crossAxisAlignment: CrossAxisAlignment.start, children: [AppText('My Batches', variant: TextVariant.title), AppText('Batches assigned to you for teaching', variant: TextVariant.caption, tone: TextTone.muted)]),
+            if (data != null && data.isNotEmpty)
+              Wrap(
+                spacing: Spacing.sm,
+                runSpacing: Spacing.sm,
+                children: [
+                  AppButton(title: 'My Students', size: ButtonSize.sm, variant: ButtonVariant.outline, onPressed: () => context.push('/tutor/students'), icon: Icon(LucideIcons.users, size: 16, color: c.foreground)),
+                  AppButton(title: 'Announcements', size: ButtonSize.sm, variant: ButtonVariant.outline, onPressed: () => context.push('/tutor/announcements'), icon: Icon(LucideIcons.bellRing, size: 16, color: c.foreground)),
+                ],
+              ),
             if (q.loading && data == null)
               const SkeletonList(count: 3)
             else if (q.error != null && data == null)
@@ -130,9 +157,12 @@ class TutorBatchesScreen extends HookConsumerWidget {
                 TutorBatchCard(
                   key: ValueKey(item.batch.id),
                   item: item,
-                  atRisk: (risk.data ?? const <RiskRow>[]).where((r) => item.studentIds.contains(r.risk.studentId)).toList(),
+                  atRisk: atRiskByBatch[item.batch.id] ?? const [],
                   onAttendance: () => context.push(Uri(path: '/tutor/attendance', queryParameters: {'batchId': item.batch.id}).toString()),
-                  onMessage: () => showBatchMessageSheet(context, batches: [for (final x in data) BatchLite(id: x.batch.id, name: x.batch.name)], fixedBatch: BatchLite(id: item.batch.id, name: item.batch.name)),
+                  // Students and their linked parents' email; the sheet validates, sends and reports.
+                  onMessage: () => showAnnounceSheet(context, recipients: ['batch:${item.batch.id}'], audienceLabel: item.batch.name, title: 'Announcement: ${item.batch.name}', type: 'class'),
+                  onStudents: () => context.push(Uri(path: '/tutor/students', queryParameters: {'batchId': item.batch.id}).toString()),
+                  onRegister: () => context.push(Uri(path: '/tutor/attendance-register', queryParameters: {'batchId': item.batch.id}).toString()),
                   onChat: (r) => context.push(Uri(path: '/tutor/chat/${r.risk.studentId}', queryParameters: {'name': r.name}).toString()),
                 ),
           ],
@@ -149,7 +179,10 @@ class TutorBatchCard extends ConsumerWidget {
   final VoidCallback onAttendance;
   final VoidCallback onMessage;
   final ValueChanged<RiskRow> onChat;
-  const TutorBatchCard({super.key, required this.item, required this.atRisk, required this.onAttendance, required this.onMessage, required this.onChat});
+  /// Roster of this batch in My Students, and its monthly attendance register.
+  final VoidCallback? onStudents;
+  final VoidCallback? onRegister;
+  const TutorBatchCard({super.key, required this.item, required this.atRisk, required this.onAttendance, required this.onMessage, required this.onChat, this.onStudents, this.onRegister});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -228,6 +261,8 @@ class TutorBatchCard extends ConsumerWidget {
                     children: [
                       SizedBox(width: w, child: AppButton(title: 'Mark Attendance', size: ButtonSize.sm, onPressed: onAttendance, disabled: !b.isActive, icon: const Icon(LucideIcons.clipboardCheck, size: 16, color: Palette.white))),
                       SizedBox(width: w, child: AppButton(title: 'Message Batch', size: ButtonSize.sm, variant: ButtonVariant.outline, onPressed: onMessage, disabled: !b.isActive, icon: Icon(LucideIcons.megaphone, size: 16, color: c.foreground))),
+                      if (onStudents != null) SizedBox(width: w, child: AppButton(title: 'Students', size: ButtonSize.sm, variant: ButtonVariant.outline, onPressed: onStudents, icon: Icon(LucideIcons.users, size: 16, color: c.foreground))),
+                      if (onRegister != null) SizedBox(width: w, child: AppButton(title: 'Register', size: ButtonSize.sm, variant: ButtonVariant.outline, onPressed: onRegister, icon: Icon(LucideIcons.table, size: 16, color: c.foreground))),
                     ],
                   );
                 },

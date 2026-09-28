@@ -1,10 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
-import { sendPushToUser, type PushPayload } from '@/lib/send-push'
+import { sendPushBatch, type PushPayload } from '@/lib/send-push'
 import { getTodayIST, getTomorrowIST } from '@/lib/date-utils'
+import { acquireCronLock, claimItems, deadlineFor, fetchAllByKey, logCronSummary } from '@/lib/cron'
 
 export const dynamic = 'force-dynamic'
-export const maxDuration = 30 // Allow up to 30 seconds for processing
+export const maxDuration = 60
+
+const JOB = 'daily-reminders'
+/** Deliveries per claim -> insert -> push round. */
+const CHUNK = 200
 
 /**
  * Daily Reminders Cron Job
@@ -43,6 +48,9 @@ interface ReminderItem {
 }
 
 export async function GET(request: NextRequest) {
+  const started = Date.now()
+  const deadlineAt = deadlineFor(started, maxDuration)
+  let releaseLock: ((summary: Record<string, unknown>) => Promise<void>) | null = null
   try {
     if (!isAuthorizedCronRequest(request)) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -57,6 +65,13 @@ export async function GET(request: NextRequest) {
     }
 
     const tomorrow = getTomorrowIST()
+    // Overlap guard: a slow run and a Vercel retry never both send (claims below make re-runs idempotent too).
+    const lock = await acquireCronLock(adminClient, JOB, tomorrow, maxDuration + 10)
+    if (!lock) {
+      return NextResponse.json(logCronSummary(JOB, started, { success: true, skipped: true, reason: 'Another run is in progress', tomorrow }))
+    }
+    releaseLock = lock.release
+
     const tomorrowStart = `${tomorrow}T00:00:00.000Z`
     const tomorrowEnd = `${tomorrow}T23:59:59.999Z`
 
@@ -157,46 +172,37 @@ export async function GET(request: NextRequest) {
     }
 
     if (remindersByBatch.size === 0) {
-      return NextResponse.json({
-        success: true,
-        message: 'No reminders to send for tomorrow',
-        tomorrow,
-        homeworkCount: 0,
-        testCount: 0,
-        notificationsSent: 0,
-      })
+      const summary = { success: true, message: 'No reminders to send for tomorrow', tomorrow, homeworkCount: 0, testCount: 0, notificationsSent: 0 }
+      logCronSummary(JOB, started, summary)
+      await releaseLock({ ...summary })
+      return NextResponse.json(summary)
     }
 
-    // 3. For each batch, find enrolled students and send notifications
-    let totalNotificationsSent = 0
-    let totalNotificationsFailed = 0
-    const notificationRecords: Array<{
-      user_id: string
-      sender_id: null
-      sender_name: string
-      title: string
-      message: string
-      type: string
-      priority: string
-      read: boolean
-      created_at: string
-    }> = []
-
-    for (const [batchId, items] of remindersByBatch) {
-      // Get enrolled students for this batch
-      const { data: enrollments, error: enrollError } = await adminClient
-        .from('enrollments')
-        .select('student_id')
-        .eq('batch_id', batchId)
-        .eq('is_active', true)
-
-      if (enrollError || !enrollments?.length) {
-        continue
+    // 3. Enrolled students of every relevant batch in one pass (keyset pages, 100 batch ids per query), then one delivery per
+    //    (batch, student): the same fan-out as before.
+    const batchIdsWithReminders = [...remindersByBatch.keys()]
+    const studentsByBatch = new Map<string, Set<string>>()
+    for (let i = 0; i < batchIdsWithReminders.length; i += 100) {
+      const ids = batchIdsWithReminders.slice(i, i + 100)
+      try {
+        const enrollments = await fetchAllByKey<{ id: string; batch_id: string; student_id: string }>((after, size) => {
+          let q = adminClient.from('enrollments').select('id, batch_id, student_id').in('batch_id', ids).eq('is_active', true)
+          if (after) q = q.gt('id', after)
+          return q.order('id', { ascending: true }).limit(size)
+        }, 'id')
+        for (const e of enrollments) {
+          studentsByBatch.set(e.batch_id, (studentsByBatch.get(e.batch_id) || new Set<string>()).add(e.student_id))
+        }
+      } catch (enrollError) {
+        console.error('Error fetching enrollments:', enrollError)
       }
+    }
 
-      const studentIds = new Set(
-        (enrollments as Array<{ student_id: string }>).map(e => e.student_id)
-      )
+    type Delivery = { key: string; studentId: string; payload: PushPayload; type: string }
+    const deliveries: Delivery[] = []
+    for (const [batchId, items] of remindersByBatch) {
+      const studentIds = studentsByBatch.get(batchId)
+      if (!studentIds?.size) continue
 
       // Build notification message for this batch
       const homeworkReminders = items.filter(i => i.type === 'homework')
@@ -244,45 +250,51 @@ export async function GET(request: NextRequest) {
           { action: 'dismiss', title: 'Dismiss' },
         ],
       }
+      const type = testReminders.length > 0 ? 'test' : 'homework'
+      for (const studentId of studentIds) deliveries.push({ key: `${batchId}:${studentId}`, studentId, payload, type })
+    }
 
-      // Send push to each enrolled student
-      for (const studentId of studentIds) {
-        // Check if this student has a specific homework assignment
-        // that's different from batch-level ones
-        const result = await sendPushToUser(studentId, payload)
-        if (result.success) {
-          totalNotificationsSent++
-        } else {
-          totalNotificationsFailed++
-        }
+    // 4. Chunks: claim (idempotency marker) -> in-app rows -> push. Stops ~10 s before maxDuration; the claims
+    //    make a retry skip everything already delivered.
+    let totalNotificationsSent = 0
+    let totalNotificationsFailed = 0
+    let inAppCreated = 0
+    let alreadySent = 0
+    let processed = 0
+    for (let i = 0; i < deliveries.length; i += CHUNK) {
+      if (Date.now() >= deadlineAt) break
+      const part = deliveries.slice(i, i + CHUNK)
+      processed += part.length
+      const claimed = await claimItems(adminClient, JOB, tomorrow, part.map(d => d.key))
+      const mine = part.filter(d => claimed.has(d.key))
+      alreadySent += part.length - mine.length
+      if (!mine.length) continue
 
-        // Create in-app notification record
-        notificationRecords.push({
-          user_id: studentId,
+      const createdAt = new Date().toISOString()
+      const { error: insertError } = await adminClient.from('notifications').insert(
+        mine.map(d => ({
+          user_id: d.studentId,
           sender_id: null,
           sender_name: 'SVR Tuition',
-          title,
-          message: body,
-          type: testReminders.length > 0 ? 'test' : 'homework',
+          title: d.payload.title,
+          message: d.payload.body,
+          type: d.type,
           priority: 'high',
           read: false,
-          created_at: new Date().toISOString(),
-        })
+          created_at: createdAt,
+        })) as any
+      )
+      if (insertError) console.error('Error creating notification records:', insertError)
+      else inAppCreated += mine.length
+
+      const results = await sendPushBatch(mine.map(d => ({ userId: d.studentId, payload: d.payload })))
+      for (const r of results) {
+        if (r.success) totalNotificationsSent++
+        else totalNotificationsFailed++
       }
     }
 
-    // 4. Bulk insert in-app notifications
-    if (notificationRecords.length > 0) {
-      const { error: insertError } = await adminClient
-        .from('notifications')
-        .insert(notificationRecords as any)
-
-      if (insertError) {
-        console.error('Error creating notification records:', insertError)
-      }
-    }
-
-    return NextResponse.json({
+    const summary = {
       success: true,
       tomorrow,
       homeworkCount: (homeworkItems || []).length,
@@ -290,11 +302,18 @@ export async function GET(request: NextRequest) {
       batchesProcessed: remindersByBatch.size,
       notificationsSent: totalNotificationsSent,
       notificationsFailed: totalNotificationsFailed,
-      inAppNotificationsCreated: notificationRecords.length,
-    })
+      inAppNotificationsCreated: inAppCreated,
+      alreadySent,
+      remaining: deliveries.length - processed,
+    }
+    logCronSummary(JOB, started, summary)
+    await releaseLock({ ...summary })
+    return NextResponse.json(summary)
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unexpected error'
     console.error('Daily reminders cron error:', message)
+    logCronSummary(JOB, started, { success: false, error: message })
+    await releaseLock?.({ success: false, error: message })
     return NextResponse.json(
       { success: false, error: message },
       { status: 500 }

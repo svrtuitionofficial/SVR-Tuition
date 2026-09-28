@@ -1,9 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
+import 'package:go_router/go_router.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:url_launcher/url_launcher.dart';
 
+import '../../components/announcements/announce_sheet.dart';
 import '../../components/payments/receipt_sheet.dart';
+import '../../components/payments/statement_reconcile_sheet.dart';
 import '../../core/api.dart';
 import '../../core/supabase.dart';
 import '../../hooks/use_async_data.dart';
@@ -12,6 +16,7 @@ import '../../hooks/use_layout.dart';
 import '../../hooks/use_windowed.dart';
 import '../../lib/csv_export.dart';
 import '../../lib/date_utils.dart' show formatRupees, monthNames;
+import '../../lib/fee_summary.dart' show isAwaitingApproval;
 import '../../lib/payment_status.dart';
 import '../../lib/tuition_dues.dart';
 import '../../lib/upi_payment.dart';
@@ -20,6 +25,8 @@ import '../../models/payment.dart';
 import '../../models/profile.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
+import 'components/family_notify.dart';
+import 'payments/defaulters_view.dart';
 import 'payments/dunning_card.dart';
 import 'payments/fee_start_sheet.dart';
 import 'payments/ledger_row.dart';
@@ -56,16 +63,24 @@ class AdminPaymentsScreen extends HookConsumerWidget {
 
     final data = useAsyncData<_Data>(
       () async {
-        final results = await Future.wait<Object?>([
-          supabase.from('payments').select('*').order('created_at', ascending: false),
-          api<Map<String, dynamic>?>('/api/admin/users?role=student'),
+        // ponytail: the dues ledger and "Total Collected" need every payment; a server-side dues summary (RPC)
+        // would let this page. Until then: only the columns the views read, and active students straight from
+        // profiles (admin RLS) instead of a Vercel round trip returning `*` for every student.
+        // Paged 1000 at a time: PostgREST's max-rows cut the unpaged ledger off at 1000 payments.
+        final results = await Future.wait<List<Map<String, dynamic>>>([
+          fetchAllPages((from, to) => supabase.from('payments').select(adminPaymentColumns).order('created_at', ascending: false).order('id').range(from, to)),
+          fetchAllPages(
+            (from, to) => supabase
+                .from('profiles')
+                .select('id, email, full_name, role, is_active, phone, father_name, father_phone, mother_name, mother_phone, avatar_url, created_at')
+                .eq('role', 'student')
+                .eq('is_active', true)
+                .order('created_at', ascending: false)
+                .order('id')
+                .range(from, to),
+          ),
         ]);
-        final users = results[1] as Map<String, dynamic>?;
-        if (users?['error'] != null) throw Exception(users!['error'].toString());
-        return _Data(
-          payments: (results[0] as List).map((e) => Payment.fromJson(Map<String, dynamic>.from(e as Map))).toList(),
-          students: ((users?['data'] as List?) ?? const []).map((e) => Map<String, dynamic>.from(e as Map)).where((s) => s['is_active'] == true).map(Profile.fromJson).toList(),
-        );
+        return _Data(payments: results[0].map(Payment.fromJson).toList(), students: results[1].map(Profile.fromJson).toList());
       },
       cacheKey: 'admin-payments-data',
       decode: _Data.fromJson,
@@ -160,6 +175,16 @@ class AdminPaymentsScreen extends HookConsumerWidget {
       }).toList();
     }, [studentDuesList, search, statusFilter.value]);
 
+    final defaulters = useMemoized(() {
+      final q = search.toLowerCase();
+      return studentDuesList.where((item) {
+        if (item.dues.totalDuePaise <= 0) return false;
+        return q.isEmpty || (item.student.fullName ?? '').toLowerCase().contains(q) || item.student.email.toLowerCase().contains(q);
+      }).toList();
+    }, [studentDuesList, search]);
+
+    final awaiting = useMemoized(() => payments.where(isAwaitingApproval).toList(), [d]);
+
     final filteredTotal = useMemoized(() => filtered.fold<int>(0, (acc, p) => acc + (isPaidLikePaymentStatus(rawStatus(p)) ? p.amount : 0)), [filtered]);
 
     // Every student / every payment ever recorded: page them so low-RAM phones don't mount thousands of rows.
@@ -179,22 +204,7 @@ class AdminPaymentsScreen extends HookConsumerWidget {
     Future<bool> verify(Payment p, [String newStatus = 'paid']) async {
       verifying.value = p.id;
       try {
-        try {
-          await api<dynamic>('/api/payments/record', method: 'PATCH', body: {'paymentId': p.id, 'status': newStatus});
-        } catch (apiErr) {
-          // Only an unreachable network justifies bypassing the API. A 400/403/429 means the write was
-          // rejected; writing straight to Supabase would skip event logging and tell the admin nothing.
-          if (!isNetworkError(apiErr)) rethrow;
-          final adminUid = supabase.auth.currentUser?.id;
-          final nowIso = DateTime.now().toUtc().toIso8601String();
-          final update = <String, dynamic>{'status': newStatus, 'updated_at': nowIso};
-          if (newStatus == 'paid') {
-            update['verified_by'] = adminUid;
-            update['verified_at'] = nowIso;
-            if (!nz(p.paidAt)) update['paid_at'] = nowIso;
-          }
-          await supabase.from('payments').update(update).eq('id', p.id);
-        }
+        await setPaymentVerification(p, newStatus);
         toast.success(newStatus == 'paid' ? 'Payment verified & marked paid!' : 'Payment marked as failed/rejected');
         await data.refetch();
         return true;
@@ -218,7 +228,7 @@ class AdminPaymentsScreen extends HookConsumerWidget {
 
     Future<void> remindOnWhatsApp(Payment p, Profile s) async {
       final period = p.month != null ? '${monthNames[p.month! - 1]} ${p.year}' : '${p.year ?? 'this term'}';
-      final upi = generateUPILink(PaymentDetails(amount: p.amount / 100, studentId: s.id, studentName: studentLabel(s), description: period), upiAccount);
+      final upi = generateUPILink(PaymentDetails(amount: p.amount / 100, studentId: s.id, studentName: studentLabel(s), description: period, note: upiReference(studentId: s.id, month: p.month, year: p.year)), upiAccount);
       final text =
           'Dear Parent, the SVR Tuition fee of ${formatRupees(p.amount)} for ${nz(s.fullName) ? s.fullName : 'your ward'} ($period) is pending. Pay instantly with any UPI app to $upiId ($upiName), or open the SVR Tuition app → Fee Status → Pay.\n$upi\nThank you!';
       if (!await openWhatsApp(familyPhone(s), text)) toast.error('No phone number on this student profile');
@@ -233,7 +243,11 @@ class AdminPaymentsScreen extends HookConsumerWidget {
         return;
       }
       final unpaidListStr = dues.unpaidMonths.map((m) => '${m.monthName} ${m.year}').join(', ');
-      final upi = generateUPILink(PaymentDetails(amount: dues.totalDuePaise / 100, studentId: s.id, studentName: studentLabel(s), description: 'Tuition fee ($unpaidListStr)'), upiAccount);
+      final one = dues.unpaidMonths.length == 1 ? dues.unpaidMonths.first : null;
+      final upi = generateUPILink(
+        PaymentDetails(amount: dues.totalDuePaise / 100, studentId: s.id, studentName: studentLabel(s), description: 'Tuition fee ($unpaidListStr)', note: upiReference(studentId: s.id, month: one?.month, year: one?.year)),
+        upiAccount,
+      );
       final text =
           'Dear Parent, SVR Tuition fee for ${nz(s.fullName) ? s.fullName : 'your ward'} is pending for: $unpaidListStr (Total: ${formatRupees(dues.totalDuePaise)}).\nPay instantly with any UPI app (GPay/PhonePe/Paytm) to $upiId ($upiName) or tap:\n$upi\nOr open SVR Tuition app → Fee Status → Pay.\nThank you!';
       if (!await openWhatsApp(phone, text)) toast.error('Could not open WhatsApp on this device');
@@ -322,6 +336,15 @@ class AdminPaymentsScreen extends HookConsumerWidget {
       final saved = await showUpiConfigSheet(context, accounts: upiAccounts.value);
       if (saved != null) upiAccounts.value = saved;
     }
+
+    Future<void> openStatementMatch() => showStatementReconcileSheet(
+          context,
+          pending: awaiting,
+          names: {
+            for (final s in students) s.id: [studentLabel(s), if (nz(s.fatherName)) s.fatherName!, if (nz(s.motherName)) s.motherName!],
+          },
+          onApproved: data.refetch,
+        );
 
     Future<void> openFeeStart(Profile s) async {
       final applied = await showFeeStartSheet(context, studentId: s.id, studentName: studentLabel(s), currentYear: now.year, payments: payments);
@@ -414,6 +437,8 @@ class AdminPaymentsScreen extends HookConsumerWidget {
                 runSpacing: Spacing.sm,
                 children: [
                   AppButton(title: 'UPI & QR', size: ButtonSize.sm, variant: ButtonVariant.outline, onPressed: openUpi, icon: Icon(LucideIcons.qrCode, size: 15, color: c.foreground)),
+                  if (awaiting.isNotEmpty)
+                    AppButton(title: 'Match bank statement (${awaiting.length})', size: ButtonSize.sm, variant: ButtonVariant.outline, onPressed: openStatementMatch, icon: Icon(LucideIcons.landmark, size: 15, color: c.foreground)),
                   AppButton(title: 'Export CSV', size: ButtonSize.sm, variant: ButtonVariant.outline, onPressed: handleExport, loading: exporting.value, icon: Icon(LucideIcons.fileSpreadsheet, size: 15, color: c.foreground)),
                   AppButton(title: 'Record', size: ButtonSize.sm, onPressed: () => openRecord(), icon: const Icon(LucideIcons.plus, size: 16, color: Palette.white)),
                 ],
@@ -438,8 +463,10 @@ class AdminPaymentsScreen extends HookConsumerWidget {
                 onChanged: (v) => viewMode.value = v,
                 options: [
                   SegmentOption(value: 'ledger', label: 'Student Dues Ledger', count: stats.studentsWithDues),
+                  SegmentOption(value: 'defaulters', label: 'Defaulters', count: stats.studentsWithDues),
                   SegmentOption(value: 'records', label: 'All Transactions', count: filtered.length),
                 ],
+                scrollable: true,
               ),
             ),
             if (viewMode.value == 'ledger')
@@ -480,6 +507,38 @@ class AdminPaymentsScreen extends HookConsumerWidget {
                     ShowMore(remaining: ledger.remaining, pageSize: ledger.pageSize, onTap: ledger.showMore),
                   ],
                 ),
+              )
+            else if (viewMode.value == 'defaulters')
+              FeeDefaultersView(
+                items: defaulters,
+                searchField: searchField,
+                emailing: sendingReminders.value,
+                onEmailAll: sendReminders,
+                onOpen: (item) => context.push('/admin/students/${item.student.id}'),
+                onRecord: (item) => openRecord(studentId: item.student.id),
+                onRemind: remindStudentDuesOnWhatsApp,
+                onCall: (item) async {
+                  final phone = familyPhone(item.student);
+                  if (phone == null) return;
+                  if (!await launchUrl(Uri(scheme: 'tel', path: phone))) toast.error('Could not start a call on this device');
+                },
+                onNotify: (item) {
+                  final alert = feesDueAlert(name: studentLabel(item.student), months: unpaidMonthsLabel(item.dues), total: formatRupees(item.dues.totalDuePaise));
+                  showAnnounceSheet(
+                    context,
+                    recipients: familyRecipients([item.student.id]),
+                    audienceLabel: familiesLabel(1, name: studentLabel(item.student)),
+                    title: alert.title,
+                    message: alert.message,
+                    type: alert.type,
+                    link: alert.link,
+                  );
+                },
+                onNotifyAll: (list) {
+                  final alert = feesDueAlert();
+                  final to = familyRecipients(list.map((i) => i.student.id));
+                  showAnnounceSheet(context, recipients: to, audienceLabel: familiesLabel(to.length), title: alert.title, message: alert.message, type: alert.type, link: alert.link);
+                },
               )
             else ...[
               // Automated Fee Dunning Card

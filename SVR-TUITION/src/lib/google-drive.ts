@@ -274,8 +274,10 @@ export async function uploadFileToDriveInParentFolder(
   pathSegments: string[],
   fileBuffer: Buffer,
   fileName: string,
-  mimeType: string
+  mimeType: string,
+  options: { publicLink?: boolean } = {}
 ): Promise<DriveUploadResult> {
+  const publicLink = options.publicLink ?? true
   return withDriveClient(async (drive) => {
     const folderId = await ensureFolderPathFromParentWithDrive(drive, parentFolderId, pathSegments)
 
@@ -294,18 +296,22 @@ export async function uploadFileToDriveInParentFolder(
 
     const fileId = res.data.id!
 
-    try {
-      await drive.permissions.create({
-        fileId,
-        requestBody: {
-          role: 'reader',
-          type: 'anyone',
-        },
-        ...SHARED_DRIVE_FILE_OPTIONS,
-      })
-    } catch (error) {
-      // Some shared drives disallow public link permissions; upload should still succeed.
-      console.warn('[Google Drive] Could not set public read permission:', error)
+    // Private files (payment proofs) keep the folder's own sharing only and are served through an
+    // access-checked API route instead of an "anyone with the link" URL.
+    if (publicLink) {
+      try {
+        await drive.permissions.create({
+          fileId,
+          requestBody: {
+            role: 'reader',
+            type: 'anyone',
+          },
+          ...SHARED_DRIVE_FILE_OPTIONS,
+        })
+      } catch (error) {
+        // Some shared drives disallow public link permissions; upload should still succeed.
+        console.warn('[Google Drive] Could not set public read permission:', error)
+      }
     }
 
     return {

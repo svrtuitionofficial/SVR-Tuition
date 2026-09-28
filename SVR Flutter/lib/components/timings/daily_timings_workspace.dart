@@ -122,7 +122,9 @@ class DailyTimingsWorkspace extends HookConsumerWidget {
     }, [batches, preferBatchScope]);
 
     useEffect(() {
-      fetchMonthlyTimings();
+      // The effect above may just have switched scope (first open with a batch default): this build's callback is
+      // for the old scope, so skip that throw-away read; the rebuild re-runs this effect for the new scope.
+      if (batch == selectedBatchId.value) fetchMonthlyTimings();
       return null;
     }, [fetchMonthlyTimings]);
 

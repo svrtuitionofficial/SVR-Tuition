@@ -11,6 +11,8 @@ import '../../../ui/ui.dart';
 import 'homework_item.dart';
 import 'homework_shared.dart';
 
+final _fmtSubmitted = DateFormat('MMM d, hh:mm a');
+
 /// One assignment card in the student Homework list (RN `renderCard`).
 class HomeworkCard extends ConsumerWidget {
   final HomeworkItem hw;
@@ -228,7 +230,7 @@ class _SubmissionBox extends ConsumerWidget {
         ? 'Queued for sync (Offline)'
         : sub.isFailed
             ? 'Sync failed - resubmit needed'
-            : 'Submitted on ${submittedAt == null ? sub.submittedAt : DateFormat('MMM d, hh:mm a').format(submittedAt.toLocal())}';
+            : 'Submitted on ${submittedAt == null ? sub.submittedAt : _fmtSubmitted.format(submittedAt.toLocal())}';
     final settled = !sub.isPending && !sub.isFailed;
 
     return Container(

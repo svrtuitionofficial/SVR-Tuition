@@ -36,6 +36,7 @@ class CompleteProfileScreen extends HookConsumerWidget {
     final error = useState<String?>(null);
 
     Future<void> submit() async {
+      if (loading.value) return;
       error.value = null;
       final invalid = validateStudentDetails(details.value);
       if (invalid != null) {
@@ -77,18 +78,26 @@ class CompleteProfileScreen extends HookConsumerWidget {
                       ),
                     ),
                     if (error.value != null) AuthBanner(kind: BannerKind.error, message: error.value!),
-                    AppInput(
-                      label: 'Full Name',
-                      value: details.value.fullName,
-                      onChanged: (v) => details.value = details.value.copyWith(fullName: v),
-                      placeholder: 'John Doe',
-                      textCapitalization: TextCapitalization.words,
-                      autofillHints: const [AutofillHints.name],
-                      textInputAction: TextInputAction.next,
-                      enabled: !loading.value,
-                      required: true,
+                    AutofillGroup(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        spacing: Spacing.md,
+                        children: [
+                          AppInput(
+                            label: 'Full Name',
+                            value: details.value.fullName,
+                            onChanged: (v) => details.value = details.value.copyWith(fullName: v),
+                            placeholder: 'John Doe',
+                            textCapitalization: TextCapitalization.words,
+                            autofillHints: const [AutofillHints.name],
+                            textInputAction: TextInputAction.next,
+                            enabled: !loading.value,
+                            required: true,
+                          ),
+                          StudentDetailsFields(value: details.value, onChange: (v) => details.value = v, disabled: loading.value, addressLabel: 'Residential Address'),
+                        ],
+                      ),
                     ),
-                    StudentDetailsFields(value: details.value, onChange: (v) => details.value = v, disabled: loading.value, addressLabel: 'Residential Address'),
                     AppButton(
                       title: loading.value ? 'Saving Details...' : 'Complete Registration',
                       fullWidth: true,

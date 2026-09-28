@@ -1,14 +1,20 @@
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import '../../core/supabase.dart';
+import '../../hooks/use_debounced.dart';
+import '../../lib/device_profile.dart';
 import '../../lib/files.dart';
 import '../../lib/images.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
 import 'chat_message.dart';
 import 'message_bubble.dart';
+import 'use_chat_thread.dart' show chatPairFilter;
 
 /// Image lightbox sheet (title = attachment name, 90% height, "Download Original").
 Future<void> showLightboxSheet(BuildContext context, ChatMessage m, Map<String, String>? authHeaders) {
@@ -130,5 +136,151 @@ Future<void> showPeerProfileSheet(BuildContext context, ConversationPeer peer) {
         );
       },
     ),
+  );
+}
+
+/// Search within one conversation: loaded messages match instantly, then the server `ilike` over the whole
+/// pair history (newest 50) merges in. Tapping a hit just closes the sheet.
+Future<void> showChatSearchSheet(BuildContext context, {required String myId, required ConversationPeer peer, required List<ChatMessage> messages}) {
+  return showAppSheet<void>(
+    context,
+    title: 'Search messages',
+    scroll: false,
+    builder: (_) => _ChatSearch(myId: myId, peer: peer, messages: messages),
+  );
+}
+
+class _ChatSearch extends HookConsumerWidget {
+  final String myId;
+  final ConversationPeer peer;
+  final List<ChatMessage> messages;
+  const _ChatSearch({required this.myId, required this.peer, required this.messages});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final c = ref.watch(colorsProvider);
+    final cacheExtent = ref.watch(perfProvider.select((p) => p.listCacheExtent));
+    final controller = useTextEditingController();
+    final q = useDebouncedText(controller).trim();
+    final ready = q.length >= 2;
+    final local = useMemoized(() => ready ? searchLoadedMessages(messages, q) : const <ChatMessage>[], [q]);
+    final remote = useMemoized<Future<List<ChatMessage>>?>(() {
+      if (!ready) return null;
+      // LIKE wildcards typed by the user are literal text.
+      final pattern = '%${q.replaceAllMapped(RegExp(r'[\\%_]'), (m) => '\\${m[0]}')}%';
+      return supabase
+          .from('messages')
+          .select('id, sender_id, text, created_at')
+          .or(chatPairFilter(myId, peer.id))
+          .ilike('text', pattern)
+          .order('created_at', ascending: false)
+          .limit(50)
+          .then((rows) => [for (final r in rows) ChatMessage.fromJson(r)])
+          // Offline / failed: the loaded hits still show.
+          .catchError((Object _) => const <ChatMessage>[]);
+    }, [q]);
+    final snap = useFuture(remote, preserveState: false);
+    final results = useMemoized(() => mergeChatSearch(local, snap.data ?? const []), [local, snap.data]);
+    final searching = remote != null && snap.connectionState != ConnectionState.done;
+    const hit = TextStyle(fontWeight: FontWeight.w800, color: kChatAccent);
+
+    Widget note(String t) => Padding(
+          padding: const EdgeInsets.all(Spacing.lg),
+          child: AppText(t, tone: TextTone.muted, textAlign: TextAlign.center),
+        );
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: Spacing.md,
+      children: [
+        AppInput(
+          controller: controller,
+          placeholder: 'Search this conversation…',
+          autofocus: true,
+          textInputAction: TextInputAction.search,
+          left: Icon(LucideIcons.search, size: 18, color: c.mutedForeground),
+        ),
+        Flexible(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: (MediaQuery.sizeOf(context).height * 0.55).roundToDouble()),
+            child: !ready
+                ? note('Type at least 2 characters')
+                : results.isEmpty
+                ? (searching
+                      ? const Padding(
+                          padding: EdgeInsets.all(Spacing.lg),
+                          child: Center(child: SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.2, color: kChatAccent))),
+                        )
+                      : note('No messages found'))
+                : ListView.builder(
+                    shrinkWrap: true,
+                    addAutomaticKeepAlives: false,
+                    keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                    scrollCacheExtent: ScrollCacheExtent.pixels(cacheExtent),
+                    itemCount: results.length,
+                    itemBuilder: (_, i) {
+                      final m = results[i];
+                      return Material(
+                        color: Colors.transparent,
+                        borderRadius: BorderRadius.circular(Radii.md),
+                        clipBehavior: Clip.antiAlias,
+                        child: InkWell(
+                          onTap: () => Navigator.of(context).pop(),
+                          highlightColor: c.muted,
+                          child: Padding(
+                            padding: const EdgeInsets.all(Spacing.sm),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              spacing: 2,
+                              children: [
+                                Row(
+                                  spacing: 8,
+                                  children: [
+                                    Expanded(
+                                      child: Text(
+                                        chatSenderLabel(m, peer),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: m.senderId == myId ? c.foreground : kChatAccent),
+                                      ),
+                                    ),
+                                    Text('${chatDayLabel(m.createdAt)} · ${chatTime(m.createdAt)}', style: TextStyle(fontSize: 10.5, color: c.mutedForeground)),
+                                  ],
+                                ),
+                                Text.rich(
+                                  highlightMatch(m.text ?? '', q, hit),
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(fontSize: 13, color: c.foreground),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Text with the first case-insensitive match of [q] in [hit] style; a long lead-in is trimmed so the
+/// match lands on the first line.
+TextSpan highlightMatch(String text, String q, TextStyle hit) {
+  final flat = text.replaceAll(RegExp(r'\s+'), ' ').trim();
+  final i = flat.toLowerCase().indexOf(q.toLowerCase());
+  // toLowerCase can change length in a few scripts: plain text beats a mis-sliced highlight.
+  if (q.isEmpty || i < 0 || i + q.length > flat.length) return TextSpan(text: flat);
+  final start = i > 30 ? i - 20 : 0;
+  return TextSpan(
+    children: [
+      TextSpan(text: '${start > 0 ? '…' : ''}${flat.substring(start, i)}'),
+      TextSpan(text: flat.substring(i, i + q.length), style: hit),
+      TextSpan(text: flat.substring(i + q.length)),
+    ],
   );
 }

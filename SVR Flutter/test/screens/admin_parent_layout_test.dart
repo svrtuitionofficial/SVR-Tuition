@@ -122,6 +122,7 @@ void main() {
   });
 
   _forEachSize('admin user row', () => UserRow(user: _student, role: UserRole.student, isLast: false, toggling: false, onEdit: () {}, onReset: () {}, onToggle: () {}, onDelete: () {}));
+  _forEachSize('admin user row (opens Student 360)', () => UserRow(user: _student, role: UserRole.student, isLast: true, toggling: false, onOpen: () {}, onEdit: () {}, onReset: () {}, onToggle: () {}, onDelete: () {}));
 
   _forEachSize('parent attendance grid', () {
     final month = DateTime(2026, 3);

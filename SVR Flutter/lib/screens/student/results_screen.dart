@@ -8,12 +8,14 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../auth/auth_provider.dart';
+import '../../core/retry.dart';
 import '../../hooks/use_async_data.dart';
 import '../../hooks/use_layout.dart';
 import '../../lib/device_profile.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
 import 'homework/homework_shared.dart' show AmbientOrb;
+import 'paging/paged_by_ids.dart';
 import 'results/result_card.dart';
 import 'results/result_detail_sheet.dart';
 import 'results/results_data.dart';
@@ -49,6 +51,10 @@ class _EmptyRow extends _Row {
   const _EmptyRow();
 }
 
+class _FooterRow extends _Row {
+  const _FooterRow();
+}
+
 class _AnimatedScore extends HookWidget {
   final num value;
   final TextStyle style;
@@ -70,9 +76,10 @@ class StudentResultsScreen extends HookConsumerWidget {
     final profile = ref.watch(profileProvider);
     final uid = profile!.id;
 
+    // The index: every evaluation, narrow (statistics, pills, search and order). Cards load a page at a time.
     final d = useAsyncData<StudentResultsData>(
       () => loadStudentResults(uid),
-      cacheKey: 'student-results:$uid',
+      cacheKey: 'student-results-index:$uid',
       keys: [uid],
       decode: StudentResultsData.fromJson,
       encode: (v) => v.toJson(),
@@ -85,11 +92,40 @@ class StudentResultsScreen extends HookConsumerWidget {
     final results = data?.results ?? const <ResultItem>[];
     final stats = data?.stats;
 
+    // Filter and search run on the index (every row, no request); only the visible page is completed with
+    // its marksheets.
+    final query = (useDebounced(search.value, const Duration(milliseconds: 300)) ?? search.value).trim().toLowerCase();
+    final ids = useMemoized(
+      () => [
+        for (final r in results)
+          if ((cat.value == null || r.category == cat.value) && (query.isEmpty || [r.title, r.batchName, r.remarks].any((v) => (v ?? '').toLowerCase().contains(query)))) r.id,
+      ],
+      [results, query, cat.value],
+    );
+    final byId = useMemoized(() => {for (final r in results) r.id: r}, [results]);
+    final paged = usePagedByIds<ResultItem>(
+      ids,
+      (page) async {
+        final rows = [for (final id in page) ?byId[id]];
+        try {
+          return await loadResultRows(rows);
+        } catch (e) {
+          // Offline: the marks themselves are all in the index — show them, the marksheet link comes later.
+          if (isNetworkError(e)) return rows;
+          rethrow;
+        }
+      },
+      idOf: (r) => r.id,
+      cacheKey: query.isEmpty ? 'student-results:$uid:${cat.value?.name ?? 'all'}' : null,
+      keys: [uid, cat.value, query],
+      enabled: data != null && ids.isNotEmpty,
+      decodeItem: (j) => ResultItem.fromJson((j as Map).cast<String, dynamic>()),
+      encodeItem: (r) => r.toJson(),
+    );
+
     final sections = useMemoized(() {
-      final q = search.value.trim().toLowerCase();
-      final filtered = results.where((r) => (cat.value == null || r.category == cat.value) && (q.isEmpty || [r.title, r.batchName, r.remarks].any((v) => (v ?? '').toLowerCase().contains(q)))).toList();
       final groups = <String, List<ResultItem>>{};
-      for (final r in filtered) {
+      for (final r in paged.items) {
         final k = r.date != null && r.date!.isNotEmpty ? (r.date!.length > 10 ? r.date!.substring(0, 10) : r.date!) : 'unscheduled';
         (groups[k] ??= []).add(r);
       }
@@ -100,7 +136,7 @@ class StudentResultsScreen extends HookConsumerWidget {
                 ? -1
                 : b.compareTo(a));
       return [for (final k in keys) _Section(groupHeader(k), groups[k]!)];
-    }, [results, search.value, cat.value]);
+    }, [paged.items]);
 
     final rows = useMemoized(() {
       final out = <_Row>[const _HeaderRow()];
@@ -111,6 +147,7 @@ class StudentResultsScreen extends HookConsumerWidget {
           out.add(_SectionRow(s.title));
           out.addAll(s.data.map(_ItemRow.new));
         }
+        out.add(const _FooterRow());
       }
       return out;
     }, [sections]);
@@ -294,7 +331,7 @@ class StudentResultsScreen extends HookConsumerWidget {
                             color: isSel ? resultsAccent : (isDark ? const Color.fromRGBO(255, 255, 255, 0.06) : c.card),
                             borderRadius: BorderRadius.circular(Radii.full),
                             border: Border.all(color: isSel ? resultsAccent : (isDark ? c.cardBorder : Palette.slate[200]!)),
-                            boxShadow: Shadows.card,
+                            boxShadow: perf.shadows ? Shadows.card : null,
                           ),
                           child: Text(label, style: TextStyle(fontSize: 11.5, color: isSel ? Palette.white : c.foreground, fontWeight: isSel ? FontWeight.w800 : FontWeight.w600)),
                         ),
@@ -309,10 +346,12 @@ class StudentResultsScreen extends HookConsumerWidget {
     Widget empty() {
       if (d.loading && data == null) return const SkeletonList(count: 5);
       if (d.error != null && data == null) return ErrorState(title: 'Failed to load results', error: d.error, onRetry: d.refetch);
+      if (paged.error != null) return ErrorState(title: 'Failed to load results', error: paged.error, onRetry: paged.refetch);
+      if (paged.loading) return const SkeletonList(count: 5);
       return Container(
         margin: const EdgeInsets.symmetric(vertical: Spacing.md),
         padding: const EdgeInsets.all(Spacing.xxl),
-        decoration: BoxDecoration(color: c.card, borderRadius: BorderRadius.circular(Radii.xxl), border: Border.all(color: isDark ? c.cardBorder : Palette.slate[200]!), boxShadow: Shadows.card),
+        decoration: BoxDecoration(color: c.card, borderRadius: BorderRadius.circular(Radii.xxl), border: Border.all(color: isDark ? c.cardBorder : Palette.slate[200]!), boxShadow: perf.shadows ? Shadows.card : null),
         child: Column(
           spacing: Spacing.sm,
           children: [
@@ -345,7 +384,7 @@ class StudentResultsScreen extends HookConsumerWidget {
       scroll: false,
       padded: false,
       child: RefreshIndicator(
-        onRefresh: d.refresh,
+        onRefresh: () => Future.wait([d.refresh(), paged.refresh()]),
         color: c.primary,
         backgroundColor: c.card,
         child: ListView.separated(
@@ -361,6 +400,7 @@ class StudentResultsScreen extends HookConsumerWidget {
             _SectionRow(:final title) => ResultSectionHeader(title: title),
             _ItemRow(:final item) => ResultCard(key: ValueKey(item.id), r: item, onOpen: () => showResultDetailSheet(context, item)),
             _EmptyRow() => empty(),
+            _FooterRow() => PagedFooter(data: paged),
           },
         ),
       ),

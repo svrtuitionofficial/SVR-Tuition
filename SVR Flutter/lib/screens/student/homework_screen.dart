@@ -9,54 +9,28 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../auth/auth_provider.dart';
 import '../../core/retry.dart';
-import '../../core/supabase.dart';
 import '../../hooks/use_async_data.dart';
+import '../../hooks/use_debounced.dart';
 import '../../lib/date_utils.dart';
 import '../../lib/device_profile.dart';
 import '../../lib/offline_queue.dart';
 import '../../lib/upload.dart';
-import '../../models/models.dart' hide FileEntityType;
 import '../../theme/theme.dart';
-import '../../lib/my_batches.dart';
 import '../../ui/ui.dart' hide formatDateISO;
 import 'homework/hero_illustration.dart';
 import 'homework/homework_card.dart';
+import 'homework/homework_index.dart';
 import 'homework/homework_item.dart';
 import 'homework/homework_shared.dart';
 import 'homework/submit_homework_sheet.dart';
+import 'paging/paged_by_ids.dart';
 
-enum _Tab { all, pending, overdue, submitted }
+typedef _Tab = HomeworkTab;
 
 class _LocalSub {
   final String fileUrl;
   final bool pending;
   const _LocalSub(this.fileUrl, {required this.pending});
-}
-
-Future<List<HomeworkItem>> _loadHomework(String uid) async {
-  final enr = await studentEnrollmentRows(uid);
-  final batchIds = enr.map((e) => e['batch_id'] as String).toList();
-  if (batchIds.isEmpty) return [];
-  final results = await Future.wait<List<Map<String, dynamic>>>([
-    supabase.from('batches').select('id, name, subject').inFilter('id', batchIds).then((r) => r, onError: (_) => <Map<String, dynamic>>[]),
-    supabase.from('homework').select().inFilter('batch_id', batchIds).order('due_date', ascending: true),
-  ]);
-  final batches = {for (final b in results[0]) b['id'] as String: BatchLite.fromJson(b)};
-  final rows = results[1];
-  final ids = rows.map((h) => h['id'] as String).toList();
-  List<Map<String, dynamic>> subs = const [];
-  if (ids.isNotEmpty) {
-    try {
-      subs = await supabase.from('homework_submissions').select('id, homework_id, file_url, submitted_at, grade, feedback').eq('student_id', uid).inFilter('homework_id', ids);
-    } catch (_) {
-      subs = const [];
-    }
-  }
-  final subMap = {for (final s in subs) s['homework_id'] as String: Submission.fromJson(s)};
-  return rows.map((h) {
-    final hw = Homework.fromJson(h);
-    return HomeworkItem(hw: hw, batch: batches[hw.batchId], submission: subMap[hw.id]);
-  }).toList();
 }
 
 class _Section {
@@ -75,13 +49,15 @@ class StudentHomeworkScreen extends HookConsumerWidget {
     final toast = ref.read(toastProvider);
     final perf = ref.watch(perfProvider);
     final uid = ref.watch(profileProvider.select((p) => p!.id));
-    final data = useAsyncData<List<HomeworkItem>>(
-      () => _loadHomework(uid),
-      cacheKey: 'student-homework:$uid',
+    // Numbers (tab counts, completion, section order) from the narrow index; cards a page of rows at a time.
+    final index = useAsyncData<HomeworkIndex>(
+      () => loadHomeworkIndex(uid),
+      cacheKey: 'student-homework-index:$uid',
       keys: [uid],
-      decode: (j) => (j as List).map((e) => HomeworkItem.fromJson(Map<String, dynamic>.from(e as Map))).toList(),
-      encode: (v) => v.map((e) => e.toJson()).toList(),
+      decode: (j) => HomeworkIndex.fromJson(Map<String, dynamic>.from(j as Map)),
+      encode: (v) => v.toJson(),
     );
+    final idx = index.data;
     final local = useState<Map<String, _LocalSub>>(const {});
     final tab = useState(_Tab.all);
     final searchCtl = useTextEditingController();
@@ -89,8 +65,20 @@ class StudentHomeworkScreen extends HookConsumerWidget {
     final selectedSubject = useState('all');
     final batchFilter = useState('all');
     final today = getTodayIST();
-    final refetchRef = useRef(data.refetch);
-    refetchRef.value = data.refetch;
+    // Set further down, once the page hook exists: what to do when a queued submission has gone through.
+    final onSynced = useRef<void Function(String homeworkId)?>(null);
+
+    // Title / description are searched on the server once typing pauses (they are not in the index); batch
+    // name and subject match on the index. Results are tagged with their query so a slower, older answer
+    // is never applied to newer text.
+    final query = useDebouncedText(searchCtl, 350).trim().toLowerCase();
+    final found = useAsyncData<({String query, Set<String> ids})>(
+      () async => (query: query, ids: await searchHomeworkIds(uid, query)),
+      keys: [uid, query],
+      enabled: query.isNotEmpty,
+      refetchOnFocus: false,
+    );
+    final matchIds = query.isEmpty ? const <String>{} : (found.data?.query == query ? found.data!.ids : null);
 
     // Restore queued (offline) submissions + listen for flush results
     Future<void> restoreQueued() async {
@@ -112,7 +100,7 @@ class StudentHomeworkScreen extends HookConsumerWidget {
         if (entry.meta.kind != 'homework-submit') return;
         if (event == QueueEvent.flushed) {
           local.value = {...local.value}..remove(entry.meta.clientId);
-          refetchRef.value();
+          onSynced.value?.call(entry.meta.clientId);
         } else {
           local.value = {...local.value, entry.meta.clientId: _LocalSub(((entry.body as Map?)?['fileUrl'] ?? '').toString(), pending: false)};
           toast.error('Homework submission failed to sync. Please resubmit.');
@@ -120,8 +108,37 @@ class StudentHomeworkScreen extends HookConsumerWidget {
       });
     }, const []);
 
+    final view = useMemoized(
+      () => idx == null
+          ? HomeworkView.empty
+          : buildHomeworkView(
+              idx,
+              today: today,
+              tab: tab.value,
+              batchFilter: batchFilter.value,
+              subject: selectedSubject.value,
+              query: query,
+              matchIds: matchIds ?? const {},
+              localSubmitted: local.value.keys.toSet(),
+            ),
+      [idx, today, tab.value, batchFilter.value, selectedSubject.value, query, matchIds, local.value],
+    );
+    final batchById = useMemoized(() => {for (final b in idx?.batches ?? const <BatchLite>[]) b.id: b}, [idx]);
+    final filterKey = '${tab.value.name}:${batchFilter.value}:${selectedSubject.value}';
+    final paged = usePagedByIds<HomeworkItem>(
+      view.ids,
+      (ids) => loadHomeworkRows(uid, ids, batchById),
+      idOf: (h) => h.id,
+      // One cached first page per tab + filter: switching back repaints at once. Searches are not cached.
+      cacheKey: query.isEmpty ? 'student-homework:$uid:$filterKey' : null,
+      keys: [uid, filterKey, query],
+      enabled: idx != null && matchIds != null && view.ids.isNotEmpty,
+      decodeItem: (j) => HomeworkItem.fromJson(Map<String, dynamic>.from(j as Map)),
+      encodeItem: (h) => h.toJson(),
+    );
+
     final homework = useMemoized<List<HomeworkItem>>(() {
-      return (data.data ?? const []).map((h) {
+      return paged.items.map((h) {
         final ls = local.value[h.id];
         if (ls == null) return h;
         return h.withSubmission(Submission(
@@ -133,60 +150,43 @@ class StudentHomeworkScreen extends HookConsumerWidget {
           isFailed: !ls.pending,
         ));
       }).toList();
-    }, [data.data, local.value]);
+    }, [paged.items, local.value]);
 
-    final batches = useMemoized(() {
-      final m = <String, BatchLite>{};
-      for (final h in homework) {
-        if (h.batch != null) m[h.batch!.id] = h.batch!;
-      }
-      return m.values.toList();
-    }, [homework]);
+    final batches = view.batches;
+    final availableSubjects = view.subjects;
+    final pendingCount = view.pending;
+    final overdueCount = view.overdue;
+    final submittedCount = view.submitted;
+    final completionRate = view.completionRate;
 
-    final availableSubjects = useMemoized(() {
-      final set = <String>{};
-      for (final h in homework) {
-        final s = h.batch?.subject;
-        if (s != null && s.isNotEmpty) set.add(s.trim());
-      }
-      return set.toList()..sort();
-    }, [homework]);
-
-    bool isPending(HomeworkItem h) => isHomeworkPending(h.submission != null, h.dueDate, today);
-    bool isOverdue(HomeworkItem h) => isHomeworkOverdue(h.submission != null, h.dueDate, today);
-
-    final pendingCount = homework.where(isPending).length;
-    final overdueCount = homework.where(isOverdue).length;
-    final submittedCount = homework.where((h) => h.submission != null).length;
-    final completionRate = homework.isNotEmpty ? ((submittedCount / homework.length) * 100).round() : 0;
-
+    // Rows arrive in the display order of the index (sections in order of first appearance), so grouping
+    // the loaded rows gives the same sections as before; the next page only ever extends the last one.
     final sections = useMemoized<List<_Section>>(() {
-      final q = search.value.trim().toLowerCase();
-      final filtered = homework.where((h) {
-        if (batchFilter.value != 'all' && h.batchId != batchFilter.value) return false;
-        if (selectedSubject.value != 'all' && (h.batch?.subject?.toLowerCase().trim()) != selectedSubject.value.toLowerCase().trim()) return false;
-        if (q.isNotEmpty && ![h.title, h.description, h.batch?.name, h.batch?.subject].any((v) => (v ?? '').toLowerCase().contains(q))) return false;
-        if (tab.value == _Tab.pending) return isPending(h);
-        if (tab.value == _Tab.overdue) return isOverdue(h);
-        if (tab.value == _Tab.submitted) return h.submission != null;
-        return true;
-      });
       final groups = <String, List<HomeworkItem>>{};
-      for (final hw in filtered) {
-        var key = 'ASSIGNMENTS';
-        if (hw.submission != null) {
-          key = 'SUBMITTED & GRADED';
-        } else if (isOverdue(hw)) {
-          key = '⚠️ OVERDUE TASKS';
-        } else if (hw.dueDate == today) {
-          key = '⏰ DUE TODAY';
-        } else if (hw.dueDate != null && hw.dueDate!.isNotEmpty) {
-          key = 'DUE • ${fmtHomeworkDate(hw.dueDate!).toUpperCase()}';
-        }
-        (groups[key] ??= []).add(hw);
+      for (final hw in homework) {
+        (groups[homeworkSection(submitted: hw.submission != null, dueDate: hw.dueDate, today: today)] ??= []).add(hw);
       }
       return [for (final e in groups.entries) _Section(e.key, e.value)];
-    }, [homework, search.value, batchFilter.value, selectedSubject.value, tab.value, today]);
+    }, [homework, today]);
+
+    Future<void> refreshAll() => Future.wait([index.refresh(), paged.refresh()]);
+    // The latest pager for callbacks that finish after an upload: an older one would write back an older list.
+    final pagedRef = useRef(paged)..value = paged;
+
+    // A submission that just went through: the index and the card are patched in place (counts and section
+    // move at once, loaded pages stay), then the index is re-read in the background.
+    Future<void> markSubmitted(String homeworkId) async {
+      index.setData((prev) => prev == null ? prev : HomeworkIndex(batches: prev.batches, refs: prev.refs, submitted: {...prev.submitted, homeworkId}));
+      try {
+        final fresh = await loadHomeworkRows(uid, [homeworkId], batchById);
+        if (fresh.isNotEmpty && context.mounted) pagedRef.value.update((items) => [for (final h in items) h.id == homeworkId ? fresh.first : h]);
+      } catch (_) {
+        // The background re-read below (or the next refresh) brings the row.
+      }
+      if (context.mounted) await index.refetch();
+    }
+
+    onSynced.value = markSubmitted;
 
     Future<void> submitWith(String homeworkId, String fileUrl, [bool resubmit = false]) async {
       final hwTitle = homework.where((h) => h.id == homeworkId).firstOrNull?.title ?? 'assignment';
@@ -203,7 +203,7 @@ class StudentHomeworkScreen extends HookConsumerWidget {
       local.value = {...local.value}..remove(homeworkId);
       toast.success(resubmit ? 'Homework re-submitted successfully!' : 'Homework submitted successfully!');
       // The sheet pops on this future: awaiting the refetch would park it at "Uploading… 100%".
-      unawaited(data.refetch());
+      unawaited(markSubmitted(homeworkId));
     }
 
     void openSubmit(HomeworkItem hw) {
@@ -212,7 +212,8 @@ class StudentHomeworkScreen extends HookConsumerWidget {
         title: hw.title,
         batchName: hw.batch?.name,
         onConfirm: (file, onProgress) async {
-          final up = await uploadFile(file, UploadEntityType.homeworkSubmission, subPath: uid, options: UploadFileOptions(onProgress: (f, _, _) => onProgress(f)));
+          // A dropped connection mid-upload is tried once more before the student has to.
+          final up = await withRetry(() => uploadFile(file, UploadEntityType.homeworkSubmission, subPath: uid, options: UploadFileOptions(onProgress: (f, _, _) => onProgress(f))), retries: 1);
           await submitWith(hw.id, up.url);
         },
       );
@@ -233,7 +234,7 @@ class StudentHomeworkScreen extends HookConsumerWidget {
     void openView(HomeworkItem hw) => context.push('/student/homework/${hw.id}/view');
 
     final tabs = <({_Tab v, String label, int count, Color? color})>[
-      (v: _Tab.all, label: 'All', count: homework.length, color: null),
+      (v: _Tab.all, label: 'All', count: view.total, color: null),
       (v: _Tab.pending, label: 'Pending', count: pendingCount, color: const Color(0xFFF59E0B)),
       if (overdueCount > 0) (v: _Tab.overdue, label: 'Overdue', count: overdueCount, color: const Color(0xFFF43F5E)),
       (v: _Tab.submitted, label: 'Submitted', count: submittedCount, color: const Color(0xFF10B981)),
@@ -557,8 +558,12 @@ class StudentHomeworkScreen extends HookConsumerWidget {
     }
 
     Widget emptyComponent() {
-      if (data.loading && data.data == null) return const SkeletonList(count: 3, lines: 3);
-      if (data.error != null && data.data == null) return ErrorState(error: data.error, onRetry: data.refetch);
+      if (index.loading && idx == null) return const SkeletonList(count: 3, lines: 3);
+      if (index.error != null && idx == null) return ErrorState(error: index.error, onRetry: index.refetch);
+      // Search still on its way, or the first page of this tab.
+      if (matchIds == null) return found.error != null ? ErrorState(error: found.error, onRetry: found.refetch) : const SkeletonList(count: 3, lines: 3);
+      if (paged.error != null) return ErrorState(error: paged.error, onRetry: paged.refetch);
+      if (paged.loading) return const SkeletonList(count: 3, lines: 3);
       return Padding(
         padding: const EdgeInsets.symmetric(vertical: Spacing.md),
         child: DashedBorderBox(
@@ -610,13 +615,14 @@ class StudentHomeworkScreen extends HookConsumerWidget {
       }
       return out;
     }, [sections]);
-    final itemCount = 1 + (rows.isEmpty ? 1 : rows.length);
+    // Header, then either the empty / loading / error block or the rows and the "next page" footer.
+    final itemCount = 1 + (rows.isEmpty ? 1 : rows.length + 1);
 
     return AppScreen(
       scroll: false,
       padded: false,
       child: RefreshIndicator(
-        onRefresh: data.refresh,
+        onRefresh: refreshAll,
         color: c.primary,
         backgroundColor: c.card,
         child: ListView.separated(
@@ -630,6 +636,7 @@ class StudentHomeworkScreen extends HookConsumerWidget {
           itemBuilder: (_, i) {
             if (i == 0) return header();
             if (rows.isEmpty) return emptyComponent();
+            if (i > rows.length) return PagedFooter(data: paged);
             final row = rows[i - 1];
             if (row is _Section) {
               final color = row.title.contains('OVERDUE')

@@ -4,6 +4,9 @@ import { createAdminClient } from '@/lib/supabase/admin'
 import { sanitizeUUID } from '@/lib/sanitize'
 import { sendPushToUsers } from '@/lib/send-push'
 
+/** Google Drive calls can be slow under load; never beyond the plan limit. */
+export const maxDuration = 60
+
 type SubmitHomeworkBody = {
   homeworkId?: string
   fileUrl?: string

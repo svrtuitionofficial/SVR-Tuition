@@ -5,12 +5,15 @@
  * Both write in-app notifications and deliver push (Expo/Web) through send-push.
  */
 import { createAdminClient } from '@/lib/supabase/admin'
-import { sendPushToUser } from '@/lib/send-push'
+import { sendPushBatch } from '@/lib/send-push'
 import { getDaysAgoIST, getTodayIST } from '@/lib/date-utils'
+import { claimItems } from '@/lib/cron'
 
 type Db = any
 type QueryResult<T> = { data: T[] | null; error: { message: string } | null }
-type Delivery = { userId: string; title: string; message: string; link: string; type: 'payment' | 'announcement'; priority: 'normal' | 'high' }
+/** `claim`: idempotency key shared by a student's own and their parents' deliveries (scheduled runs only). */
+type Delivery = { userId: string; title: string; message: string; link: string; type: 'payment' | 'announcement'; priority: 'normal' | 'high'; claim: string }
+type DeliverOptions = { job?: string; period?: string; deadlineAt?: number }
 
 export const DUNNING_SETTING_KEY = 'fee_dunning'
 export type DunningConfig = { enabled: boolean; beforeDue: boolean; dueDay: boolean; overdueWeekly: boolean; lastRunDate?: string | null }
@@ -39,6 +42,8 @@ async function fetchAll<T>(build: (from: number, to: number) => PromiseLike<Quer
 const chunk = <T,>(list: T[], size: number): T[][] => Array.from({ length: Math.ceil(list.length / size) }, (_, i) => list.slice(i * size, i * size + size))
 const rupees = (paise: number) => `₹${Math.round(paise / 100).toLocaleString('en-IN')}`
 const dayDiff = (from: string, to: string) => Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400000)
+/** [iso] (YYYY-MM-DD) minus [days] calendar days. */
+const daysBefore = (iso: string, days: number) => new Date(Date.parse(`${iso}T00:00:00Z`) - days * 86400000).toISOString().slice(0, 10)
 const prettyDate = (iso: string) => { const [y, m, d] = iso.split('-').map(Number); return `${d} ${MONTHS[m - 1]} ${y}` }
 
 /** Active student names + parent ids that accept notifications. */
@@ -56,20 +61,41 @@ async function familyOf(client: Db, studentIds: string[]) {
   return { names, parents }
 }
 
-async function deliver(client: Db, items: Delivery[]): Promise<{ notifications: number; pushSent: number }> {
-  if (items.length === 0) return { notifications: 0, pushSent: 0 }
-  const now = new Date().toISOString()
-  const rows = items.map((r) => ({ user_id: r.userId, sender_id: null, sender_name: 'SVR Tuition', title: r.title, message: r.message.slice(0, 500), type: r.type, priority: r.priority, link: r.link, read: false, created_at: now }))
-  for (const part of chunk(rows, 500)) {
-    const { error } = await client.from('notifications').insert(part)
-    if (error) console.error('[engagement] notification insert failed:', error.message)
+/**
+ * Claims (scheduled runs), writes in-app rows and pushes in rounds of 100 students, stopping at [deadlineAt].
+ * A claimed student is never delivered again for the same (job, period, key): Vercel retries, overlapping runs
+ * and the next day's catch-up are idempotent.
+ */
+async function deliver(client: Db, items: Delivery[], opts: DeliverOptions = {}) {
+  const out = { notifications: 0, pushSent: 0, alreadySent: 0, remaining: 0, stoppedEarly: false }
+  if (items.length === 0) return out
+  const groups = new Map<string, Delivery[]>()
+  for (const item of items) groups.set(item.claim, [...(groups.get(item.claim) || []), item])
+  const keys = [...groups.keys()]
+  for (let i = 0; i < keys.length; i += 100) {
+    if (opts.deadlineAt !== undefined && Date.now() >= opts.deadlineAt) {
+      out.stoppedEarly = true
+      out.remaining = keys.length - i
+      break
+    }
+    const part = keys.slice(i, i + 100)
+    const claimed = opts.job ? await claimItems(client, opts.job, opts.period ?? 'all', part) : new Set(part)
+    out.alreadySent += part.length - claimed.size
+    const batch = part.filter((k) => claimed.has(k)).flatMap((k) => groups.get(k) || [])
+    if (!batch.length) continue
+    const now = new Date().toISOString()
+    const rows = batch.map((r) => ({ user_id: r.userId, sender_id: null, sender_name: 'SVR Tuition', title: r.title, message: r.message.slice(0, 500), type: r.type, priority: r.priority, link: r.link, read: false, created_at: now }))
+    for (const rowsPart of chunk(rows, 500)) {
+      const { error } = await client.from('notifications').insert(rowsPart)
+      if (error) console.error('[engagement] notification insert failed:', error.message)
+      else out.notifications += rowsPart.length
+    }
+    const results = await sendPushBatch(
+      batch.map((r) => ({ userId: r.userId, payload: { title: r.title, body: r.message, url: r.link, tag: `${r.type}-${r.userId}`, requireInteraction: r.priority === 'high' } }))
+    )
+    out.pushSent += results.filter((x) => x.success).length
   }
-  let pushSent = 0
-  for (const part of chunk(items, 10)) {
-    const results = await Promise.all(part.map((r) => sendPushToUser(r.userId, { title: r.title, body: r.message, url: r.link, tag: `${r.type}-${r.userId}`, requireInteraction: r.priority === 'high' })))
-    pushSent += results.filter((x) => x.success).length
-  }
-  return { notifications: rows.length, pushSent }
+  return out
 }
 
 // ---------------------------------------------------------------------------
@@ -88,7 +114,7 @@ export async function getDunningConfig(client: Db = db()): Promise<DunningConfig
  * Scheduled mode fires each stage on its exact day (T-3, T-0, every 7th overdue day) so a daily run never repeats.
  * Manual mode (admin "Run now") reminds everyone currently inside any stage window.
  */
-export async function runFeeDunning({ manual = false }: { manual?: boolean } = {}) {
+export async function runFeeDunning({ manual = false, deadlineAt }: { manual?: boolean; deadlineAt?: number } = {}) {
   const client = db()
   const cfg = await getDunningConfig(client)
   const today = getTodayIST()
@@ -96,24 +122,30 @@ export async function runFeeDunning({ manual = false }: { manual?: boolean } = {
   if (!manual && cfg.lastRunDate === today) return { success: true, skipped: true, reason: 'Fee reminders already ran today.' }
 
   const pending = await fetchAll<PendingPayment>((f, t) => client.from('payments').select('id, student_id, amount, month, year, due_date').eq('status', 'pending').range(f, t))
-  const byStudent = new Map<string, { stage: Stage; diff: number; total: number; payId: string; label: string; due: string; ids: string[] }>()
+  const byStudent = new Map<string, { stage: Stage; diff: number; total: number; payId: string; label: string; due: string; ids: string[]; trigger: string }>()
   for (const p of pending) {
     const due = p.due_date?.slice(0, 10) || (p.year && p.month ? `${p.year}-${String(p.month).padStart(2, '0')}-${DEADLINE_DAY}` : null)
     if (!due) continue
     const diff = dayDiff(today, due) // days until due; negative = overdue
     // Days since the last automatic run (1 normally): a missed cron day still fires the stage it skipped.
     const gap = Math.min(7, Math.max(1, cfg.lastRunDate ? dayDiff(cfg.lastRunDate, today) : 1))
-    const hitSince = (pred: (d: number) => boolean) => Array.from({ length: gap }, (_, k) => diff + k).some(pred)
-    const remind = manual
-      ? diff <= 3
-      : (cfg.beforeDue && hitSince((d) => d === 3)) || (cfg.dueDay && hitSince((d) => d === 0)) || (cfg.overdueWeekly && hitSince((d) => d < 0 && -d % 7 === 0))
+    // k = how many days ago the stage fired (0 = today); the firing day names the reminder for the idempotency claim.
+    const firedDaysAgo = (pred: (d: number) => boolean) => Array.from({ length: gap }, (_, k) => k).find((k) => pred(diff + k))
+    const fired = [
+      cfg.beforeDue ? firedDaysAgo((d) => d === 3) : undefined,
+      cfg.dueDay ? firedDaysAgo((d) => d === 0) : undefined,
+      cfg.overdueWeekly ? firedDaysAgo((d) => d < 0 && -d % 7 === 0) : undefined,
+    ].filter((k): k is number => k !== undefined)
+    const remind = manual ? diff <= 3 : fired.length > 0
     if (!remind) continue
+    const trigger = manual ? today : daysBefore(today, Math.min(...fired))
     const stage: Stage = diff < 0 ? 'overdue' : diff === 0 ? 'due' : 'upcoming'
     const label = p.month && p.year ? `${MONTHS[p.month - 1]} ${p.year}` : 'tuition fee'
     const cur = byStudent.get(p.student_id)
-    if (!cur) { byStudent.set(p.student_id, { stage, diff, total: p.amount, payId: p.id, label, due, ids: [p.id] }); continue }
+    if (!cur) { byStudent.set(p.student_id, { stage, diff, total: p.amount, payId: p.id, label, due, ids: [p.id], trigger }); continue }
     cur.total += p.amount
     cur.ids.push(p.id)
+    if (trigger > cur.trigger) cur.trigger = trigger
     if (RANK[stage] > RANK[cur.stage] || (stage === cur.stage && diff < cur.diff)) Object.assign(cur, { stage, diff, payId: p.id, label, due })
   }
 
@@ -126,21 +158,24 @@ export async function runFeeDunning({ manual = false }: { manual?: boolean } = {
     if (!name) continue // inactive / deleted student
     counts[r.stage]++
     remindedIds.push(...r.ids)
+    const claim = `${studentId}:${r.trigger}`
     const title = r.stage === 'upcoming' ? `Fee due in ${r.diff} day${r.diff === 1 ? '' : 's'}` : r.stage === 'due' ? 'Fee due today' : `Fee overdue by ${-r.diff} days`
     const when = r.stage === 'upcoming' ? `is due on ${prettyDate(r.due)}` : r.stage === 'due' ? 'is due today' : `was due on ${prettyDate(r.due)}`
     const payHint = 'Tap to pay instantly via UPI (GPay / PhonePe / Paytm).'
     const priority = r.stage === 'upcoming' ? 'normal' : 'high'
-    items.push({ userId: studentId, title, message: `Your fee of ${rupees(r.total)} for ${r.label} ${when}. ${payHint}`, link: `/student/payments?pay=${r.payId}`, type: 'payment', priority })
+    items.push({ userId: studentId, title, message: `Your fee of ${rupees(r.total)} for ${r.label} ${when}. ${payHint}`, link: `/student/payments?pay=${r.payId}`, type: 'payment', priority, claim })
     for (const parentId of parents.get(studentId) || []) {
-      items.push({ userId: parentId, title, message: `${name}'s fee of ${rupees(r.total)} for ${r.label} ${when}. ${payHint}`, link: '/parent/payments', type: 'payment', priority })
+      items.push({ userId: parentId, title, message: `${name}'s fee of ${rupees(r.total)} for ${r.label} ${when}. ${payHint}`, link: '/parent/payments', type: 'payment', priority, claim })
     }
   }
 
-  const delivered = await deliver(client, items)
+  const delivered = await deliver(client, items, manual ? { deadlineAt } : { job: 'fee-dunning', deadlineAt })
   for (const ids of chunk(remindedIds, 200)) {
     await client.from('payments').update({ reminder_sent_at: new Date().toISOString() }).in('id', ids)
   }
-  if (!manual) {
+  // Cut short by the time budget: keep the old lastRunDate so the next run's gap covers today's stages (the claims
+  // skip the students already reminded).
+  if (!manual && !delivered.stoppedEarly) {
     await client.from('chat_settings').upsert({ setting_key: DUNNING_SETTING_KEY, setting_value: { ...cfg, lastRunDate: today }, updated_at: new Date().toISOString() }, { onConflict: 'setting_key' })
   }
   return { success: true, manual, studentsReminded: counts.upcoming + counts.due + counts.overdue, stages: counts, ...delivered }
@@ -151,7 +186,7 @@ export async function runFeeDunning({ manual = false }: { manual?: boolean } = {
 // ---------------------------------------------------------------------------
 type MarkRow = { student_id: string; score: number; remarks: string | null; exams: { name: string; total_marks: number } | { name: string; total_marks: number }[] | null }
 
-export async function runWeeklyDigest() {
+export async function runWeeklyDigest({ deadlineAt, scheduled = false }: { deadlineAt?: number; scheduled?: boolean } = {}) {
   const client = db()
   const today = getTodayIST()
   const from = getDaysAgoIST(6) // 7 calendar days including today
@@ -200,12 +235,12 @@ export async function runWeeklyDigest() {
       `Fees: ${fee > 0 ? `${rupees(fee)} due` : 'Clear (no dues)'}`,
       note ? `Teacher note: "${note.slice(0, 120)}"` : null,
     ].filter(Boolean).join('\n')
-    items.push({ userId: studentId, title: 'Your weekly progress', message: lines, link: '/student', type: 'announcement', priority: 'normal' })
+    items.push({ userId: studentId, title: 'Your weekly progress', message: lines, link: '/student', type: 'announcement', priority: 'normal', claim: studentId })
     for (const parentId of parents.get(studentId) || []) {
-      items.push({ userId: parentId, title: `Weekly progress: ${name}`, message: lines, link: '/parent', type: 'announcement', priority: 'normal' })
+      items.push({ userId: parentId, title: `Weekly progress: ${name}`, message: lines, link: '/parent', type: 'announcement', priority: 'normal', claim: studentId })
     }
   }
 
-  const delivered = await deliver(client, items)
+  const delivered = await deliver(client, items, scheduled ? { job: 'weekly-digest', period: today, deadlineAt } : { deadlineAt })
   return { success: true, students: names.size, ...delivered }
 }

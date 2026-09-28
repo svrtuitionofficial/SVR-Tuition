@@ -17,6 +17,7 @@ import '../../navigation/router.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
 import 'components/batch_message_sheet.dart';
+import 'components/today_board.dart';
 
 typedef _Row = Map<String, dynamic>;
 
@@ -123,27 +124,32 @@ class TutorDashboardScreen extends HookConsumerWidget {
         var totalStudents = 0, pendingReviews = 0, weekAttendance = 0, feeCollectedByMe = 0;
         var feeDue = <String>[];
         final absentStreaks = <_Streak>[];
+        Future<_Row?>? ownTimingF;
         if (batchIds.isNotEmpty) {
           final now = getISTDateParts(DateTime.now());
-          final results = await Future.wait<Object?>([
+          // Everything keyed only by batch runs in this wave, including the 3-week attendance for streaks (it used to
+          // wait for the roster). Counts are head-style: `limit(1)` + exact count returns the total, not every row.
+          final (enr, pending, week, recent) = await (
             _or<List<_Row>>(supabase.from('enrollments').select('student_id').inFilter('batch_id', batchIds).eq('is_active', true), const []),
             // "Pending review" = no grade, same as the submissions screens: NULL or a legacy empty string.
-            _or<int?>(supabase.from('homework_submissions').select('id, grade, homework:homework_id!inner(batch_id)').or('grade.is.null,grade.eq.').inFilter('homework.batch_id', batchIds).count(CountOption.exact).then((r) => r.count), null),
-            _or<int?>(supabase.from('attendance').select('id').inFilter('batch_id', batchIds).gte('date', getStartOfWeekIST()).count(CountOption.exact).then((r) => r.count), null),
-          ]);
-          final enr = results[0] as List<_Row>;
+            _or<int?>(supabase.from('homework_submissions').select('id, homework:homework_id!inner(batch_id)').or('grade.is.null,grade.eq.').inFilter('homework.batch_id', batchIds).limit(1).count(CountOption.exact).then((r) => r.count), null),
+            _or<int?>(supabase.from('attendance').count(CountOption.exact).inFilter('batch_id', batchIds).gte('date', getStartOfWeekIST()), null),
+            _or<List<_Row>>(supabase.from('attendance').select('student_id, date, status').inFilter('batch_id', batchIds).gte('date', getDaysAgoIST(21)).order('date', ascending: false), const []),
+          ).wait;
+          // No centre-wide row: look for this tutor's own batch row alongside the digest wave, not after it.
+          if (await centreTimingF == null) {
+            ownTimingF = _or<List<_Row>>(supabase.from('tuition_timings').select().eq('date', todayIso).inFilter('batch_id', batchIds).limit(1), const []).then((r) => r.firstOrNull);
+          }
           final studentIds = enr.map((r) => (r['student_id'] ?? '').toString()).toSet().toList();
           totalStudents = studentIds.length;
-          pendingReviews = (results[1] as int?) ?? 0;
-          weekAttendance = (results[2] as int?) ?? 0;
+          pendingReviews = pending ?? 0;
+          weekAttendance = week ?? 0;
           if (studentIds.isNotEmpty) {
-            // Digest inputs: this month's fees (tutor RLS policy) and last 3 weeks of attendance for absentee streaks.
-            final r2 = await Future.wait<List<_Row>>([
-              _or(supabase.from('payments').select('student_id, amount, status, paid_by').inFilter('student_id', studentIds).eq('month', now.month).eq('year', now.year), const []),
-              _or(supabase.from('attendance').select('student_id, date, status').inFilter('batch_id', batchIds).gte('date', getDaysAgoIST(21)).order('date', ascending: false), const []),
-              _or(supabase.from('profiles').select('id, full_name, email').inFilter('id', studentIds), const []),
-            ]);
-            final pay = r2[0], recent = r2[1], names = r2[2];
+            // Digest inputs: this month's fees (tutor RLS policy) and names.
+            final (pay, names) = await (
+              _or<List<_Row>>(supabase.from('payments').select('student_id, amount, status, paid_by').inFilter('student_id', studentIds).eq('month', now.month).eq('year', now.year), const []),
+              _or<List<_Row>>(supabase.from('profiles').select('id, full_name, email').inFilter('id', studentIds), const []),
+            ).wait;
             final nameOf = {for (final p in names) (p['id'] ?? '').toString(): ((p['full_name'] as String?)?.isNotEmpty == true ? p['full_name'] as String : (p['email'] ?? '').toString())};
             final paidSet = <String>{};
             for (final p in pay) {
@@ -177,11 +183,7 @@ class TutorDashboardScreen extends HookConsumerWidget {
         }
         // Centre-wide row first; a tutor whose centre has no general row but whose batch has its own
         // schedule was shown "Not Scheduled (Default)".
-        var todayRaw = await centreTimingF;
-        if (todayRaw == null && batchIds.isNotEmpty) {
-          final own = await _or<List<_Row>>(supabase.from('tuition_timings').select().eq('date', todayIso).inFilter('batch_id', batchIds).limit(1), const []);
-          todayRaw = own.firstOrNull;
-        }
+        final todayRaw = await centreTimingF ?? await ownTimingF;
         final p = getISTDateParts(DateTime.now());
         final todayName = const ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'][DateTime.utc(p.year, p.month, p.day, 12).weekday % 7];
         final todayBatches = <_TodayBatch>[];
@@ -230,6 +232,8 @@ class TutorDashboardScreen extends HookConsumerWidget {
     final quickActions = <_Action>[
       _Action('Tuition Timings', 'Daily Morning/Evening', LucideIcons.clock, Palette.emerald[600]!, () => context.push('/tutor/timings')),
       _Action('Attendance Register', 'Daily tracking', LucideIcons.clipboardCheck, Palette.blue[600]!, () => context.push('/tutor/attendance')),
+      _Action('Monthly Register', 'Month grid · PDF / CSV', LucideIcons.table, Palette.blue[600]!, () => context.push('/tutor/attendance-register')),
+      _Action('My Students', 'Directory · call · notify', LucideIcons.users, Palette.indigo[600]!, () => context.push('/tutor/students')),
       _Action('Collect Fees', 'Cash / GPay entry', LucideIcons.indianRupee, Palette.green[600]!, () => context.push('/tutor/fees')),
       _Action('Class Materials', 'Share notes & PDFs', LucideIcons.folderUp, Palette.teal[600]!, () => context.push('/tutor/materials')),
       _Action('Publish Test', 'Share assessments', LucideIcons.fileText, Palette.cyan[600]!, () => context.push('/tutor/test-papers/upload')),
@@ -237,6 +241,7 @@ class TutorDashboardScreen extends HookConsumerWidget {
       _Action('Student Messages', 'Communication', LucideIcons.messageSquare, Palette.amber[600]!, () => context.go('/tutor/chat')),
       _Action('Quiz Builder', 'Publish timed quizzes', LucideIcons.listChecks, Palette.violet[600]!, () => context.push('/tutor/quiz-builder')),
       _Action('Doubt Desk', openDoubts != 0 ? '$openDoubts open' : 'Answer doubts', LucideIcons.messageCircleQuestionMark, Palette.teal[600]!, () => context.pushShared('doubts')),
+      _Action('Announcements', 'Send · see history', LucideIcons.bellRing, Palette.rose[600]!, () => context.push('/tutor/announcements')),
       _Action('Message Batch', 'Batch broadcast', LucideIcons.megaphone, Palette.pink[600]!, () {
         if (activeBatches.isEmpty) {
           toast.error('No active batches found');
@@ -320,9 +325,11 @@ class TutorDashboardScreen extends HookConsumerWidget {
           else if (q.error != null && data == null)
             ErrorState(error: q.error, onRetry: q.refetch)
           else if (data != null) ...[
+            // What needs doing before the next class; loads on its own so the dashboard never waits for it.
+            TutorTodayBoard(uid: uid, openDoubts: openDoubts, homeworkToGrade: pendingReviews),
             StatGrid(children: [
-              StatTile(label: 'My Batches', value: activeBatches.length, icon: Icon(LucideIcons.calendar, size: 20, color: Palette.slate[600]), color: Palette.slate[600], sub: '${todayBatches.length} today'),
-              StatTile(label: 'Total Students', value: totalStudents, icon: Icon(LucideIcons.users, size: 20, color: tutor.primary), color: tutor.primary, sub: 'Across assigned batches'),
+              StatTile(label: 'My Batches', value: activeBatches.length, icon: Icon(LucideIcons.calendar, size: 20, color: Palette.slate[600]), color: Palette.slate[600], sub: '${todayBatches.length} today', onTap: () => context.push('/tutor/batches')),
+              StatTile(label: 'Total Students', value: totalStudents, icon: Icon(LucideIcons.users, size: 20, color: tutor.primary), color: tutor.primary, sub: 'Across assigned batches', onTap: () => context.push('/tutor/students')),
               StatTile(
                 label: "Today's Classes",
                 value: todayBatches.length,

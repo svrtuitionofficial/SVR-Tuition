@@ -136,3 +136,50 @@ export async function sendPaymentReminderEmail(input: PaymentReminderEmailInput)
     throw new Error(`Mail server did not accept recipient ${input.to}. Rejected: ${rejectedLabel}.`)
   }
 }
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i
+const PLACEHOLDER_DOMAINS = /(^|\.)(example\.(com|org|net)|invalid|test|local|localhost|placeholder\.[a-z]+)$/i
+const PLACEHOLDER_USERS = /^(no-?email|noreply|no-reply|none|na|test|dummy|placeholder)\d*$/i
+
+/** Real, mailable addresses only: skips blanks, typos and placeholder accounts created without an email. */
+export function isDeliverableEmail(email: string | null | undefined): boolean {
+  const e = (email ?? '').trim()
+  if (!EMAIL_RE.test(e)) return false
+  const [user, domain] = e.toLowerCase().split('@')
+  return !PLACEHOLDER_DOMAINS.test(domain) && !PLACEHOLDER_USERS.test(user)
+}
+
+/** Trimmed, lower-cased, deliverable, first occurrence wins. */
+export function dedupeRecipients(emails: Array<string | null | undefined>): string[] {
+  const out: string[] = []
+  for (const raw of emails) {
+    const e = (raw ?? '').trim().toLowerCase()
+    if (isDeliverableEmail(e) && !out.includes(e)) out.push(e)
+  }
+  return out
+}
+
+const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!)
+
+/** Plain notice (announcements, late-arrival alerts) from the same Gmail account; the body is escaped. */
+export async function sendNoticeEmail(input: { to: string; subject: string; text: string; appUrl?: string | null }): Promise<void> {
+  const from = getMailerUser()
+  const paragraphs = input.text.split(/\n{2,}/).map((p) => `<p>${escapeHtml(p).replace(/\n/g, '<br />')}</p>`).join('')
+  const button = input.appUrl
+    ? `<p><a href="${escapeHtml(input.appUrl)}" style="display:inline-block;padding:10px 14px;background:#2563eb;color:#ffffff;text-decoration:none;border-radius:6px;">Open SVR Tuition</a></p>`
+    : ''
+  await getTransporter().sendMail({
+    from: `SVR Tuition <${from}>`,
+    to: input.to,
+    subject: input.subject.slice(0, 150),
+    text: [input.text, '', input.appUrl ? `Open the app: ${input.appUrl}` : null, 'SVR Tuition Team'].filter((l) => l !== null).join('\n'),
+    html: `<div style="font-family: Arial, sans-serif; line-height: 1.6; color: #1f2937;">${paragraphs}${button}<p>Thank you,<br />SVR Tuition Team</p></div>`,
+  })
+}
+
+/** Gmail's "Daily user sending limit exceeded" (550 5.4.5) and friends: stop the run, retry tomorrow. */
+export function isDailyLimitError(error: unknown): boolean {
+  const e = error as { responseCode?: number; response?: string; message?: string } | null
+  const text = `${e?.response ?? ''} ${e?.message ?? ''}`.toLowerCase()
+  return /5\.4\.5|daily user sending limit|sending limit exceeded|quota exceeded|too many messages/.test(text) || (e?.responseCode === 421 && /limit|quota/.test(text))
+}

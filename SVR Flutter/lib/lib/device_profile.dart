@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:battery_plus/battery_plus.dart';
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
@@ -103,6 +104,9 @@ class PerfBudget {
   final bool prefetch;
   /// Payload size above which JSON decoding moves to an isolate.
   final int isolateJsonThresholdBytes;
+  /// API + Supabase REST requests in flight at once (lib/core/request_gate.dart). Dart's HTTP/1.1 client opens a
+  /// TCP+TLS connection per concurrent request, so a 10-query dashboard on a 2G Android Go phone is 10 handshakes.
+  final int requestConcurrency;
 
   const PerfBudget({
     required this.level,
@@ -122,6 +126,7 @@ class PerfBudget {
     required this.presenceBroadcast,
     required this.prefetch,
     required this.isolateJsonThresholdBytes,
+    this.requestConcurrency = 6,
   });
 
   factory PerfBudget.forLevel(PerfLevel level, {bool reduceMotion = false, double refreshRate = 60}) {
@@ -131,9 +136,9 @@ class PerfBudget {
       case PerfLevel.high:
         return PerfBudget(level: level, motionScale: reduceMotion ? 0 : 1, staggerLimit: 24, decorativeMotion: !reduceMotion, shadows: true, ripples: true, haptics: true, imageCacheBytes: 120 << 20, imageCacheEntries: 1000, imageDecodeScale: 2, listPageSize: 60, listCacheExtent: 800, downloadConcurrency: 6, realtimeEventsPerSecond: 15, presenceBroadcast: true, prefetch: true, isolateJsonThresholdBytes: 128 << 10);
       case PerfLevel.balanced:
-        return PerfBudget(level: level, motionScale: reduceMotion ? 0 : 0.8, staggerLimit: 12, decorativeMotion: !reduceMotion, shadows: true, ripples: true, haptics: true, imageCacheBytes: 60 << 20, imageCacheEntries: 500, imageDecodeScale: 1.5, listPageSize: 40, listCacheExtent: 500, downloadConcurrency: 4, realtimeEventsPerSecond: 10, presenceBroadcast: true, prefetch: false, isolateJsonThresholdBytes: 64 << 10);
+        return PerfBudget(level: level, motionScale: reduceMotion ? 0 : 0.8, staggerLimit: 12, decorativeMotion: !reduceMotion, shadows: true, ripples: true, haptics: true, imageCacheBytes: 60 << 20, imageCacheEntries: 500, imageDecodeScale: 1.5, listPageSize: 40, listCacheExtent: 500, downloadConcurrency: 4, realtimeEventsPerSecond: 10, presenceBroadcast: true, prefetch: false, isolateJsonThresholdBytes: 64 << 10, requestConcurrency: 4);
       case PerfLevel.lite:
-        return PerfBudget(level: level, motionScale: reduceMotion ? 0 : 0.55, staggerLimit: 5, decorativeMotion: false, shadows: false, ripples: false, haptics: true, imageCacheBytes: 24 << 20, imageCacheEntries: 150, imageDecodeScale: 1, listPageSize: 20, listCacheExtent: 250, downloadConcurrency: 2, realtimeEventsPerSecond: 5, presenceBroadcast: false, prefetch: false, isolateJsonThresholdBytes: 32 << 10);
+        return PerfBudget(level: level, motionScale: reduceMotion ? 0 : 0.55, staggerLimit: 5, decorativeMotion: false, shadows: false, ripples: false, haptics: true, imageCacheBytes: 24 << 20, imageCacheEntries: 150, imageDecodeScale: 1, listPageSize: 20, listCacheExtent: 250, downloadConcurrency: 2, realtimeEventsPerSecond: 5, presenceBroadcast: false, prefetch: false, isolateJsonThresholdBytes: 32 << 10, requestConcurrency: 3);
     }
   }
 }
@@ -235,8 +240,31 @@ final perfProvider = Provider<PerfBudget>((ref) {
   final b = ref.watch(deviceProfileProvider).budget;
   _profile = ref.read(deviceProfileProvider);
   applyImageCacheBudget();
+  unawaited(applyRefreshRatePolicy(_profile));
   return b;
 });
+
+/// 90/120 Hz panels often run an app at 60 Hz unless its window asks for a faster mode. Flagship budgets get the
+/// fastest mode (premium scrolling and transitions); balanced/lite phones and battery saver keep the system default,
+/// which is also what saves battery on those phones.
+bool wantsHighRefreshRate(DeviceProfile p) => !p.batterySaver && (p.level == PerfLevel.ultra || p.level == PerfLevel.high);
+
+const _displayChannel = MethodChannel('svr/display');
+bool? _highRefreshApplied;
+
+/// Applies [wantsHighRefreshRate] through MainActivity (Android only; iOS ProMotion is opted in by Info.plist
+/// `CADisableMinimumFrameDurationOnPhone`). Idempotent: re-run whenever the live profile changes.
+Future<void> applyRefreshRatePolicy(DeviceProfile p) async {
+  if (!Platform.isAndroid) return;
+  final want = wantsHighRefreshRate(p);
+  if (_highRefreshApplied == want) return;
+  _highRefreshApplied = want;
+  try {
+    await _displayChannel.invokeMethod<double>('setHighRefreshRate', want);
+  } catch (_) {
+    _highRefreshApplied = null; // engine not attached yet / older build: retried on the next profile change
+  }
+}
 
 /// Window size class (Material 3): compact < 600 dp, medium < 840 dp, expanded ≥ 840 dp.
 enum WindowClass { compact, medium, expanded }

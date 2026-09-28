@@ -9,10 +9,12 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../../auth/auth_provider.dart';
 import '../../core/api.dart';
 import '../../hooks/use_async_data.dart';
+import '../../hooks/use_windowed.dart';
 import '../../lib/downloads.dart';
 import '../../lib/files.dart';
 import '../../lib/pool.dart';
 import '../../shell/role_shell.dart';
+import '../../lib/device_profile.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
 import 'question_papers/folder_contents.dart';
@@ -25,6 +27,7 @@ class StudentQuestionPapersScreen extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final shadows = ref.watch(perfProvider.select((p) => p.shadows));
     final c = ref.watch(colorsProvider);
     final isDark = ref.watch(isDarkProvider);
     final toast = ref.read(toastProvider);
@@ -66,6 +69,8 @@ class StudentQuestionPapersScreen extends HookConsumerWidget {
       () => (roots.data ?? const <RootFolder>[]).where((f) => q.isEmpty || f.name.toLowerCase().contains(q) || (f.description ?? '').toLowerCase().contains(q)).toList(),
       [roots.data, q],
     );
+    // Assigned collections are few, but nothing caps them: a page of cards at a time.
+    final rootWindow = useWindowed(rootList);
     final subfolders = useMemoized(() => (contents.data?.folders ?? const <DriveFolder>[]).where((f) => q.isEmpty || f.name.toLowerCase().contains(q)).toList(), [contents.data, q]);
     final files = useMemoized(() => (contents.data?.files ?? const <DriveFile>[]).where((f) => q.isEmpty || f.name.toLowerCase().contains(q)).toList(), [contents.data, q]);
 
@@ -193,7 +198,7 @@ class StudentQuestionPapersScreen extends HookConsumerWidget {
                     ? (isDark ? const Color.fromRGBO(245, 158, 11, 0.35) : Palette.amber[200]!)
                     : (isDark ? const Color.fromRGBO(59, 130, 246, 0.35) : Palette.blue[200]!),
               ),
-              boxShadow: Shadows.card,
+              boxShadow: shadows ? Shadows.card : null,
             ),
             alignment: Alignment.center,
             child: isSubfolder ? subfolderSvg(28) : miniFolderSvg(30),
@@ -360,7 +365,7 @@ class StudentQuestionPapersScreen extends HookConsumerWidget {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             spacing: Spacing.md,
             children: [
-              for (final f in rootList)
+              for (final f in rootWindow.visible)
                 Tap(
                   key: ValueKey(f.driveFolderId),
                   onTap: () => crumbs.value = [Crumb(f.driveFolderId, f.name)],
@@ -379,7 +384,7 @@ class StudentQuestionPapersScreen extends HookConsumerWidget {
                             color: isDark ? const Color.fromRGBO(59, 130, 246, 0.14) : const Color(0xffeff6ff),
                             borderRadius: BorderRadius.circular(15),
                             border: Border.all(color: isDark ? const Color.fromRGBO(59, 130, 246, 0.3) : Palette.blue[200]!),
-                            boxShadow: Shadows.card,
+                            boxShadow: shadows ? Shadows.card : null,
                           ),
                           alignment: Alignment.center,
                           child: miniFolderSvg(28),
@@ -419,6 +424,7 @@ class StudentQuestionPapersScreen extends HookConsumerWidget {
                     ),
                   ),
                 ),
+              ShowMore(remaining: rootWindow.remaining, pageSize: rootWindow.pageSize, onTap: rootWindow.showMore),
             ],
           ),
         );

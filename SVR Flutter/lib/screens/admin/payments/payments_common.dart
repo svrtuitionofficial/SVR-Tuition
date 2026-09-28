@@ -3,6 +3,8 @@ library;
 
 import 'package:flutter/material.dart';
 
+import '../../../core/api.dart';
+import '../../../core/supabase.dart';
 import '../../../lib/tuition_dues.dart';
 import '../../../models/payment.dart';
 import '../../../models/profile.dart';
@@ -39,6 +41,30 @@ String decodeHtml(String? s) => (s ?? '')
 const presetAmounts = [500, 1000, 1500, 2000, 2500, 3000];
 
 const statusTone = <String, BadgeTone>{'paid': BadgeTone.success, 'pending': BadgeTone.warning, 'failed': BadgeTone.destructive};
+
+/// Payment columns the admin payment views use (payments.* minus the Stripe / overdue-job bookkeeping columns).
+const adminPaymentColumns =
+    'id, student_id, amount, currency, payment_method, transaction_id, status, description, month, year, due_date, paid_at, waived_by, waived_at, waived_reason, paid_by, reference_id, verified_by, verified_at, notes, proof_url, created_at';
+
+/// Approve ('paid') or reject ('failed') a submitted payment through the API (event log + notifications).
+/// Only an unreachable network falls back to a direct write: a 400/403/429 means the write was rejected, and
+/// writing straight to Supabase would skip event logging and tell the admin nothing.
+Future<void> setPaymentVerification(Payment p, String newStatus) async {
+  try {
+    await api<dynamic>('/api/payments/record', method: 'PATCH', body: {'paymentId': p.id, 'status': newStatus});
+  } catch (apiErr) {
+    if (!isNetworkError(apiErr)) rethrow;
+    final adminUid = supabase.auth.currentUser?.id;
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    final update = <String, dynamic>{'status': newStatus, 'updated_at': nowIso};
+    if (newStatus == 'paid') {
+      update['verified_by'] = adminUid;
+      update['verified_at'] = nowIso;
+      if (!nz(p.paidAt)) update['paid_at'] = nowIso;
+    }
+    await supabase.from('payments').update(update).eq('id', p.id);
+  }
+}
 
 class StudentDuesItem {
   final Profile student;

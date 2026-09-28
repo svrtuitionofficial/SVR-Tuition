@@ -3,6 +3,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../../hooks/use_layout.dart';
+import '../../../lib/device_profile.dart';
 import '../../../theme/theme.dart';
 import '../../../ui/ui.dart';
 import '../question_papers/illustrations.dart';
@@ -28,6 +29,7 @@ class PaperCard extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final shadows = ref.watch(perfProvider.select((p) => p.shadows));
     final c = ref.watch(colorsProvider);
     final isDark = ref.watch(isDarkProvider);
     final p = paper;
@@ -77,7 +79,7 @@ class PaperCard extends ConsumerWidget {
 
     Widget cell({required Color bg, required Color border, required Widget head, required Widget action}) => Container(
           padding: const EdgeInsets.all(Spacing.sm + 2),
-          decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(Radii.xl), border: Border.all(color: border), boxShadow: Shadows.card),
+          decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(Radii.xl), border: Border.all(color: border), boxShadow: shadows ? Shadows.card : null),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -102,7 +104,10 @@ class PaperCard extends ConsumerWidget {
           ],
         );
 
-    return GlowCard(
+    // Entrance scaled by the device budget; `once` keeps a card that scrolls back into view still.
+    return Reveal(
+      once: 'paper-${paper.id}',
+      child: GlowCard(
       color: c.card,
       borderColor: isDark ? c.cardBorder : Palette.slate[200]!,
       orbs: [AmbientOrb(color: tuition ? Palette.amber[500]! : Palette.purple[500]!, opacity: isDark ? 0.12 : 0.06, size: 120, top: -20, right: -20)],
@@ -270,6 +275,7 @@ class PaperCard extends ConsumerWidget {
             ),
           ),
         ],
+      ),
       ),
     );
   }

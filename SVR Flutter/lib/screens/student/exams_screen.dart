@@ -3,6 +3,7 @@ import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestFilterBuilder;
 
 import '../../auth/auth_provider.dart';
 import '../../core/supabase.dart';
@@ -16,16 +17,28 @@ import '../../theme/theme.dart';
 import '../../ui/ui.dart';
 import '../../lib/my_batches.dart';
 
+// Built once, not per exam row per rebuild.
+final _fmtLong = DateFormat('EEE, MMM d, y');
+final _fmtShort = DateFormat('MMM d, y');
+
 Future<List<Exam>> _loadExams(String uid) async {
   final enr = await studentEnrollmentRows(uid);
   final ids = enr.map((e) => e['batch_id'].toString()).toList();
   if (ids.isEmpty) return const [];
-  final [b, e] = await Future.wait([
-    supabase.from('batches').select('*').inFilter('id', ids),
-    supabase.from('exams').select('*').inFilter('batch_id', ids).order('exam_date', ascending: true),
+  // Upcoming in full; past only as deep as the screen shows (newest 10 for each filter), instead of every exam
+  // the batches ever had. The batch name/subject is an embed rather than a second query.
+  final today = getTodayIST();
+  const cols = 'id, name, description, batch_id, category, exam_date, start_time, end_time, total_marks, created_at, batch:batches(name, subject)';
+  PostgrestFilterBuilder<List<Map<String, dynamic>>> q() => supabase.from('exams').select(cols).inFilter('batch_id', ids);
+  final parts = await Future.wait([
+    q().gte('exam_date', today).order('exam_date', ascending: true),
+    q().lt('exam_date', today).order('exam_date', ascending: false).limit(10),
+    q().lt('exam_date', today).eq('category', 'school').order('exam_date', ascending: false).limit(10),
+    q().lt('exam_date', today).or('category.is.null,category.eq.tuition').order('exam_date', ascending: false).limit(10),
   ]);
-  final bm = {for (final x in b) x['id'].toString(): x};
-  return e.map((x) => Exam.fromJson({...x, 'batch': ?bm[x['batch_id'].toString()]})).toList();
+  final seen = <String>{};
+  final rows = [for (final part in parts) ...part.where((x) => seen.add(x['id'].toString()))]..sort((x, y) => (x['exam_date'] ?? '').toString().compareTo((y['exam_date'] ?? '').toString()));
+  return rows.map(Exam.fromJson).toList();
 }
 
 DateTime _date(String ymd) => DateTime.tryParse(ymd) ?? DateTime.now();
@@ -47,7 +60,7 @@ class StudentExamsScreen extends HookConsumerWidget {
     final uid = ref.watch(profileProvider.select((p) => p!.id));
     final res = useAsyncData<List<Exam>>(
       () => _loadExams(uid),
-      cacheKey: 'student-exams:$uid',
+      cacheKey: 'student-exams:v2:$uid',
       keys: [uid],
       encode: (v) => v.map((e) => e.raw).toList(),
       decode: (j) => (j as List).whereType<Map>().map((m) => Exam.fromJson(Map<String, dynamic>.from(m))).toList(),
@@ -142,7 +155,7 @@ class StudentExamsScreen extends HookConsumerWidget {
                                 children: [
                                   AppText(e.name, variant: TextVariant.subheading, fontWeight: FontWeight.w700, maxLines: 2),
                                   AppText('${e.batch?['name'] ?? ''} - ${e.batch?['subject'] ?? ''}', variant: TextVariant.small, tone: TextTone.muted, maxLines: 2),
-                                  AppText(DateFormat('EEE, MMM d, y').format(_date(e.examDate)), variant: TextVariant.small, tone: TextTone.muted, maxLines: 1),
+                                  AppText(_fmtLong.format(_date(e.examDate)), variant: TextVariant.small, tone: TextTone.muted, maxLines: 1),
                                   if (e.startTime != null && e.startTime!.isNotEmpty)
                                     Row(
                                       spacing: Spacing.sm,
@@ -198,7 +211,7 @@ class StudentExamsScreen extends HookConsumerWidget {
                                     crossAxisAlignment: CrossAxisAlignment.start,
                                     children: [
                                       AppText(past[i].name, variant: TextVariant.label, fontWeight: FontWeight.w700, maxLines: 2),
-                                      AppText('${past[i].batch?['name'] ?? ''} • ${DateFormat('MMM d, y').format(_date(past[i].examDate))}', variant: TextVariant.small, tone: TextTone.muted, maxLines: 2),
+                                      AppText('${past[i].batch?['name'] ?? ''} • ${_fmtShort.format(_date(past[i].examDate))}', variant: TextVariant.small, tone: TextTone.muted, maxLines: 2),
                                     ],
                                   ),
                                 ),

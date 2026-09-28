@@ -2,6 +2,10 @@ import { NextRequest, NextResponse } from 'next/server'
 import { runSync } from '@/lib/sheets-sync'
 import { isGoogleConfigured } from '@/lib/google-auth'
 import { createClient } from '@/lib/supabase/server'
+import { createAdminClient } from '@/lib/supabase/admin'
+import { dbRateLimit, tooManyRequests } from '@/lib/rate-limit'
+
+export const maxDuration = 60
 
 export async function POST(request: NextRequest): Promise<NextResponse> {
   // Verify admin authentication
@@ -31,6 +35,10 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       { status: 503 }
     )
   }
+
+  // Full exports hit the Sheets API quota: at most 20 per admin per hour across all instances (fails open).
+  const limited = await dbRateLimit(createAdminClient(), `sheets-sync:${user.id}`, 20, 3600)
+  if (!limited.success) return tooManyRequests(limited, 'Too many Sheets exports this hour. Please try again later.') as NextResponse
 
   const body = await request.json().catch(() => ({}))
   const syncType = body.type ?? 'all'

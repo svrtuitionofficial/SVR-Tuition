@@ -262,8 +262,9 @@ export async function GET(request: NextRequest) {
     const requestedStatus = searchParams.get('status');
     const statusFilter = normalizePaymentStatus(requestedStatus) || 'pending';
 
-    // Get pending payments with student details
-    const { data: payments, error } = await supabase
+    // Pending payments with student details + this month's summary, in parallel (independent queries).
+    const monthStart = new Date(new Date().getFullYear(), new Date().getMonth(), 1).toISOString();
+    const paymentsQuery = supabase
       .from('payments')
       .select(`
         *,
@@ -280,6 +281,11 @@ export async function GET(request: NextRequest) {
       .eq('status', statusFilter)
       .order('created_at', { ascending: false })
       .limit(100);
+    const statsQuery = supabase
+      .from('payments')
+      .select('status, amount')
+      .gte('created_at', monthStart);
+    const [{ data: payments, error }, { data: stats }] = await Promise.all([paymentsQuery, statsQuery]);
 
     if (error) {
       console.error('Error fetching payments:', error);
@@ -288,12 +294,6 @@ export async function GET(request: NextRequest) {
         { status: 500 }
       );
     }
-
-    // Get summary stats
-    const { data: stats } = await supabase
-      .from('payments')
-      .select('status, amount')
-      .gte('created_at', new Date(new Date().getFullYear(), new Date().getMonth(), 1).toISOString());
 
     const summary = {
       pending: 0,

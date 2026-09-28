@@ -39,10 +39,15 @@ Future<List<CalendarEventItem>> _loadEvents(String uid) async {
     batchIds.isNotEmpty ? supabase.from('batches').select('id, name, subject, schedule').inFilter('id', batchIds).eq('is_active', true) : none(),
     batchIds.isNotEmpty ? supabase.from('exams').select('id, name, description, batch_id, category, exam_date, start_time, end_time').inFilter('batch_id', batchIds).gte('exam_date', today).order('exam_date', ascending: true) : none(),
     batchIds.isNotEmpty ? supabase.from('homework').select('id, title, description, due_date, batch_id').inFilter('batch_id', batchIds).not('due_date', 'is', null).gte('due_date', today).order('due_date', ascending: true) : none(),
-    batchIds.isNotEmpty ? supabase.from('test_papers').select('id, title, description, test_date, batch_id').inFilter('batch_id', batchIds).gte('test_date', today).order('test_date', ascending: true) : none(),
-    supabase.from('test_papers').select('id, title, description, test_date, batch_id').eq('student_id', uid).gte('test_date', today).order('test_date', ascending: true),
+    // Batch papers and personal papers in one request (it used to be two, merged and de-duplicated here).
+    supabase
+        .from('test_papers')
+        .select('id, title, description, test_date, batch_id')
+        .or('student_id.eq.$uid${batchIds.isEmpty ? '' : ',batch_id.in.(${batchIds.join(',')})'}')
+        .gte('test_date', today)
+        .order('test_date', ascending: true),
   ]);
-  final [batches, exams, homework, batchPapers, ownPapers] = results;
+  final [batches, exams, homework, papers] = results;
   final batchList = batches.map((b) => BatchScheduleLike(id: b['id'].toString(), name: (b['name'] ?? '').toString(), subject: b['subject'] as String?, schedule: b['schedule'])).toList();
   final bn = {for (final b in batchList) b.id: b.name};
   final events = buildBatchScheduleEvents(batchList, daysAhead: 45, category: 'Class');
@@ -69,11 +74,8 @@ Future<List<CalendarEventItem>> _loadEvents(String uid) async {
       category: 'Homework',
     ));
   }
-  final seen = <String>{};
-  for (final p in [...batchPapers, ...ownPapers]) {
+  for (final p in papers) {
     final id = p['id'].toString();
-    if (seen.contains(id)) continue;
-    seen.add(id);
     final start = combineDateAndTime(p['test_date'].toString(), '08:00');
     final batchId = p['batch_id'] as String?;
     events.add(CalendarEventItem(
@@ -85,7 +87,9 @@ Future<List<CalendarEventItem>> _loadEvents(String uid) async {
       category: 'Test Paper',
     ));
   }
-  events.sort((a, b) => _ms(a.start).compareTo(_ms(b.start)));
+  // Each start is parsed once, not twice per comparison.
+  final at = {for (final e in events) e.id: _ms(e.start)};
+  events.sort((a, b) => at[a.id]!.compareTo(at[b.id]!));
   return events;
 }
 

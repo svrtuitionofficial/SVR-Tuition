@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show TextInput;
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -49,10 +50,14 @@ class LoginScreen extends HookConsumerWidget {
     }, [error, message]);
 
     Future<void> submit() async {
+      // The keyboard's "go" key and the button can both fire: one sign-in at a time.
+      if (loading.value) return;
       loading.value = true;
       err.value = null;
       info.value = null;
       final r = await ref.read(authProvider.notifier).login(email.value, password.value);
+      // Signed in: let the phone's password manager offer to save (or update) what was typed.
+      if (r.error == null) TextInput.finishAutofillContext();
       if (!context.mounted) return;
       if (r.error != null) err.value = r.error;
       loading.value = false;
@@ -84,28 +89,37 @@ class LoginScreen extends HookConsumerWidget {
                   ),
                   if (err.value != null) AuthBanner(kind: BannerKind.error, message: err.value!),
                   if (info.value != null) AuthBanner(kind: BannerKind.success, message: info.value!),
-                  AppInput(
-                    label: 'Email address',
-                    value: email.value,
-                    onChanged: (v) => email.value = v,
-                    placeholder: 'you@example.com',
-                    keyboardType: TextInputType.emailAddress,
-                    autofillHints: const [AutofillHints.email],
-                    textInputAction: TextInputAction.next,
-                    enabled: !loading.value,
-                    required: true,
-                  ),
-                  AppInput(
-                    label: 'Password',
-                    value: password.value,
-                    onChanged: (v) => password.value = v,
-                    placeholder: '••••••••',
-                    obscure: true,
-                    autofillHints: const [AutofillHints.password],
-                    textInputAction: TextInputAction.go,
-                    onSubmitted: submit,
-                    enabled: !loading.value,
-                    required: true,
+                  // One group: the password manager fills email and password together, in one tap.
+                  AutofillGroup(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      spacing: Spacing.md,
+                      children: [
+                        AppInput(
+                          label: 'Email address',
+                          value: email.value,
+                          onChanged: (v) => email.value = v,
+                          placeholder: 'you@example.com',
+                          keyboardType: TextInputType.emailAddress,
+                          autofillHints: const [AutofillHints.username, AutofillHints.email],
+                          textInputAction: TextInputAction.next,
+                          enabled: !loading.value,
+                          required: true,
+                        ),
+                        AppInput(
+                          label: 'Password',
+                          value: password.value,
+                          onChanged: (v) => password.value = v,
+                          placeholder: '••••••••',
+                          obscure: true,
+                          autofillHints: const [AutofillHints.password],
+                          textInputAction: TextInputAction.go,
+                          onSubmitted: submit,
+                          enabled: !loading.value,
+                          required: true,
+                        ),
+                      ],
+                    ),
                   ),
                   Align(
                     alignment: Alignment.centerRight,

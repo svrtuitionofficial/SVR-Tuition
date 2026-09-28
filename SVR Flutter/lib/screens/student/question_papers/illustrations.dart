@@ -16,7 +16,13 @@ export '../homework/homework_shared.dart' show AmbientOrb;
 // ---- minimal absolute-command SVG path parser (M L H V C Z) ----
 final _tok = RegExp(r'[MLHVCZ]|-?\d*\.?\d+');
 
-Path svgPath(String d, {PathFillType fill = PathFillType.nonZero}) {
+// The same few constant paths are drawn by every folder and file row: parse each once per process, not on
+// every paint of every row.
+final _parsed = <(String, PathFillType), Path>{};
+
+Path svgPath(String d, {PathFillType fill = PathFillType.nonZero}) => _parsed[(d, fill)] ??= _parsePath(d, fill);
+
+Path _parsePath(String d, PathFillType fill) {
   final p = Path()..fillType = fill;
   final t = _tok.allMatches(d).map((m) => m.group(0)!).toList();
   var i = 0;
@@ -25,7 +31,7 @@ Path svgPath(String d, {PathFillType fill = PathFillType.nonZero}) {
   double n() => double.parse(t[i++]);
   while (i < t.length) {
     final s = t[i];
-    if (RegExp(r'^[MLHVCZ]$').hasMatch(s)) {
+    if (s.length == 1 && 'MLHVCZ'.contains(s)) {
       cmd = s;
       i++;
       if (cmd == 'Z') p.close();

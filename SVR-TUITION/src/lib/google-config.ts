@@ -13,7 +13,11 @@ export const DEFAULT_TEST_PAPERS_FOLDER_ID = '1jnxDh2ovHhEeUCClSO7Kl-JSns9BIiZi'
 
 // Dedicated folders for Chat Attachments and Avatars
 export const DEFAULT_CHAT_ATTACHMENTS_FOLDER_ID = '1fyLQGRC1GDKNAaiIsdUBSSyImlr8hpbk'
-export const DEFAULT_AVATARS_FOLDER_ID = '1BnodhoLir_ApMFN4Um5pMgmaHHzlI-3U'
+export const DEFAULT_AVATARS_FOLDER_ID = '18Tuwo77ttztDwtEg51In6Pr6XocMaOdG'
+
+// Result marksheets (tutor marks entry) and fee payment proofs (UPI/GPay screenshots; private, never link-shared)
+export const DEFAULT_MARKSHEETS_FOLDER_ID = '16iOdVjXcbCrykSKQYMsvd9ZPkZi8eTsG'
+export const DEFAULT_PAYMENT_PROOFS_FOLDER_ID = '145jchqwhdcLY0zKcURf0fnHQJP9k3EUL'
 export const DEFAULT_QUESTION_PAPERS_FOLDER_ID = '121nyXd4VHJ_0sYRgaPHo12LAuPs6EMf1'
 
 export function getConfiguredSpreadsheetId(): string {
@@ -50,6 +54,14 @@ export function getChatAttachmentsFolderId(): string {
 
 export function getAvatarsFolderId(): string {
   return process.env.GOOGLE_DRIVE_AVATARS_FOLDER_ID || DEFAULT_AVATARS_FOLDER_ID
+}
+
+export function getMarksheetsFolderId(): string {
+  return process.env.GOOGLE_DRIVE_MARKSHEETS_FOLDER_ID || DEFAULT_MARKSHEETS_FOLDER_ID
+}
+
+export function getPaymentProofsFolderId(): string {
+  return process.env.GOOGLE_DRIVE_PAYMENT_PROOFS_FOLDER_ID || DEFAULT_PAYMENT_PROOFS_FOLDER_ID
 }
 
 export function getTestPapersFolderId(): string {

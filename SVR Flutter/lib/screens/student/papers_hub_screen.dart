@@ -1,54 +1,37 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../auth/auth_provider.dart';
-import '../../core/supabase.dart';
 import '../../hooks/use_async_data.dart';
+import '../../lib/device_profile.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
-import '../../lib/my_batches.dart';
 import 'question_papers/illustrations.dart';
-
-// RN reads `.data ?? []` on every query (a failed query counts as empty, never throws).
-Future<List<Map<String, dynamic>>> _safe(Future<List<Map<String, dynamic>>> f) => f.catchError((_) => <Map<String, dynamic>>[]);
-
-Future<int> _loadPendingCount(String uid) async {
-  final enr = await _safe(studentEnrollmentRows(uid));
-  final batchIds = [for (final e in enr) e['batch_id']].whereType<String>().toList();
-  final results = await Future.wait<List<Map<String, dynamic>>>([
-    _safe(supabase.from('test_papers').select('id, test_type').eq('student_id', uid)),
-    batchIds.isNotEmpty ? _safe(supabase.from('test_papers').select('id, test_type').inFilter('batch_id', batchIds)) : Future.value(const []),
-    _safe(supabase.from('test_submissions').select('test_paper_id').eq('student_id', uid)),
-  ]);
-  final submitted = {for (final s in results[2]) s['test_paper_id'] as String};
-  final seen = <String, String?>{};
-  for (final p in [...results[0], ...results[1]]) {
-    seen[p['id'] as String] = p['test_type'] as String?;
-  }
-  var pending = 0;
-  seen.forEach((id, type) {
-    if (type != 'tuition' && !submitted.contains(id)) pending++;
-  });
-  return pending;
-}
+import 'test_papers/papers_index.dart';
 
 class StudentPapersHubScreen extends HookConsumerWidget {
   const StudentPapersHubScreen({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final shadows = ref.watch(perfProvider.select((p) => p.shadows));
     final c = ref.watch(colorsProvider);
     final isDark = ref.watch(isDarkProvider);
     final uid = ref.watch(profileProvider.select((p) => p!.id));
-    final pendingData = useAsyncData<int>(
-      () => _loadPendingCount(uid),
-      cacheKey: 'student-papers-pending:$uid',
+    // The index the Test Papers screen opens with (same cache key): the badge is its pending count, and that
+    // screen then paints its numbers without waiting.
+    final pendingData = useAsyncData<PapersIndex>(
+      () => loadPapersIndex(uid),
+      cacheKey: 'student-test-papers-index:$uid',
       keys: [uid],
-      decode: (j) => (j as num).toInt(),
+      encode: (v) => v.toJson(),
+      decode: (j) => PapersIndex.fromJson(Map<String, dynamic>.from(j as Map)),
     );
-    final pending = pendingData.data;
+    final index = pendingData.data;
+    final pending = useMemoized(() => index == null ? null : buildPapersView(index).pending, [index]);
     final indigo = Palette.indigo[isDark ? 400 : 600]!;
 
     Widget chip(IconData icon, Color iconColor, String label) => Container(
@@ -136,7 +119,7 @@ class StudentPapersHubScreen extends HookConsumerWidget {
     Widget illustrationBox({required Color bg, required Color border, required Widget child}) => Container(
           width: 54,
           height: 54,
-          decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(Radii.xl), border: Border.all(color: border), boxShadow: Shadows.card),
+          decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(Radii.xl), border: Border.all(color: border), boxShadow: shadows ? Shadows.card : null),
           alignment: Alignment.center,
           child: child,
         );
@@ -196,7 +179,7 @@ class StudentPapersHubScreen extends HookConsumerWidget {
                     decoration: BoxDecoration(
                       color: Palette.indigo[600],
                       borderRadius: BorderRadius.circular(22),
-                      boxShadow: [BoxShadow(color: Palette.indigo[600]!.withValues(alpha: 0.12), blurRadius: 20, offset: const Offset(0, 8))],
+                      boxShadow: shadows ? [BoxShadow(color: Palette.indigo[600]!.withValues(alpha: 0.12), blurRadius: 20, offset: const Offset(0, 8))] : null,
                     ),
                     alignment: Alignment.center,
                     child: paperStackSvg(),

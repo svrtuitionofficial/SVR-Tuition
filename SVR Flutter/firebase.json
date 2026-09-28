@@ -1,0 +1,21 @@
+{
+  "flutter": {
+    "platforms": {
+      "android": {
+        "default": {
+          "projectId": "svr-app-f6b93",
+          "appId": "1:188716292755:android:251f9e7e4e1c397aba0b66",
+          "fileOutput": "android/app/google-services.json"
+        }
+      },
+      "dart": {
+        "lib/firebase_options.dart": {
+          "projectId": "svr-app-f6b93",
+          "configurations": {
+            "android": "1:188716292755:android:251f9e7e4e1c397aba0b66"
+          }
+        }
+      }
+    }
+  }
+}

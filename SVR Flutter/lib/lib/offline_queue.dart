@@ -214,7 +214,17 @@ Future<FlushResult> flushOfflineQueue() async {
         _emit(QueueEvent.flushed, entry, result);
       } catch (e) {
         final status = e is ApiError ? e.status : 0;
-        if (e is ApiError && status >= 400 && status < 500 && status != 429) {
+        // Not this write's fault, and the next one would get the same answer: still offline, the link is rate
+        // limited, the session needs a refresh the server would not give, or a captive portal answered with
+        // its sign-in page. Keep every entry, count no retry (eight resumes without signal used to dead-letter
+        // a day's attendance), and stop the pass. Only answers from the server count towards [_maxRetries].
+        if (isNetworkError(e) || (e is ApiError && (status == 429 || status == 401 || (e.isHtml && status < 400)))) {
+          entry.lastError = errorMessage(e);
+          q = q.map((x) => x.id == entry.id ? entry : x).toList();
+          await _writeQueue(q);
+          break;
+        }
+        if (e is ApiError && status >= 400 && status < 500) {
           q = q.where((x) => x.id != entry.id).toList();
           await _writeQueue(q);
           failed++;
@@ -231,7 +241,6 @@ Future<FlushResult> flushOfflineQueue() async {
         } else {
           q = q.map((x) => x.id == entry.id ? entry : x).toList();
           await _writeQueue(q);
-          if (isNetworkError(e)) break; // still offline; stop the pass
         }
       }
     }

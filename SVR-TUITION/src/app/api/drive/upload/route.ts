@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { uploadFileToDrive, uploadFileToDriveInParentFolder } from '@/lib/google-drive'
+import { deleteFileFromDrive, uploadFileToDrive, uploadFileToDriveInParentFolder } from '@/lib/google-drive'
 import { isDriveConfigured } from '@/lib/google-auth'
 import {
   getAnswerSubmissionsFolderId,
@@ -7,12 +7,15 @@ import {
   getHomeworkSubmissionsFolderId,
   getChatAttachmentsFolderId,
   getAvatarsFolderId,
-  getQuestionPapersFolderId,
+  getMarksheetsFolderId,
+  getPaymentProofsFolderId,
+  getTestPapersFolderId,
 } from '@/lib/google-config'
+import { tutorManagesStudent } from '@/lib/tutor-scope'
 import { createClient } from '@supabase/supabase-js'
 import type { Database } from '@/types/database'
 import { createClient as createServerClient } from '@/lib/supabase/server'
-import { ratelimit, getClientIdentifier } from '@/lib/rate-limit'
+import { getRateLimitIdentity, getRetryAfterSeconds, ratelimit } from '@/lib/rate-limit'
 import { generateFileAccessToken } from '@/lib/secure-file-access'
 import { sanitizeFilename } from '@/lib/sanitize'
 import { logFileUploadEvent } from '@/lib/google-events'
@@ -72,6 +75,12 @@ async function uploadToSupabase(
   const { error } = await supabase.storage.from(bucket).upload(path, fileBuffer, { contentType: mimeType })
   if (error) throw error
 
+  // Private bucket: a public URL would 400. Store the authenticated object URL; clients mint a signed URL
+  // with the viewer's session when opening it (Storage RLS decides access).
+  if (bucket === 'payment-proofs') {
+    return `${process.env.NEXT_PUBLIC_SUPABASE_URL}/storage/v1/object/authenticated/${bucket}/${path}`
+  }
+
   const { data: urlData } = supabase.storage.from(bucket).getPublicUrl(path)
   return urlData.publicUrl
 }
@@ -108,16 +117,19 @@ function mapEntityToCategory(entityType: string): string {
 
 const DRIVE_REQUIRED_ENTITY_TYPES = new Set(['test_paper', 'test_submission', 'homework', 'marksheet'])
 
+/** Drive uploads of up to 25 MB can be slow. */
+export const maxDuration = 60
+
 export async function POST(request: NextRequest): Promise<NextResponse> {
   // Rate limiting for uploads
-  const clientId = getClientIdentifier(request)
+  const clientId = getRateLimitIdentity(request) // per session: a centre shares one IP
   const rateLimitResult = await ratelimit.upload(clientId)
   
   if (!rateLimitResult.success) {
     return NextResponse.json(
-      { error: 'Too many uploads. Please try again later.' },
-      { status: 429 }
-    )
+        { error: 'Too many uploads. Please try again later.' },
+        { status: 429, headers: { 'Retry-After': String(getRetryAfterSeconds(rateLimitResult.reset)) } }
+      )
   }
 
   try {
@@ -149,7 +161,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     const formData = await request.formData()
     const file = formData.get('file') as File | null
     const entityType = (formData.get('entityType') as string) || 'homework'
-    const subPath = (formData.get('subPath') as string) || 'general'
+    let subPath = (formData.get('subPath') as string) || 'general'
     const batchId = (formData.get('batchId') as string) || null
     const userRole = profile?.role ?? 'student'
 
@@ -171,6 +183,23 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     const buffer = Buffer.from(bytes)
 
     const category = mapEntityToCategory(entityType)
+
+    // Payment proofs are filed under the student they belong to; that folder decides who may view the proof
+    // later (/api/files/payment-proof). Pin it to a student the uploader actually pays for.
+    if (entityType === 'payment_proof') {
+      if (userRole === 'student') {
+        subPath = user.id
+      } else if (userRole === 'parent') {
+        const { data: link } = await supabase.from('parent_student').select('student_id').eq('parent_id', user.id).eq('student_id', subPath).maybeSingle()
+        if (!link) return NextResponse.json({ error: 'You can only upload proofs for your linked students' }, { status: 403 })
+      } else if (userRole === 'tutor') {
+        if (!(await tutorManagesStudent(supabase, user.id, subPath))) {
+          return NextResponse.json({ error: 'Student is not enrolled in one of your batches' }, { status: 403 })
+        }
+      } else if (userRole !== 'admin') {
+        return NextResponse.json({ error: 'Not allowed to upload payment proofs' }, { status: 403 })
+      }
+    }
 
     // Question papers and answer sheets must always be stored in Google Drive.
     if (DRIVE_REQUIRED_ENTITY_TYPES.has(entityType) && !isDriveConfigured()) {
@@ -194,60 +223,30 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
     if (shouldUseDrive) {
       try {
-        driveUploadResult = entityType === 'homework'
-          ? await uploadFileToDriveInParentFolder(
-              getHomeworkDocumentsFolderId(),
-              ['Assignments', subPath],
-              buffer,
-              safeName,
-              file.type || 'application/octet-stream'
-            )
-          : entityType === 'homework_submission'
-            ? await uploadFileToDriveInParentFolder(
-                getHomeworkSubmissionsFolderId(),
-                [subPath],
-                buffer,
-                safeName,
-                file.type || 'application/octet-stream'
-              )
-            : entityType === 'test_paper'
-              ? await uploadFileToDriveInParentFolder(
-                  getQuestionPapersFolderId(),
-                  [subPath],
-                  buffer,
-                  safeName,
-                  file.type || 'application/octet-stream'
-                )
-            : entityType === 'marksheet'
-              ? await uploadFileToDriveInParentFolder(
-                  getAnswerSubmissionsFolderId(),
-                  ['Result Marksheets', subPath],
-                  buffer,
-                  safeName,
-                  file.type || 'application/octet-stream'
-                )
-            : entityType === 'chat_attachment'
-              ? await uploadFileToDriveInParentFolder(
-                  getChatAttachmentsFolderId(),
-                  [subPath],
-                  buffer,
-                  safeName,
-                  file.type || 'application/octet-stream'
-                )
-            : entityType === 'avatar'
-              ? await uploadFileToDriveInParentFolder(
-                  getAvatarsFolderId(),
-                  [],
-                  buffer,
-                  safeName,
-                  file.type || 'application/octet-stream'
-                )
-            : await uploadFileToDrive(
-                getDrivePath(entityType, subPath),
-                buffer,
-                safeName,
-                file.type || 'application/octet-stream'
-              )
+        const mime = file.type || 'application/octet-stream'
+        // One configured folder per kind of upload (env overrides the defaults in google-config.ts).
+        driveUploadResult = await (() => {
+          switch (entityType) {
+            case 'homework':
+              return uploadFileToDriveInParentFolder(getHomeworkDocumentsFolderId(), ['Assignments', subPath], buffer, safeName, mime)
+            case 'homework_submission':
+              return uploadFileToDriveInParentFolder(getHomeworkSubmissionsFolderId(), [subPath], buffer, safeName, mime)
+            case 'test_paper':
+              return uploadFileToDriveInParentFolder(getTestPapersFolderId(), [subPath], buffer, safeName, mime)
+            case 'test_submission':
+              return uploadFileToDriveInParentFolder(getAnswerSubmissionsFolderId(), [subPath], buffer, safeName, mime)
+            case 'marksheet':
+              return uploadFileToDriveInParentFolder(getMarksheetsFolderId(), [subPath], buffer, safeName, mime)
+            case 'chat_attachment':
+              return uploadFileToDriveInParentFolder(getChatAttachmentsFolderId(), [subPath], buffer, safeName, mime)
+            case 'avatar':
+              return uploadFileToDriveInParentFolder(getAvatarsFolderId(), [], buffer, safeName, mime)
+            case 'payment_proof':
+              return uploadFileToDriveInParentFolder(getPaymentProofsFolderId(), [subPath], buffer, safeName, mime, { publicLink: false })
+            default:
+              return uploadFileToDrive(getDrivePath(entityType, subPath), buffer, safeName, mime)
+          }
+        })()
       } catch (driveError) {
         if (!isStorageQuotaExceededError(driveError)) {
           throw driveError
@@ -281,6 +280,33 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         })
         .select('id')
         .single()
+
+      if (entityType === 'payment_proof') {
+        if (fileInsertError || !fileRecord) {
+          // The access-checked view route needs the files row; without it the proof could never be opened.
+          // Drop the Drive copy and keep the proof in the private Supabase bucket instead.
+          await deleteFileFromDrive(driveUploadResult.fileId).catch(() => undefined)
+          const url = await uploadToSupabase(buffer, safeName, file.type || 'application/octet-stream', entityType, subPath)
+          return NextResponse.json({ url, downloadUrl: url, fileName: safeName, storage: 'supabase', secure: true })
+        }
+        const proofUrl = `/api/files/payment-proof/${fileRecord.id}`
+        void logFileUploadEvent({
+          entityType,
+          category,
+          originalName: file.name,
+          storedName: safeName,
+          storage: 'google_drive',
+          viewUrl: proofUrl,
+          downloadUrl: proofUrl,
+          driveFileId: driveUploadResult.fileId,
+          uploadedBy: user.id,
+          uploaderRole: userRole,
+          subPath,
+          batchId,
+          notes: 'Stored in Google Drive (private payment proof, access-checked route)',
+        })
+        return NextResponse.json({ url: proofUrl, downloadUrl: proofUrl, fileId: fileRecord.id, fileName: driveUploadResult.fileName, storage: 'google_drive', secure: true })
+      }
 
       if (fileInsertError || !fileRecord) {
         // Graceful fallback in case the files table is unavailable.

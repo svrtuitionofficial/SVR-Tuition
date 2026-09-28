@@ -45,7 +45,7 @@ class AdminExamsScreen extends HookConsumerWidget {
         // All batches, not just active ones: an exam on a deactivated batch used to render "Unknown batch"
         // and open with an empty Batch select while still submitting the hidden id. New exams are still
         // restricted to active batches (see _ExamSheet).
-        final results = await Future.wait([supabase.from('batches').select('*').order('name'), supabase.from('exams').select('*').order('exam_date', ascending: true)]);
+        final results = await Future.wait([supabase.from('batches').select('id, name, subject, is_active').order('name'), supabase.from('exams').select('*').order('exam_date', ascending: true)]);
         return _Data(batches: results[0].map(Batch.fromJson).toList(), exams: results[1].map(Exam.fromJson).toList());
       },
       cacheKey: 'admin-exams',

@@ -16,12 +16,24 @@ import '../../../ui/ui.dart';
 import 'payments_common.dart';
 
 /// "Record Payment" / "Update Payment" sheet. Resolves `true` when a record was created, updated, waived or deleted.
-Future<bool?> showRecordPaymentSheet(BuildContext context, {required List<Profile> students, Payment? editing, String? studentId, int? month, int? year, int? amountPaise}) => showAppSheet<bool>(
+///
+/// [tutor]: opened by a tutor for a student of their own batch. `/api/payments/record` lets a tutor record and
+/// edit (paid / pending) but not delete, waive or mark failed / refunded, so those controls are left out.
+Future<bool?> showRecordPaymentSheet(
+  BuildContext context, {
+  required List<Profile> students,
+  Payment? editing,
+  String? studentId,
+  int? month,
+  int? year,
+  int? amountPaise,
+  bool tutor = false,
+}) => showAppSheet<bool>(
   context,
   title: editing != null ? 'Update Payment' : 'Record Payment',
   subtitle: editing != null ? 'Update details for this payment record' : 'Add manual cash / offline / UPI payment for a student',
   scroll: false,
-  builder: (_) => _RecordSheet(students: students, editing: editing, studentId: studentId, month: month, year: year, amountPaise: amountPaise),
+  builder: (_) => _RecordSheet(students: students, editing: editing, studentId: studentId, month: month, year: year, amountPaise: amountPaise, tutor: tutor),
 );
 
 class _RecordSheet extends HookConsumerWidget {
@@ -31,7 +43,8 @@ class _RecordSheet extends HookConsumerWidget {
   final int? month;
   final int? year;
   final int? amountPaise;
-  const _RecordSheet({required this.students, required this.editing, this.studentId, this.month, this.year, this.amountPaise});
+  final bool tutor;
+  const _RecordSheet({required this.students, required this.editing, this.studentId, this.month, this.year, this.amountPaise, this.tutor = false});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -115,7 +128,8 @@ class _RecordSheet extends HookConsumerWidget {
         } catch (apiErr) {
           // Only an unreachable network justifies bypassing the API. A 400/403/429 means the write was
           // rejected; writing straight to Supabase would skip event logging and tell the admin nothing.
-          if (!isNetworkError(apiErr)) rethrow;
+          // A tutor has no direct write path at all (RLS): offline, the save simply fails with a message.
+          if (tutor || !isNetworkError(apiErr)) rethrow;
           final adminUid = supabase.auth.currentUser?.id;
           final nowIso = DateTime.now().toUtc().toIso8601String();
           final row = <String, dynamic>{
@@ -202,11 +216,11 @@ class _RecordSheet extends HookConsumerWidget {
       }
     }
 
-    final canWaive = e == null && fStudent.value.isNotEmpty && fMonth.value.isNotEmpty && fYear.value.isNotEmpty;
+    final canWaive = !tutor && e == null && fStudent.value.isNotEmpty && fMonth.value.isNotEmpty && fYear.value.isNotEmpty;
     // Up to four buttons: one row normally, stacked on 320 dp phones / large text where "Record Payment" would clip.
     final stack = useLayout().isSmall || MediaQuery.textScalerOf(context).scale(1) >= 1.3;
     final actions = <Widget>[
-      if (e != null)
+      if (e != null && !tutor)
         AppButton(
           title: 'Delete',
           variant: ButtonVariant.destructive,
@@ -218,7 +232,7 @@ class _RecordSheet extends HookConsumerWidget {
       if (canWaive) AppButton(title: 'Waive / Exempt', variant: ButtonVariant.outline, onPressed: waiveMonth, disabled: saving.value),
       AppButton(title: saving.value ? (e != null ? 'Updating...' : 'Recording...') : (e != null ? 'Update Payment' : 'Record Payment'), onPressed: submit, loading: saving.value),
     ];
-    final flexes = [if (e != null) 0, 10, if (canWaive) 10, 12];
+    final flexes = [if (e != null && !tutor) 0, 10, if (canWaive) 10, 12];
 
     return SheetForm(
       busy: saving.value,
@@ -365,11 +379,12 @@ class _RecordSheet extends HookConsumerWidget {
               child: AppSelect<String>(
                 label: 'Status *',
                 value: fStatus.value,
-                options: const [
-                  SelectOption(value: 'paid', label: 'Paid'),
-                  SelectOption(value: 'pending', label: 'Pending'),
-                  SelectOption(value: 'failed', label: 'Failed'),
-                  SelectOption(value: 'refunded', label: 'Refunded'),
+                options: [
+                  const SelectOption(value: 'paid', label: 'Paid'),
+                  const SelectOption(value: 'pending', label: 'Pending'),
+                  // A tutor may not set these; an entry that already has one keeps showing it.
+                  if (!tutor || fStatus.value == 'failed') const SelectOption(value: 'failed', label: 'Failed'),
+                  if (!tutor || fStatus.value == 'refunded') const SelectOption(value: 'refunded', label: 'Refunded'),
                 ],
                 onChanged: (v) {
                   fStatus.value = v;

@@ -4,6 +4,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../lib/csv_export.dart';
+import '../../lib/device_profile.dart';
 import '../../lib/monitoring.dart';
 import '../../shell/role_shell.dart';
 import '../../theme/theme.dart';
@@ -41,12 +42,21 @@ class AdminSheetsScreen extends HookConsumerWidget {
     final exporting = useState<ExportType?>(null);
     final exportingAll = useState(false);
     final exported = useState<Set<ExportType>>(const {});
+    // Rows fetched by the running export (pages of 1000), shown on its card.
+    final progress = useState(0);
+    final shadows = ref.watch(perfProvider.select((p) => p.shadows));
+    ExportOptions track() {
+      progress.value = 0;
+      return ExportOptions(onProgress: (n) {
+        if (context.mounted) progress.value = n;
+      });
+    }
 
     Future<void> runExport(ExportType type) async {
       exporting.value = type;
       try {
         // A dismissed share sheet is not an export: don't tick the card or claim success.
-        if (await exportData(type)) {
+        if (await exportData(type, track())) {
           exported.value = {...exported.value, type};
           toast.success('${_cap(type.name)} exported successfully');
         } else {
@@ -67,7 +77,7 @@ class AdminSheetsScreen extends HookConsumerWidget {
       for (final item in _exports) {
         try {
           exporting.value = item.type;
-          if (await exportData(item.type)) {
+          if (await exportData(item.type, track())) {
             exported.value = {...exported.value, item.type};
             done++;
           } else {
@@ -150,7 +160,7 @@ class AdminSheetsScreen extends HookConsumerWidget {
                             color: c.card,
                             borderRadius: BorderRadius.circular(Radii.xl),
                             border: Border.all(color: c.cardBorder),
-                            boxShadow: Shadows.card,
+                            boxShadow: shadows ? Shadows.card : null,
                           ),
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
@@ -183,7 +193,7 @@ class AdminSheetsScreen extends HookConsumerWidget {
                                   children: isExporting
                                       ? [
                                           SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: item.color)),
-                                          const AppText('Exporting…', variant: TextVariant.small, tone: TextTone.muted),
+                                          Flexible(child: AppText(progress.value > 0 ? 'Exporting… ${progress.value} rows' : 'Exporting…', variant: TextVariant.small, tone: TextTone.muted, maxLines: 1)),
                                         ]
                                       : done
                                           ? [

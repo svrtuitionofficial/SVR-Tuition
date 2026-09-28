@@ -3,6 +3,7 @@ import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 
 import '../../auth/auth_provider.dart';
 import '../../core/api.dart';
@@ -93,6 +94,35 @@ class _Form {
   );
 }
 
+/// Homework of these batches plus a submission count per homework. The count comes back as an embedded
+/// `homework_submissions(count)` (one number per row) instead of downloading every submission ever made — which
+/// also hit PostgREST's 1000-row cap and under-counted on long-running batches. If the embedded count is refused
+/// (older PostgREST settings), fall back to the old row download.
+Future<(List<Map<String, dynamic>>, Map<String, int>)> _homeworkWithCounts(List<String> batchIds) async {
+  try {
+    final rows = await supabase.from('homework').select('*, homework_submissions(count)').inFilter('batch_id', batchIds).order('due_date', ascending: false);
+    final counts = <String, int>{
+      for (final r in rows)
+        (r['id'] ?? '').toString(): switch (r['homework_submissions']) {
+          [final Map m, ...] => (m['count'] as num?)?.toInt() ?? 0,
+          _ => 0,
+        },
+    };
+    return (rows, counts);
+  } on PostgrestException {
+    final (rows, subs) = await (
+      supabase.from('homework').select('*').inFilter('batch_id', batchIds).order('due_date', ascending: false),
+      supabase.from('homework_submissions').select('homework_id, homework:homework_id!inner(batch_id)').inFilter('homework.batch_id', batchIds),
+    ).wait;
+    final counts = <String, int>{};
+    for (final s in subs) {
+      final id = s['homework_id'] as String;
+      counts[id] = (counts[id] ?? 0) + 1;
+    }
+    return (rows, counts);
+  }
+}
+
 class TutorHomeworkScreen extends HookConsumerWidget {
   const TutorHomeworkScreen({super.key});
 
@@ -114,17 +144,13 @@ class TutorHomeworkScreen extends HookConsumerWidget {
         final batchTutors = await tutorBatchLinkRows(uid);
         if (batchTutors.isEmpty) return const _Data(batches: [], homework: [], studentsByBatch: {});
         final batchIds = batchTutors.map((bt) => bt['batch_id'] as String).toList();
-        final results = await Future.wait([
-          supabase.from('batches').select('*').inFilter('id', batchIds).eq('is_active', true),
-          supabase.from('homework').select('*').inFilter('batch_id', batchIds).order('due_date', ascending: false),
+        final (batchRows, (hwRows, counts), enrollments) = await (
+          supabase.from('batches').select('id, name, subject, is_active').inFilter('id', batchIds).eq('is_active', true),
+          _homeworkWithCounts(batchIds),
           supabase.from('enrollments').select('batch_id, student_id').inFilter('batch_id', batchIds).eq('is_active', true),
-          // Same rows as "submissions of these batches' homework", filtered by batch through the join: runs in
-          // this round instead of after it, and the URL no longer grows with every homework id ever set.
-          supabase.from('homework_submissions').select('homework_id, homework:homework_id!inner(batch_id)').inFilter('homework.batch_id', batchIds),
-        ]);
-        final batches = results[0].map(Batch.fromJson).toList();
-        final homeworkData = results[1].map(Homework.fromJson).toList();
-        final enrollments = results[2];
+        ).wait;
+        final batches = batchRows.map(Batch.fromJson).toList();
+        final homeworkData = hwRows.map(Homework.fromJson).toList();
         final studentsByBatch = <String, List<_StudentOption>>{};
         if (enrollments.isNotEmpty) {
           final students = await supabase
@@ -146,12 +172,6 @@ class TutorHomeworkScreen extends HookConsumerWidget {
         }
         if (homeworkData.isEmpty) return _Data(batches: batches, homework: const [], studentsByBatch: studentsByBatch);
         final batchMap = {for (final b in batches) b.id: b};
-        final submissions = results[3];
-        final counts = <String, int>{};
-        for (final s in submissions) {
-          final id = s['homework_id'] as String;
-          counts[id] = (counts[id] ?? 0) + 1;
-        }
         return _Data(
           batches: batches,
           studentsByBatch: studentsByBatch,

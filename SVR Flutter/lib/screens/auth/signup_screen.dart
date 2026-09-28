@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show TextInput;
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -24,12 +25,18 @@ class _Rule {
   const _Rule(this.label, this.test, this.error);
 }
 
+// Compiled once: the rules run twice per keystroke (strength meter + checklist).
+final _upper = RegExp(r'[A-Z]');
+final _lower = RegExp(r'[a-z]');
+final _digit = RegExp(r'[0-9]');
+final _special = RegExp(r'[^A-Za-z0-9]');
+
 final _rules = <_Rule>[
   _Rule('8+ characters', (p) => p.length >= 8, 'Password must be at least 8 characters'),
-  _Rule('Uppercase', (p) => RegExp(r'[A-Z]').hasMatch(p), 'Password must contain an uppercase letter'),
-  _Rule('Lowercase', (p) => RegExp(r'[a-z]').hasMatch(p), 'Password must contain a lowercase letter'),
-  _Rule('Number', (p) => RegExp(r'[0-9]').hasMatch(p), 'Password must contain a number'),
-  _Rule('Special char', (p) => RegExp(r'[^A-Za-z0-9]').hasMatch(p), 'Password must contain a special character'),
+  _Rule('Uppercase', _upper.hasMatch, 'Password must contain an uppercase letter'),
+  _Rule('Lowercase', _lower.hasMatch, 'Password must contain a lowercase letter'),
+  _Rule('Number', _digit.hasMatch, 'Password must contain a number'),
+  _Rule('Special char', _special.hasMatch, 'Password must contain a special character'),
 ];
 
 enum PasswordStrength { weak, medium, strong }
@@ -66,6 +73,7 @@ class SignupScreen extends HookConsumerWidget {
     final pw = useMemoized(() => validatePasswordStrength(password.value), [password.value]);
 
     Future<void> submit() async {
+      if (loading.value) return;
       error.value = null;
       if (email.value.trim().isEmpty || password.value.isEmpty) {
         error.value = 'All fields are required.';
@@ -78,6 +86,8 @@ class SignupScreen extends HookConsumerWidget {
       }
       loading.value = true;
       final r = await ref.read(authProvider.notifier).signup(details.value, email: email.value, password: password.value);
+      // Account created: let the phone's password manager offer to save the new password.
+      if (r.error == null) TextInput.finishAutofillContext();
       if (!context.mounted) return;
       loading.value = false;
       if (r.error != null) {
@@ -116,39 +126,48 @@ class SignupScreen extends HookConsumerWidget {
                   GoogleButton(label: 'Sign up with Google', disabled: loading.value),
                   const OrDivider(label: 'or fill details manually'),
                   if (error.value != null) AuthBanner(kind: BannerKind.error, message: error.value!),
-                  AppInput(
-                    label: 'Full Name',
-                    value: details.value.fullName,
-                    onChanged: (v) => details.value = details.value.copyWith(fullName: v),
-                    placeholder: 'John Doe',
-                    textCapitalization: TextCapitalization.words,
-                    autofillHints: const [AutofillHints.name],
-                    textInputAction: TextInputAction.next,
-                    enabled: !loading.value,
-                    required: true,
-                  ),
-                  AppInput(
-                    label: 'Email Address',
-                    value: email.value,
-                    onChanged: (v) => email.value = v,
-                    placeholder: 'you@example.com',
-                    keyboardType: TextInputType.emailAddress,
-                    autofillHints: const [AutofillHints.email],
-                    textInputAction: TextInputAction.next,
-                    enabled: !loading.value,
-                    required: true,
-                  ),
-                  StudentDetailsFields(value: details.value, onChange: (v) => details.value = v, disabled: loading.value),
-                  AppInput(
-                    label: 'Password',
-                    value: password.value,
-                    onChanged: (v) => password.value = v,
-                    placeholder: 'Create a strong password',
-                    obscure: true,
-                    autofillHints: const [AutofillHints.newPassword],
-                    textInputAction: TextInputAction.done,
-                    enabled: !loading.value,
-                    required: true,
+                  // One group: name, email, phone and the new password are offered (and saved) together.
+                  AutofillGroup(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      spacing: Spacing.md,
+                      children: [
+                        AppInput(
+                          label: 'Full Name',
+                          value: details.value.fullName,
+                          onChanged: (v) => details.value = details.value.copyWith(fullName: v),
+                          placeholder: 'John Doe',
+                          textCapitalization: TextCapitalization.words,
+                          autofillHints: const [AutofillHints.name],
+                          textInputAction: TextInputAction.next,
+                          enabled: !loading.value,
+                          required: true,
+                        ),
+                        AppInput(
+                          label: 'Email Address',
+                          value: email.value,
+                          onChanged: (v) => email.value = v,
+                          placeholder: 'you@example.com',
+                          keyboardType: TextInputType.emailAddress,
+                          autofillHints: const [AutofillHints.username, AutofillHints.email],
+                          textInputAction: TextInputAction.next,
+                          enabled: !loading.value,
+                          required: true,
+                        ),
+                        StudentDetailsFields(value: details.value, onChange: (v) => details.value = v, disabled: loading.value),
+                        AppInput(
+                          label: 'Password',
+                          value: password.value,
+                          onChanged: (v) => password.value = v,
+                          placeholder: 'Create a strong password',
+                          obscure: true,
+                          autofillHints: const [AutofillHints.newPassword],
+                          textInputAction: TextInputAction.done,
+                          enabled: !loading.value,
+                          required: true,
+                        ),
+                      ],
+                    ),
                   ),
                   if (password.value.isNotEmpty)
                     Column(

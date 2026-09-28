@@ -4,14 +4,21 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../../core/api.dart';
+import 'package:go_router/go_router.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show CountOption, PostgrestFilterBuilder;
+
+import '../../../core/supabase.dart';
 import '../../../hooks/use_async_data.dart';
 import '../../../hooks/use_debounced.dart';
-import '../../../hooks/use_windowed.dart';
+import '../../../hooks/use_paged_query.dart';
 import '../../../lib/confirm.dart';
 import '../../../lib/date_utils.dart';
+import '../../../lib/haptics.dart';
 import '../../../models/profile.dart';
 import '../../../theme/theme.dart';
 import '../../../ui/ui.dart';
+import 'admin_data.dart';
+import 'admin_list.dart';
 
 final _phoneRe = RegExp(r'^\+?[0-9]{10,15}$');
 final _dobRe = RegExp(r'^\d{4}-\d{2}-\d{2}$');
@@ -131,38 +138,63 @@ const _copy = <UserRole, _Copy>{
   return (errors: errors, summary: summary);
 }
 
-/// Shared implementation of /admin/students and /admin/tutors.
+/// Profile columns the list, the edit form and the row need (the API route returned `*`).
+const _userColumns = 'id, email, full_name, role, is_active, phone, father_name, father_phone, mother_name, mother_phone, address, date_of_birth, avatar_url, created_at';
+
+/// Shared implementation of /admin/students, /admin/tutors and /admin/parents.
+///
+/// Server-side paging + search straight from `profiles` (admins read every profile under RLS): the first page
+/// paints from cache, later pages load as the list scrolls, and a search matches every row in the table, not
+/// only the loaded pages. Writes still go through `/api/admin/users` (auth + service role).
 class UserManager extends HookConsumerWidget {
   final UserRole role;
-  const UserManager({super.key, required this.role});
+
+  /// Search the list opens with (global search → "See all"). Falls back to the route's `?q=`.
+  final String? initialQuery;
+  const UserManager({super.key, required this.role, this.initialQuery});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final c = ref.watch(colorsProvider);
     final toast = ref.read(toastProvider);
     final copy = _copy[role]!;
-    final data = useAsyncData<List<Profile>>(
-      () async {
-        final res = await api<Map<String, dynamic>>('/api/admin/users?role=${role.name}');
-        if (res['error'] != null) throw Exception(res['error'].toString().isNotEmpty ? res['error'].toString() : copy.fetchFail);
-        return ((res['data'] as List?) ?? const []).map((e) => Profile.fromJson(Map<String, dynamic>.from(e as Map))).toList();
-      },
-      cacheKey: 'admin-${role.name}s',
-      decode: (j) => (j as List).map((e) => Profile.fromJson(Map<String, dynamic>.from(e as Map))).toList(),
-      encode: (v) => v.map((p) => p.toJson()).toList(),
-    );
 
-    // The field owns keystrokes; the (large) list re-filters only after the typing pause.
-    final searchCtl = useTextEditingController();
-    final query = useDebouncedText(searchCtl);
+    // The field owns keystrokes; the query runs only after the typing pause.
+    final seed = initialQuery ?? routeQueryParam(context, 'q');
+    final searchCtl = useTextEditingController(text: seed ?? '');
+    // A new "See all" (even for the same words: `t` changes) replaces whatever was typed before.
+    final seedStamp = routeQueryParam(context, 't');
+    useEffect(() {
+      if (seed != null && searchCtl.text != seed) searchCtl.text = seed;
+      return null;
+    }, [seed, seedStamp]);
+    final query = ilikeTerm(useDebouncedText(searchCtl));
     final togglingId = useState<String?>(null);
 
-    final items = data.data ?? const <Profile>[];
-    final filtered = useMemoized(() {
-      final q = query.toLowerCase();
-      return items.where((u) => q.isEmpty || (u.fullName ?? '').toLowerCase().contains(q) || u.email.toLowerCase().contains(q)).toList();
-    }, [items, query]);
-    final rows = useWindowed(filtered);
+    PostgrestFilterBuilder<T> filtered<T>(PostgrestFilterBuilder<T> q) {
+      final f = q.eq('role', role.name);
+      return query.isEmpty ? f : f.or(profileSearchOr(role.name, query));
+    }
+
+    final paged = usePagedQuery<Profile>(
+      (page) async {
+        final rows = await filtered(supabase.from('profiles').select(_userColumns)).order('created_at', ascending: false).order('id').range(page.from, page.to);
+        return rows.map(Profile.fromJson).toList();
+      },
+      // Only the unfiltered list is worth an offline copy; one cache entry per typed search would pile up.
+      cacheKey: query.isEmpty ? 'admin-${role.name}s-paged' : null,
+      keys: [role, query],
+      idOf: (p) => p.id,
+      decodeItem: (j) => Profile.fromJson(Map<String, dynamic>.from(j as Map)),
+      encodeItem: (p) => p.toJson(),
+    );
+    final total = useAsyncData<int>(
+      () => filtered(supabase.from('profiles').count(CountOption.exact)),
+      cacheKey: query.isEmpty ? 'admin-${role.name}s-count' : null,
+      keys: [role, query],
+    );
+
+    Future<void> reload() => Future.wait([paged.refetch(), total.refetch()]);
 
     Future<void> openForm(Profile? editing) async {
       await showAppSheet<void>(
@@ -170,7 +202,7 @@ class UserManager extends HookConsumerWidget {
         title: editing != null ? copy.editTitle : copy.addTitle,
         subtitle: editing != null ? copy.editDesc : copy.addDesc,
         scroll: false,
-        builder: (_) => _UserFormSheet(role: role, editing: editing, onSaved: data.refetch),
+        builder: (_) => _UserFormSheet(role: role, editing: editing, onSaved: reload),
       );
     }
 
@@ -189,12 +221,14 @@ class UserManager extends HookConsumerWidget {
       togglingId.value = u.id;
       try {
         await api<Object?>('/api/admin/users', method: 'PATCH', body: {'id': u.id, 'is_active': !u.isActive});
+        haptics.successPattern();
         toast.success('${copy.noun} ${!u.isActive ? 'activated' : 'deactivated'}');
-        await data.refetch();
+        // Patch the one row instead of reloading every loaded page.
+        paged.update((items) => [for (final x in items) x.id == u.id ? Profile.fromJson({...x.toJson(), 'is_active': !u.isActive}) : x]);
       } catch (e) {
         toast.error(errorMessage(e, 'Failed to update status'));
       } finally {
-        togglingId.value = null;
+        if (context.mounted) togglingId.value = null;
       }
     }
 
@@ -209,75 +243,81 @@ class UserManager extends HookConsumerWidget {
     Future<void> openDelete(Profile u) => showDialog<void>(
       context: context,
       barrierColor: c.overlay,
-      builder: (_) => _DeleteDialog(user: u, onDeleted: data.refetch),
+      builder: (_) => _DeleteDialog(
+        user: u,
+        onDeleted: () async {
+          paged.update((items) => items.where((x) => x.id != u.id).toList());
+          await total.refetch();
+        },
+      ),
     );
 
-    return AppScreen(
-      refreshing: data.refreshing,
-      onRefresh: data.refresh,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+    final items = paged.items;
+    final count = total.data ?? items.length;
+    final header = <Widget>[
+      Row(
         spacing: Spacing.md,
         children: [
-          Row(
-            spacing: Spacing.md,
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    AppText(copy.title, variant: TextVariant.title),
-                    AppText(copy.subtitle, variant: TextVariant.caption, tone: TextTone.muted),
-                  ],
-                ),
-              ),
-              AppButton(
-                title: copy.add,
-                size: ButtonSize.sm,
-                onPressed: () => openForm(null),
-                icon: const Icon(LucideIcons.plus, size: 16, color: Palette.white),
-              ),
-            ],
-          ),
-          AppInput(
-            placeholder: 'Search by name or email...',
-            controller: searchCtl,
-            left: Icon(LucideIcons.search, size: 18, color: c.mutedForeground),
-          ),
-          if (data.loading && data.data == null)
-            LoadingState(label: copy.loading)
-          else if (data.error != null && data.data == null)
-            ErrorState(error: data.error, onRetry: data.refetch)
-          else
-            AppCard(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: Spacing.md),
-                    child: AppText('${copy.all} (${filtered.length})', variant: TextVariant.heading),
-                  ),
-                  if (filtered.isEmpty)
-                    EmptyState(title: copy.empty)
-                  else
-                    for (var i = 0; i < rows.visible.length; i++)
-                      UserRow(
-                        key: ValueKey(rows.visible[i].id),
-                        user: rows.visible[i],
-                        role: role,
-                        isLast: i == rows.visible.length - 1,
-                        toggling: togglingId.value == rows.visible[i].id,
-                        onEdit: () => openForm(rows.visible[i]),
-                        onReset: () => openReset(rows.visible[i]),
-                        onToggle: () => toggleActive(rows.visible[i]),
-                        onDelete: role == UserRole.student ? () => openDelete(rows.visible[i]) : null,
-                      ),
-                  ShowMore(remaining: rows.remaining, pageSize: rows.pageSize, onTap: rows.showMore),
-                ],
-              ),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                AppText(copy.title, variant: TextVariant.title),
+                AppText(copy.subtitle, variant: TextVariant.caption, tone: TextTone.muted),
+              ],
             ),
+          ),
+          AppButton(
+            title: copy.add,
+            size: ButtonSize.sm,
+            onPressed: () => openForm(null),
+            icon: const Icon(LucideIcons.plus, size: 16, color: Palette.white),
+          ),
         ],
       ),
+      AppInput(
+        placeholder: 'Search by name, email or phone...',
+        controller: searchCtl,
+        left: Icon(LucideIcons.search, size: 18, color: c.mutedForeground),
+      ),
+      if (items.isNotEmpty) AppText('${copy.all} ($count)', variant: TextVariant.heading),
+    ];
+
+    final Widget? placeholder = paged.loading && items.isEmpty
+        ? const SkeletonList(count: 6, lines: 3)
+        : paged.error != null && items.isEmpty
+        ? ErrorState(error: paged.error, onRetry: paged.refetch)
+        : items.isEmpty
+        ? EmptyState(
+            title: copy.empty,
+            description: query.isEmpty ? null : 'Nothing matches "$query".',
+            icon: Icon(LucideIcons.users, size: 26, color: c.mutedForeground),
+          )
+        : null;
+
+    return AdminListView(
+      header: header,
+      placeholder: placeholder,
+      onRefresh: () => Future.wait([paged.refresh(), total.refetch()]),
+      itemCount: items.length,
+      footer: PagedFooter(data: paged),
+      itemBuilder: (context, i) {
+        final u = items[i];
+        return AppCard(
+          key: ValueKey(u.id),
+          child: UserRow(
+            user: u,
+            role: role,
+            isLast: true,
+            toggling: togglingId.value == u.id,
+            onOpen: role == UserRole.student ? () => context.push('/admin/students/${u.id}') : null,
+            onEdit: () => openForm(u),
+            onReset: () => openReset(u),
+            onToggle: () => toggleActive(u),
+            onDelete: role == UserRole.student ? () => openDelete(u) : null,
+          ),
+        );
+      },
     );
   }
 }
@@ -293,7 +333,9 @@ class UserRow extends ConsumerWidget {
   final VoidCallback onReset;
   final VoidCallback onToggle;
   final VoidCallback? onDelete;
-  const UserRow({super.key, required this.user, required this.role, required this.isLast, required this.toggling, required this.onEdit, required this.onReset, required this.onToggle, this.onDelete});
+  /// Opens the full profile (Student 360). Null = the name block is not tappable.
+  final VoidCallback? onOpen;
+  const UserRow({super.key, required this.user, required this.role, required this.isLast, required this.toggling, required this.onEdit, required this.onReset, required this.onToggle, this.onDelete, this.onOpen});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -318,13 +360,30 @@ class UserRow extends ConsumerWidget {
               spacing: Spacing.md,
               children: [
                 Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      AppText((u.fullName?.isNotEmpty ?? false) ? u.fullName! : '-', variant: TextVariant.subheading, maxLines: 1),
-                      AppText(u.email, variant: TextVariant.caption, tone: TextTone.muted, maxLines: 2),
-                      AppText('Phone: ${(u.phone?.isNotEmpty ?? false) ? u.phone : '-'}', variant: TextVariant.small, tone: TextTone.muted, maxLines: 1),
-                    ],
+                  child: Semantics(
+                    button: onOpen != null,
+                    label: onOpen != null ? 'Open ${u.displayName}' : null,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: onOpen,
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        spacing: Spacing.sm,
+                        children: [
+                          Avatar(name: u.fullName, email: u.email, url: u.avatarUrl, size: 40),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                AppText((u.fullName?.isNotEmpty ?? false) ? u.fullName! : '-', variant: TextVariant.subheading, maxLines: 1),
+                                AppText(u.email, variant: TextVariant.caption, tone: TextTone.muted, maxLines: 2),
+                                AppText('Phone: ${(u.phone?.isNotEmpty ?? false) ? u.phone : '-'}', variant: TextVariant.small, tone: TextTone.muted, maxLines: 1),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
                 ),
                 AppBadge(label: u.isActive ? 'Active' : 'Inactive', tone: u.isActive ? BadgeTone.success : BadgeTone.destructive),
@@ -335,6 +394,13 @@ class UserRow extends ConsumerWidget {
               spacing: Spacing.xs,
               runSpacing: Spacing.xs,
               children: [
+                if (onOpen != null)
+                  AppIconButton(
+                    label: 'Open student profile',
+                    size: 44,
+                    onPressed: onOpen,
+                    icon: Icon(LucideIcons.idCard, size: 18, color: c.primary),
+                  ),
                 AppIconButton(
                   label: 'Edit ${role.name}',
                   size: 44,

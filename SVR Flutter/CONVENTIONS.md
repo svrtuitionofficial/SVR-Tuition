@@ -16,6 +16,7 @@ Source tree mapping (RN → Flutter):
 | `auth/AuthProvider.tsx`    | `auth/auth_provider.dart` (`authProvider`, `AuthState`, `AuthNotifier.login/signup/signInWithGoogle/completeProfile/forgotPassword/updatePassword/signOut/refreshProfile/deleteAccount`, `sessionProvider`, `profileProvider`, `roleProvider`, `userIdProvider`) |
 | `auth/roles.ts`            | `auth/roles.dart` (`isProfileComplete`, `chatRestriction`, `validateStudentDetails`, `StudentDetails`, `phoneRe`, `dateRe`) |
 | `hooks/useAsyncData.ts`    | `hooks/use_async_data.dart` (`useAsyncData<T>(fetcher, cacheKey:, keys:, enabled:, decode:, encode:)` → `AsyncData<T>{data, loading, refreshing, error, fromCache, refetch(), refresh(), setData(fn)}`; `clearMemoryCache()`, `useOnAppResume(cb)`, `useRouteRefocus(cb)`, `routeObserver`) |
+| (new, no RN twin)          | `hooks/use_paged_query.dart` (`usePagedQuery<T>(fetchPage, cacheKey:, keys:, enabled:, pageSize:, idOf:, decodeItem:, encodeItem:)` → `PagedData<T>{items, loading, refreshing, loadingMore, hasMore, error, moreError, fromCache, loadMore(), refresh(), refetch(), update(edit)}`; `PageRequest{from, size, to, after, isFirst}`; pair with `PagedFooter(data:, auto:)` from `ui/paged_footer.dart`) |
 | `hooks/useOnline.ts`       | `hooks/use_online.dart` (`useOnline()`, `onlineProvider`, `isOnlineNow()`) |
 | `hooks/useLayout.ts`       | `hooks/use_layout.dart` (`useLayout()` → `LayoutInfo`) |
 | `hooks/useWindowed.ts`     | `hooks/use_windowed.dart` (`useWindowed(items)`) |

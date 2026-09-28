@@ -4,8 +4,10 @@ import '../../models/profile.dart';
 import 'components/user_manager.dart';
 
 class AdminTutorsScreen extends StatelessWidget {
-  const AdminTutorsScreen({super.key});
+  /// Search the list opens with (`/admin/tutors?q=`).
+  final String? initialQuery;
+  const AdminTutorsScreen({super.key, this.initialQuery});
 
   @override
-  Widget build(BuildContext context) => const UserManager(role: UserRole.tutor);
+  Widget build(BuildContext context) => UserManager(role: UserRole.tutor, initialQuery: initialQuery);
 }

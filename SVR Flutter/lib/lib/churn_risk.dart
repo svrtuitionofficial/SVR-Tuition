@@ -12,6 +12,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../core/supabase.dart';
 import 'date_utils.dart';
+import 'isolates.dart' show runHeavy;
 
 enum RiskFlag { attendance, homework, scores, fees }
 
@@ -36,6 +37,18 @@ Future<List<_Row>> _all(PostgrestTransformBuilder<List<_Row>> Function(int from,
   }
 }
 
+/// `.in()` lists stay under ~7 KB of URL: a centre-wide roster is split and the chunks read in parallel.
+const _inChunk = 200;
+
+List<List<String>> _chunks(List<String> ids) => [for (var i = 0; i < ids.length; i += _inChunk) ids.sublist(i, i + _inChunk > ids.length ? ids.length : i + _inChunk)];
+
+/// [_all] per id chunk ([ids] null = unscoped, one query). Rows of one student stay in one chunk, in query order.
+Future<List<_Row>> _allIn(List<String>? ids, PostgrestTransformBuilder<List<_Row>> Function(List<String>? chunk, int from, int to) build) async {
+  if (ids == null) return _all((f, t) => build(null, f, t));
+  final parts = await Future.wait([for (final c in _chunks(ids)) _all((f, t) => build(c, f, t))]);
+  return [for (final p in parts) ...p];
+}
+
 int _dayDiff(String from, String to) =>
     ((DateTime.parse('${to}T00:00:00Z').millisecondsSinceEpoch - DateTime.parse('${from}T00:00:00Z').millisecondsSinceEpoch) / 86400000).round();
 
@@ -45,43 +58,65 @@ Future<List<StudentRisk>> loadChurnRisk([List<String>? studentIds]) async {
   final today = getTodayIST();
   final d21 = getDaysAgoIST(21);
   final d42 = getDaysAgoIST(42);
-  // ponytail: .in() lists are fine for a tutor's roster; chunk them if one tutor ever has several hundred students.
-  PostgrestFilterBuilder<List<_Row>> scoped(PostgrestFilterBuilder<List<_Row>> q) => studentIds != null ? q.inFilter('student_id', studentIds) : q;
+  // Tutor rosters are scoped by student id (chunked); admin (studentIds null) reads what RLS allows, unscoped.
+  PostgrestFilterBuilder<List<_Row>> scoped(PostgrestFilterBuilder<List<_Row>> q, List<String>? chunk) => chunk != null ? q.inFilter('student_id', chunk) : q;
 
-  final enrollments = await _all((f, t) => scoped(supabase.from('enrollments').select('student_id, batch_id').eq('is_active', true)).range(f, t));
+  final enrollments = await _allIn(studentIds, (c, f, t) => scoped(supabase.from('enrollments').select('student_id, batch_id').eq('is_active', true), c).range(f, t));
   final ids = studentIds ?? enrollments.map((e) => e['student_id'] as String).toSet().toList();
   if (ids.isEmpty) return [];
   final batchIds = enrollments.map((e) => e['batch_id'] as String).toSet().toList();
+  final nowIso = DateTime.now().toUtc().toIso8601String();
 
   final results = await Future.wait<List<_Row>>([
-    _all((f, t) => scoped(supabase.from('attendance').select('student_id, date, status').gte('date', d42).lte('date', today)).range(f, t)),
+    _allIn(studentIds, (c, f, t) => scoped(supabase.from('attendance').select('student_id, date, status').gte('date', d42).lte('date', today), c).range(f, t)),
     batchIds.isNotEmpty
-        ? _all((f, t) => supabase
+        ? _allIn(batchIds, (c, f, t) => supabase
             .from('homework')
             .select('id, batch_id, student_id, due_date')
             .eq('homework_type', 'write')
-            .inFilter('batch_id', batchIds)
+            .inFilter('batch_id', c!)
             .gte('due_date', '${d42}T00:00:00+05:30')
-            .lte('due_date', DateTime.now().toUtc().toIso8601String())
+            .lte('due_date', nowIso)
             .range(f, t))
         : Future.value(<_Row>[]),
-    _all((f, t) => scoped(supabase.from('marks').select('student_id, score, updated_at, exam:exam_id(total_marks)').gte('updated_at', '${getDaysAgoIST(120)}T00:00:00+05:30'))
+    _allIn(studentIds, (c, f, t) => scoped(supabase.from('marks').select('student_id, score, updated_at, exam:exam_id(total_marks)').gte('updated_at', '${getDaysAgoIST(120)}T00:00:00+05:30'), c)
         .order('updated_at', ascending: false)
         .range(f, t)),
-    _all((f, t) => scoped(supabase.from('payments').select('student_id, due_date, month, year').eq('status', 'pending')).range(f, t)).catchError((_) => <_Row>[]),
+    _allIn(studentIds, (c, f, t) => scoped(supabase.from('payments').select('student_id, due_date, month, year').eq('status', 'pending'), c).range(f, t)).catchError((_) => <_Row>[]),
   ]);
   final attendance = results[0], homework = results[1], marks = results[2], payments = results[3];
 
-  final submitted = <String>{};
+  // Submissions per homework chunk, chunks in parallel (they were one sequential round trip each).
   final hwIds = homework.map((h) => h['id'] as String).toList();
-  for (var i = 0; i < hwIds.length; i += 200) {
-    final chunk = hwIds.sublist(i, i + 200 > hwIds.length ? hwIds.length : i + 200);
-    final rows = await _all((f, t) => scoped(supabase.from('homework_submissions').select('homework_id, student_id').inFilter('homework_id', chunk)).range(f, t));
-    for (final r in rows) {
-      submitted.add('${r['homework_id']}:${r['student_id']}');
-    }
-  }
+  final subParts = await Future.wait([
+    for (final chunk in _chunks(hwIds))
+      // Homework-id chunks already bound the read; the student scope only narrows it for tutors with small rosters.
+      _all((f, t) => scoped(supabase.from('homework_submissions').select('homework_id, student_id').inFilter('homework_id', chunk), studentIds != null && studentIds.length <= _inChunk ? studentIds : null).range(f, t)),
+  ]);
+  final submitted = <String>{for (final rows in subParts) for (final r in rows) '${r['homework_id']}:${r['student_id']}'};
 
+  final inputs = ChurnInputs(ids: ids, enrollments: enrollments, attendance: attendance, homework: homework, submitted: submitted, marks: marks, payments: payments, today: today, d21: d21);
+  return _scoreOffThread(inputs, attendance.length + homework.length + marks.length + payments.length + submitted.length);
+}
+
+/// Everything [scoreChurnRisk] needs: plain lists/maps, so it can cross to a background isolate.
+class ChurnInputs {
+  final List<String> ids;
+  final List<Map<String, dynamic>> enrollments, attendance, homework, marks, payments;
+  /// `'<homeworkId>:<studentId>'` for every submission.
+  final Set<String> submitted;
+  final String today, d21;
+  const ChurnInputs({required this.ids, required this.enrollments, required this.attendance, required this.homework, required this.submitted, required this.marks, required this.payments, required this.today, required this.d21});
+}
+
+// Top-level so the isolate closure captures only [inputs] (a closure inside loadChurnRisk would drag the query
+// builders along). Row count × ~48 bytes approximates the work against the budget's isolate threshold.
+Future<List<StudentRisk>> _scoreOffThread(ChurnInputs inputs, int rows) => runHeavy(() => scoreChurnRisk(inputs), size: rows * 48);
+
+/// Pure scoring over already-fetched rows (unit-testable; runs in an isolate for big centres).
+List<StudentRisk> scoreChurnRisk(ChurnInputs x) {
+  final ids = x.ids, enrollments = x.enrollments, attendance = x.attendance, homework = x.homework, marks = x.marks, payments = x.payments, submitted = x.submitted;
+  final today = x.today, d21 = x.d21;
   final batchesOf = <String, Set<String>>{};
   for (final e in enrollments) {
     (batchesOf[e['student_id'] as String] ??= <String>{}).add(e['batch_id'] as String);

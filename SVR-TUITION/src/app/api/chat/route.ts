@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { validateMessage } from '@/lib/chat-discipline'
 import { sendPushToUsers } from '@/lib/send-push'
+import { sanitizeUUID } from '@/lib/sanitize'
 
 export async function POST(req: NextRequest) {
   try {
@@ -17,7 +18,7 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json()
-    const { receiver_id, text, attachment_url, attachment_name, batch_id } = body
+    const { receiver_id, text, attachment_url, attachment_name, batch_id, reply_to_id } = body
 
     if (!receiver_id && !batch_id) {
       return NextResponse.json({ error: 'Missing receiver or batch ID' }, { status: 400 })
@@ -31,19 +32,40 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    // Quoted reply (1:1 only): the target must be a message between these same two people.
+    let replyToId: string | null = null
+    if (reply_to_id) {
+      replyToId = sanitizeUUID(reply_to_id)
+      if (!replyToId || batch_id || !receiver_id) {
+        return NextResponse.json({ error: 'Invalid reply target' }, { status: 400 })
+      }
+      const { data: target } = await supabase.from('messages').select('sender_id, receiver_id').eq('id', replyToId).maybeSingle()
+      const pair = (a: string, b: string) => [a, b].sort().join(':')
+      if (!target || pair(target.sender_id, target.receiver_id) !== pair(user.id, receiver_id)) {
+        return NextResponse.json({ error: 'Invalid reply target' }, { status: 400 })
+      }
+    }
+
     // Insert message
-    const { data, error } = await supabase
-      .from('messages')
-      .insert({
-        sender_id: user.id,
-        receiver_id: receiver_id || user.id, // For batch messages, receiver could be null or self. RLS allows sender=auth.uid()
-        ...(batch_id ? { batch_id: batch_id } : {}),
-        text: text ? validateMessage(text).sanitizedText : null,
-        attachment_url: attachment_url || null,
-        attachment_name: attachment_name || null,
-      })
-      .select()
-      .single()
+    const insert = (withReply: boolean) =>
+      supabase
+        .from('messages')
+        .insert({
+          sender_id: user.id,
+          receiver_id: receiver_id || user.id, // For batch messages, receiver could be null or self. RLS allows sender=auth.uid()
+          ...(batch_id ? { batch_id: batch_id } : {}),
+          text: text ? validateMessage(text).sanitizedText : null,
+          attachment_url: attachment_url || null,
+          attachment_name: attachment_name || null,
+          ...(withReply && replyToId ? { reply_to_id: replyToId } : {}),
+        })
+        .select()
+        .single()
+
+    let result = await insert(true)
+    // reply_to_id column not migrated yet (20260928_chat_reply_to.sql): send without the quote instead of failing.
+    if (result.error && replyToId && /reply_to_id/i.test(result.error.message)) result = await insert(false)
+    const { data, error } = result
 
     if (error) {
       // Postgres triggering exceptions for time constraints will be caught here

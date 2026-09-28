@@ -4,6 +4,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../auth/auth_provider.dart';
+import '../../components/announcements/announce_sheet.dart';
 import '../../core/api.dart';
 import '../../core/supabase.dart';
 import '../../hooks/use_async_data.dart';
@@ -35,6 +36,53 @@ String? normalizeScoreFormat(String value) {
     return score < 0 || score > 100 ? null : '$score/100';
   }
   return null;
+}
+
+/// Students of [roster] with nothing handed in yet, in roster order.
+List<String> pendingStudentIds(Iterable<String> roster, Iterable<String> submitted) {
+  final done = submitted.toSet();
+  return {
+    for (final id in roster)
+      if (id.isNotEmpty && !done.contains(id)) id,
+  }.toList();
+}
+
+/// One `student:<id>` target each; the send route takes at most 500 targets.
+List<String> reminderRecipients(Iterable<String> studentIds) => [for (final id in studentIds.take(500)) 'student:$id'];
+
+/// Who this work was set for: the one student it was assigned to, or the batch's active roster.
+Future<List<String>> assignedStudentIds({String? batchId, String? studentId}) async {
+  if ((studentId ?? '').isNotEmpty) return [studentId!];
+  if ((batchId ?? '').isEmpty) return const [];
+  final rows = await supabase.from('enrollments').select('student_id').eq('batch_id', batchId!).eq('is_active', true).limit(1000);
+  return [for (final r in rows) (r['student_id'] ?? '').toString()];
+}
+
+/// "5 of 28 students yet to submit" with the one-tap reminder (hidden when everyone has submitted).
+class RemindPendingCard extends ConsumerWidget {
+  final int pending;
+  final int total;
+  final VoidCallback onRemind;
+  const RemindPendingCard({super.key, required this.pending, required this.total, required this.onRemind});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    if (pending <= 0) return const SizedBox.shrink();
+    final c = ref.watch(colorsProvider);
+    return AppCard(
+      padding: const EdgeInsets.all(Spacing.md),
+      child: Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: Spacing.md,
+        runSpacing: Spacing.sm,
+        children: [
+          AppText('$pending of $total student${total == 1 ? '' : 's'} yet to submit', variant: TextVariant.label),
+          AppButton(title: 'Remind pending ($pending)', size: ButtonSize.sm, variant: ButtonVariant.outline, onPressed: onRemind, icon: Icon(LucideIcons.bellRing, size: 14, color: c.foreground)),
+        ],
+      ),
+    );
+  }
 }
 
 class _Submission {
@@ -99,7 +147,7 @@ class TutorHomeworkSubmissionsScreen extends HookConsumerWidget {
         final subs = (results[1] as List).cast<Map<String, dynamic>>();
         var submissions = <_Submission>[];
         if (subs.isNotEmpty) {
-          final profiles = await supabase.from('profiles').select('*').inFilter('id', subs.map((s) => s['student_id'] as String).toList());
+          final profiles = await supabase.from('profiles').select('id, full_name, email, role').inFilter('id', subs.map((s) => s['student_id'] as String).toSet().toList());
           final map = {for (final p in profiles) p['id'] as String: Profile.fromJson(p)};
           submissions = [for (final s in subs) _Submission(HomeworkSubmission.fromJson(s), map[s['student_id'] as String])];
         }
@@ -113,6 +161,18 @@ class TutorHomeworkSubmissionsScreen extends HookConsumerWidget {
 
     // A class can exceed 30 submissions; page the cards instead of mounting every one.
     final subRows = useWindowed(data.data?.submissions ?? const <_Submission>[], resetKeys: [data.data]);
+
+    // Who still owes this homework: the assigned roster minus everyone who handed something in.
+    final hw = data.data?.homework;
+    final roster = useAsyncData<List<String>>(
+      () => assignedStudentIds(batchId: hw?.batchId, studentId: hw?.studentId),
+      cacheKey: 'tutor-homework-roster:$homeworkId',
+      keys: [homeworkId, hw?.batchId, hw?.studentId],
+      enabled: hw != null,
+      refetchOnFocus: false,
+      decode: (j) => [for (final e in j as List) e.toString()],
+    );
+    final pending = useMemoized(() => pendingStudentIds(roster.data ?? const [], (data.data?.submissions ?? const <_Submission>[]).map((s) => s.sub.studentId)), [roster.data, data.data]);
 
     // Which card's Save triggered the refetch that is about to land.
     final justSaved = useRef<String?>(null);
@@ -208,6 +268,21 @@ class TutorHomeworkSubmissionsScreen extends HookConsumerWidget {
                 ],
               ),
             ),
+            // A locked homework takes no more submissions: nothing to remind about.
+            if (!homework.isLocked)
+              RemindPendingCard(
+                pending: pending.length,
+                total: roster.data?.length ?? 0,
+                onRemind: () => showAnnounceSheet(
+                  context,
+                  recipients: reminderRecipients(pending),
+                  audienceLabel: pending.length == 1 ? '1 student yet to submit' : '${pending.length} students yet to submit',
+                  title: 'Reminder: ${homework.title}',
+                  message: 'Please submit your homework "${homework.title}"${(homework.dueDate ?? '').isNotEmpty ? ' (due ${formatDisplayDate(homework.dueDate)})' : ''}.',
+                  type: 'homework',
+                  link: '/student/homework',
+                ),
+              ),
             if (d.submissions.isEmpty)
               EmptyState(title: 'No submissions yet', icon: Icon(LucideIcons.fileText, size: 26, color: c.mutedForeground))
             else

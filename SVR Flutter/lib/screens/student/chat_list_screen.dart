@@ -6,11 +6,14 @@ import 'package:intl/intl.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../auth/auth_provider.dart';
+import '../../components/chat/chat_inbox.dart';
 import '../../components/chat/chat_vectors.dart';
 import '../../components/chat/message_bubble.dart' show kChatAccent;
 import '../../core/api.dart';
+import '../../components/chat/use_chat_thread.dart' show chatPairFilter;
 import '../../core/supabase.dart';
 import '../../hooks/use_async_data.dart';
+import '../../hooks/use_debounced.dart';
 import '../../lib/chat_presence.dart';
 import '../../auth/roles.dart';
 import '../../lib/device_profile.dart';
@@ -86,13 +89,17 @@ class _Tutor {
 
 bool _sameDay(DateTime a, DateTime b) => a.day == b.day && a.month == b.month && a.year == b.year;
 
+// Built once: DateFormat parses its pattern on construction, and this runs for every row on every build.
+final _timeFmt = DateFormat('hh:mm a');
+final _dayFmt = DateFormat('d MMM');
+
 String _formatChatTime(String iso) {
   try {
     final d = DateTime.parse(iso).toLocal();
     final now = DateTime.now();
-    if (_sameDay(d, now)) return DateFormat('hh:mm a').format(d).toLowerCase();
+    if (_sameDay(d, now)) return _timeFmt.format(d).toLowerCase();
     if (_sameDay(d, now.subtract(const Duration(days: 1)))) return 'Yesterday';
-    return DateFormat('d MMM').format(d);
+    return _dayFmt.format(d);
   } catch (_) {
     return '';
   }
@@ -102,6 +109,16 @@ int _ms(String iso) => DateTime.tryParse(iso)?.millisecondsSinceEpoch ?? 0;
 
 Future<List<_Tutor>> _loadStudentTutors(String uid) async {
   var rawTutors = <_Tutor>[];
+  const cols = 'id, sender_id, receiver_id, text, attachment_url, attachment_name, is_read, created_at';
+  // Neither read needs the tutor list: they leave with it (one round trip, not two in a row).
+  // Egress: the newest few rows cover almost every preview, unread badges only need sender ids, and a tutor
+  // quiet for longer gets one targeted row (this was a single 500-row pull of full messages).
+  final messagesF = (
+    supabase.from('messages').select(cols).or('sender_id.eq.$uid,receiver_id.eq.$uid').order('created_at', ascending: false).limit(60),
+    supabase.from('messages').select('sender_id').eq('receiver_id', uid).eq('is_read', false).limit(500),
+  ).wait;
+  // Awaited inside the try below; a failure before that must not surface as an unhandled error.
+  messagesF.ignore();
 
   try {
     final res = await api<Map<String, dynamic>?>('/api/student/chat/tutors');
@@ -153,36 +170,36 @@ Future<List<_Tutor>> _loadStudentTutors(String uid) async {
   if (rawTutors.isNotEmpty) {
     try {
       final tutorIds = rawTutors.map((t) => t.id).toSet();
-      final msgs = await supabase
-          .from('messages')
-          .select('id, sender_id, receiver_id, text, attachment_url, attachment_name, is_read, created_at')
-          .or('sender_id.eq.$uid,receiver_id.eq.$uid')
-          .order('created_at', ascending: false)
-          // ponytail: last-message preview only needs the newest rows; unread badges cap out past 500 messages.
-          .limit(500);
-
-      if (msgs.isNotEmpty) {
-        final last = <String, _LastMessage>{};
-        final unread = <String, int>{};
-        for (final m in msgs) {
-          final senderId = m['sender_id'] as String?;
-          final receiverId = m['receiver_id'] as String?;
-          final otherId = senderId == uid ? receiverId : senderId;
-          if (otherId == null || !tutorIds.contains(otherId)) continue;
-          if (!last.containsKey(otherId)) {
-            last[otherId] = _LastMessage(
-              text: m['text'] as String?,
-              attachmentName: m['attachment_name'] as String?,
-              createdAt: (m['created_at'] ?? '').toString(),
-              isMe: senderId == uid,
-              isRead: (m['is_read'] as bool?) ?? false,
-              deleted: m['text'] == null && m['attachment_url'] == null,
-            );
-            unread[otherId] = 0;
-          }
-          if (senderId == otherId && receiverId == uid && m['is_read'] != true) unread[otherId] = (unread[otherId] ?? 0) + 1;
+      final (recent, unreadRows) = await messagesF;
+      final lastRows = <String, Map<String, dynamic>>{};
+      for (final m in recent) {
+        final senderId = m['sender_id'] as String?;
+        final otherId = senderId == uid ? m['receiver_id'] as String? : senderId;
+        if (otherId != null && tutorIds.contains(otherId)) lastRows.putIfAbsent(otherId, () => m);
+      }
+      final quiet = tutorIds.where((id) => !lastRows.containsKey(id)).toList();
+      if (quiet.isNotEmpty && recent.length >= 60) {
+        final older = await Future.wait([
+          for (final id in quiet) supabase.from('messages').select(cols).or(chatPairFilter(uid, id)).order('created_at', ascending: false).limit(1),
+        ]);
+        for (var i = 0; i < quiet.length; i++) {
+          if (older[i].isNotEmpty) lastRows[quiet[i]] = older[i].first;
         }
+      }
+      final unread = unreadBySender(unreadRows, only: tutorIds);
+      final last = {
+        for (final e in lastRows.entries)
+          e.key: _LastMessage(
+            text: e.value['text'] as String?,
+            attachmentName: e.value['attachment_name'] as String?,
+            createdAt: (e.value['created_at'] ?? '').toString(),
+            isMe: e.value['sender_id'] == uid,
+            isRead: (e.value['is_read'] as bool?) ?? false,
+            deleted: e.value['text'] == null && e.value['attachment_url'] == null,
+          ),
+      };
 
+      if (last.isNotEmpty || unread.isNotEmpty) {
         rawTutors = rawTutors.map((t) => t.withMessages(last[t.id], unread[t.id] ?? 0)).toList();
 
         rawTutors.sort((a, b) {
@@ -219,8 +236,14 @@ class StudentChatListScreen extends HookConsumerWidget {
     );
     final data = res.data;
 
-    final q = useState('');
+    // The field owns the keystrokes: the screen filters once typing pauses, not on every character.
+    final searchCtl = useTextEditingController();
+    final query = useDebouncedText(searchCtl, 200);
     final selectedFilter = useState('all');
+    final shadows = ref.watch(perfProvider.select((p) => p.shadows));
+    // Back from a thread: its messages are read now, so previews and badges reload even inside the freshness window.
+    final reload = useRef(res.refetch);
+    reload.value = res.refetch;
     // Tutors who hid their online status never broadcast presence, so they simply show no dot.
     // Lite phones only listen (a presence heartbeat is one more websocket timer on a 2 GB device).
     final broadcast = ref.watch(perfProvider.select((p) => p.presenceBroadcast));
@@ -237,7 +260,7 @@ class StudentChatListScreen extends HookConsumerWidget {
     final totalUnread = useMemoized(() => (data ?? const <_Tutor>[]).fold<int>(0, (acc, t) => acc + t.unreadCount), [data]);
 
     final tutors = useMemoized(() {
-      final s = q.value.trim().toLowerCase();
+      final s = query.trim().toLowerCase();
       final f = selectedFilter.value;
       return (data ?? const <_Tutor>[]).where((t) {
         if (f == 'unread' && t.unreadCount <= 0) return false;
@@ -251,7 +274,7 @@ class StudentChatListScreen extends HookConsumerWidget {
             (t.batchName ?? '').toLowerCase().contains(s) ||
             (t.lastMessage?.text ?? '').toLowerCase().contains(s);
       }).toList();
-    }, [data, q.value, selectedFilter.value]);
+    }, [data, query, selectedFilter.value]);
 
     Widget heroChip({required Color bg, required Color border, required List<Widget> children}) => Container(
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
@@ -259,20 +282,31 @@ class StudentChatListScreen extends HookConsumerWidget {
           child: Row(mainAxisSize: MainAxisSize.min, spacing: 4, children: [for (final w in children) w is Text ? Flexible(child: w) : w]),
         );
 
-    Widget filterPill(String label, bool selected, VoidCallback onTap) => Tap(
-          onTap: onTap,
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
-            decoration: BoxDecoration(
-              color: selected ? kChatAccent : c.card,
-              border: Border.all(color: selected ? kChatAccent : c.cardBorder),
-              borderRadius: BorderRadius.circular(Radii.full),
+    // The pill keeps its compact look; the transparent space around it makes the tap area a full touch target.
+    Widget filterPill(String label, bool selected, VoidCallback onTap) => Semantics(
+          button: true,
+          selected: selected,
+          child: Tap(
+            onTap: onTap,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: kTouchTarget),
+              child: Center(
+                widthFactor: 1,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: selected ? kChatAccent : c.card,
+                    border: Border.all(color: selected ? kChatAccent : c.cardBorder),
+                    borderRadius: BorderRadius.circular(Radii.full),
+                  ),
+                  child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: selected ? Palette.white : c.foreground)),
+                ),
+              ),
             ),
-            child: Text(label, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: selected ? Palette.white : c.foreground)),
           ),
         );
 
-    final filtering = q.value.isNotEmpty || selectedFilter.value != 'all';
+    final filtering = query.isNotEmpty || selectedFilter.value != 'all';
 
     return AppScreen(
       onRefresh: res.refresh,
@@ -315,7 +349,7 @@ class StudentChatListScreen extends HookConsumerWidget {
                                   Container(
                                     width: 32,
                                     height: 32,
-                                    decoration: BoxDecoration(color: kChatAccent, borderRadius: BorderRadius.circular(10), boxShadow: const [BoxShadow(color: Color(0x4d5B4DF0), blurRadius: 6, offset: Offset(0, 2))]),
+                                    decoration: BoxDecoration(color: kChatAccent, borderRadius: BorderRadius.circular(10), boxShadow: shadows ? const [BoxShadow(color: Color(0x4d5B4DF0), blurRadius: 6, offset: Offset(0, 2))] : null),
                                     child: const Center(child: Icon(LucideIcons.messageSquare, size: 17, color: Palette.white)),
                                   ),
                                   Flexible(child: Text('Faculty Messages', maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900, letterSpacing: -0.2, color: c.foreground))),
@@ -377,7 +411,6 @@ class StudentChatListScreen extends HookConsumerWidget {
                 children: [
                   Wrap(
                     spacing: 6,
-                    runSpacing: 6,
                     children: [
                       filterPill('All Mentors (${data?.length ?? 0})', selectedFilter.value == 'all', () => selectedFilter.value = 'all'),
                       if (totalUnread > 0) filterPill('● Unread ($totalUnread)', selectedFilter.value == 'unread', () => selectedFilter.value = 'unread'),
@@ -392,17 +425,16 @@ class StudentChatListScreen extends HookConsumerWidget {
                   AppInput(
                     minHeight: 40,
                     placeholder: 'Search mentor by name, subject, or message...',
-                    value: q.value,
-                    onChanged: (v) => q.value = v,
+                    controller: searchCtl,
+                    textInputAction: TextInputAction.search,
                     radius: BorderRadius.circular(12),
                     left: Icon(LucideIcons.search, size: 15, color: c.mutedForeground),
-                    right: q.value.isNotEmpty
-                        ? GestureDetector(
-                            behavior: HitTestBehavior.opaque,
-                            onTap: () => q.value = '',
-                            child: Padding(padding: const EdgeInsets.all(4), child: Icon(LucideIcons.x, size: 14, color: c.mutedForeground)),
-                          )
-                        : null,
+                    right: ValueListenableBuilder<TextEditingValue>(
+                      valueListenable: searchCtl,
+                      builder: (_, v, _) => v.text.isEmpty
+                          ? const SizedBox.shrink()
+                          : AppIconButton(label: 'Clear search', size: 32, onPressed: searchCtl.clear, icon: Icon(LucideIcons.x, size: 14, color: c.mutedForeground)),
+                    ),
                   ),
                 ],
               ),
@@ -442,10 +474,12 @@ class StudentChatListScreen extends HookConsumerWidget {
                           child: _TutorCard(
                             tutor: tutors[i],
                             online: online.contains(tutors[i].id),
-                            onTap: () => context.push(Uri(
-                              path: '/student/chat/${tutors[i].id}',
-                              queryParameters: {'name': ?tutors[i].fullName, 'email': ?tutors[i].email},
-                            ).toString()),
+                            onTap: () => context
+                                .push(Uri(
+                                  path: '/student/chat/${tutors[i].id}',
+                                  queryParameters: {'name': ?tutors[i].fullName, 'email': ?tutors[i].email},
+                                ).toString())
+                                .then((_) => reload.value()),
                           ),
                         ),
                   ],

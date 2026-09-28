@@ -78,6 +78,9 @@ Future<void> showPaymentConfirmationModal(
   await clearPendingUpi();
 }
 
+/// Admin UPI accounts, read once per session window (see the modal's effect).
+({DateTime at, List<UpiAccount> accounts})? _upiAccountsCache;
+
 class PaymentConfirmationModal extends HookConsumerWidget {
   final String? paymentId;
   final String? studentId;
@@ -123,22 +126,25 @@ class PaymentConfirmationModal extends HookConsumerWidget {
     final uploadingProof = useState(false);
     final proofFile = useState<PickedFile?>(null);
     final proofUrl = useState<String?>(null);
-    final accounts = useState<List<UpiAccount>>(defaultUpiAccounts);
+    final accounts = useState<List<UpiAccount>>(_upiAccountsCache?.accounts ?? defaultUpiAccounts);
     final activeAccountIndex = useState(0);
     final copiedField = useState<_CopyField?>(null);
     final copyTimer = useRef<Timer?>(null);
 
     // Admin-configured UPI accounts (chat_settings.payment_upi_config); defaults otherwise.
+    // Cached for the session (10 min): reopening the modal paints the configured account at once, no re-read.
     useEffect(() {
+      final hit = _upiAccountsCache;
+      if (hit != null && DateTime.now().difference(hit.at) < const Duration(minutes: 10)) return null;
       var active = true;
       () async {
         try {
           final data = await supabase.from('chat_settings').select('setting_value').eq('setting_key', upiConfigSettingKey).maybeSingle();
           final val = data?['setting_value'];
-          if (active && val is Map) {
-            final cfg = PaymentGatewaysConfig.fromJson(val.cast<String, dynamic>());
-            if (cfg.accounts.isNotEmpty) accounts.value = cfg.accounts;
-          }
+          final cfg = val is Map ? PaymentGatewaysConfig.fromJson(val.cast<String, dynamic>()) : null;
+          final list = cfg != null && cfg.accounts.isNotEmpty ? cfg.accounts : defaultUpiAccounts;
+          _upiAccountsCache = (at: DateTime.now(), accounts: list);
+          if (active && cfg != null && cfg.accounts.isNotEmpty) accounts.value = cfg.accounts;
         } catch (_) {
           // use defaults
         }
@@ -172,7 +178,10 @@ class PaymentConfirmationModal extends HookConsumerWidget {
     // Generate deep links with real amount
     final custom = _parseFloat(paidAmount.value);
     final payRupees = custom != null && custom > 0 ? custom : rupees;
-    final note = 'Fee - $paymentLabel';
+    // "SVR <code> <MMM yy>" lands in the bank statement narration, so statement matching can pair this credit
+    // with the student even when the family never types the UTR.
+    final sid = studentId;
+    final note = sid != null && sid.isNotEmpty ? upiReference(studentId: sid, month: month, year: year) : 'Fee - $paymentLabel';
     final opts = GPayDeepLinkOptions(amountRupees: payRupees, transactionNote: note);
     final gpayLink = buildGPayDeepLink(opts, activeAccount);
     final phonepeLink = buildPhonePeDeepLink(opts, activeAccount);

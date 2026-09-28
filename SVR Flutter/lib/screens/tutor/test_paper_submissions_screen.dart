@@ -5,6 +5,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../auth/auth_provider.dart';
+import '../../components/announcements/announce_sheet.dart';
 import '../../core/api.dart';
 import '../../core/supabase.dart';
 import '../../hooks/use_async_data.dart';
@@ -16,7 +17,7 @@ import '../../models/models.dart';
 import '../../shell/role_shell.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
-import 'homework_submissions_screen.dart' show normalizeScoreFormat;
+import 'homework_submissions_screen.dart' show RemindPendingCard, assignedStudentIds, normalizeScoreFormat, pendingStudentIds, reminderRecipients;
 
 class _SubmissionWithStudent {
   final TestSubmission sub;
@@ -76,15 +77,15 @@ class TutorTestPaperSubmissionsScreen extends HookConsumerWidget {
         ]);
         final paper = results[0] as Map<String, dynamic>;
         final subs = (results[1] as List).cast<Map<String, dynamic>>();
-        Batch? batch;
         final batchId = paper['batch_id'] as String?;
-        if (batchId != null) {
-          final b = await supabase.from('batches').select('*').eq('id', batchId).single();
-          batch = Batch.fromJson(b);
-        }
+        // Batch name and student names are independent: fetched together, not one after the other.
+        final (b, profiles) = await (
+          batchId != null ? supabase.from('batches').select('id, name, subject, is_active').eq('id', batchId).single() : Future<Map<String, dynamic>?>.value(null),
+          subs.isNotEmpty ? supabase.from('profiles').select('id, full_name, email, role').inFilter('id', subs.map((s) => s['student_id'] as String).toSet().toList()) : Future.value(const <Map<String, dynamic>>[]),
+        ).wait;
+        final batch = b == null ? null : Batch.fromJson(b);
         var submissions = <_SubmissionWithStudent>[];
         if (subs.isNotEmpty) {
-          final profiles = await supabase.from('profiles').select('*').inFilter('id', subs.map((s) => s['student_id'] as String).toSet().toList());
           final map = {for (final p in profiles) p['id'] as String: Profile.fromJson(p)};
           submissions = [for (final s in subs) _SubmissionWithStudent(TestSubmission.fromJson(s), map[s['student_id'] as String])];
         }
@@ -137,6 +138,18 @@ class TutorTestPaperSubmissionsScreen extends HookConsumerWidget {
       return (total: subs.length, graded: graded, pending: subs.length - graded);
     }, [data.data]);
 
+    // Who still owes an answer sheet: the assigned roster minus everyone who uploaded one.
+    final paperRow = data.data?.paper;
+    final roster = useAsyncData<List<String>>(
+      () => assignedStudentIds(batchId: paperRow?.batchId, studentId: paperRow?.studentId),
+      cacheKey: 'tutor-test-roster:$testPaperId',
+      keys: [testPaperId, paperRow?.batchId, paperRow?.studentId],
+      enabled: paperRow != null,
+      refetchOnFocus: false,
+      decode: (j) => [for (final e in j as List) e.toString()],
+    );
+    final pending = useMemoized(() => pendingStudentIds(roster.data ?? const [], (data.data?.submissions ?? const <_SubmissionWithStudent>[]).map((s) => s.sub.studentId)), [roster.data, data.data]);
+
     // Page the cards: a whole batch's submissions can pass 30 rows.
     final subRows = useWindowed(filtered, resetKeys: [searchQuery.value, data.data]);
 
@@ -187,6 +200,21 @@ class TutorTestPaperSubmissionsScreen extends HookConsumerWidget {
                 statCard('${stats.pending}', 'Pending Review', color: Palette.amber[500]),
               ],
             ),
+            // A locked paper takes no more uploads: nothing to remind about.
+            if (!paper.isLocked)
+              RemindPendingCard(
+                pending: pending.length,
+                total: roster.data?.length ?? 0,
+                onRemind: () => showAnnounceSheet(
+                  context,
+                  recipients: reminderRecipients(pending),
+                  audienceLabel: pending.length == 1 ? '1 student yet to submit' : '${pending.length} students yet to submit',
+                  title: 'Reminder: ${paper.title}',
+                  message: 'Please upload your answer sheet for "${paper.title}".',
+                  type: 'test',
+                  link: '/student/test-papers',
+                ),
+              ),
             AppButton(
               title: 'View Paper',
               variant: ButtonVariant.outline,

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { verifyFileAccessToken } from '@/lib/secure-file-access'
-import { ratelimit, getClientIdentifier } from '@/lib/rate-limit'
+import { getRateLimitIdentity, getRetryAfterSeconds, ratelimit } from '@/lib/rate-limit'
 
 function isLegacyDriveId(id: string): boolean {
   return /^[a-zA-Z0-9_-]{20,}$/.test(id)
@@ -15,13 +15,13 @@ function isLegacyDriveId(id: string): boolean {
 export async function GET(request: NextRequest) {
   try {
     // Rate limiting for downloads
-    const clientId = getClientIdentifier(request)
+    const clientId = getRateLimitIdentity(request) // per session: a centre shares one IP
     const rateLimitResult = await ratelimit.upload(clientId) // Using upload limits for downloads too
     
     if (!rateLimitResult.success) {
       return NextResponse.json(
         { error: 'Too many download requests. Please try again later.' },
-        { status: 429 }
+        { status: 429, headers: { 'Retry-After': String(getRetryAfterSeconds(rateLimitResult.reset)) } }
       )
     }
 
