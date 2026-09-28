@@ -480,6 +480,15 @@ class StudentTestPapersScreen extends HookConsumerWidget {
                 textAlign: TextAlign.center,
               ),
             ),
+            // What to do next: practise with a quiz while nothing is waiting here.
+            if (view.total == 0 || tab.value == _Tab.pending)
+              AppButton(
+                title: 'Practice a quiz',
+                size: ButtonSize.sm,
+                variant: ButtonVariant.outline,
+                onPressed: () => context.push('/student/quizzes'),
+                icon: Icon(LucideIcons.listChecks, size: 14, color: c.foreground),
+              ),
           ],
         ),
       );

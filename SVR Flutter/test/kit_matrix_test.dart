@@ -158,20 +158,27 @@ void main() {
       Navigator.of(ctx).pop();
       await tester.pumpAndSettle();
 
-      final picked = showConfirmDialog(ctx, title: 'Delete this payment record?', message: 'This removes the receipt for $_longName from $_longBatch. It cannot be undone.', confirmLabel: 'Delete', destructive: true);
+      bool? pickedValue;
+      showConfirmDialog(ctx, title: 'Delete this payment record?', message: 'This removes the receipt for $_longName from $_longBatch. It cannot be undone.', confirmLabel: 'Delete', destructive: true).then((v) => pickedValue = v);
       await tester.pumpAndSettle();
       expectNotTruncated(tester, 'Delete');
       expectNotTruncated(tester, 'Cancel');
       expect(tester.getSize(find.byType(ConfirmDialog)).width, lessThanOrEqualTo(d.size.width));
+      // A window shorter than the dialog (split screen): the buttons are reached by scrolling.
+      await tester.ensureVisible(find.text('Delete'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Delete'));
       await tester.pumpAndSettle();
-      expect(await picked, isTrue);
+      expect(pickedValue, isTrue);
 
-      final ok = confirm(ctx, 'Discard "Attendance · $_longBatch"? This change will not be saved.', title: 'Discard queued change', confirmLabel: 'Discard', destructive: true);
+      bool? okValue;
+      confirm(ctx, 'Discard "Attendance · $_longBatch"? This change will not be saved.', title: 'Discard queued change', confirmLabel: 'Discard', destructive: true).then((v) => okValue = v);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Cancel'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Cancel'));
       await tester.pumpAndSettle();
-      expect(await ok, isFalse);
+      expect(okValue, isFalse);
     });
   }
 

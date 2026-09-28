@@ -25,6 +25,7 @@ import '../../models/models.dart' hide FileEntityType;
 import '../../lib/device_profile.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
+import '../shared/doubts_screen.dart' show AskDoubtButton;
 import 'homework/homework_item.dart';
 import 'homework/homework_shared.dart';
 import 'homework/submit_homework_sheet.dart';
@@ -442,6 +443,16 @@ class StudentHomeworkViewScreen extends HookConsumerWidget {
                               ),
                             ],
                           ),
+                        ),
+                      ),
+
+                      // Stuck? Ask the tutor, with this assignment already named in the doubt.
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: AskDoubtButton(
+                          variant: ButtonVariant.outline,
+                          subject: batch?.subject,
+                          reference: "Homework '${homework.title}'${homework.dueDate != null && homework.dueDate!.isNotEmpty ? ' (due ${fmtHomeworkDate(homework.dueDate!)})' : ''}",
                         ),
                       ),
 

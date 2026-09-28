@@ -120,8 +120,12 @@ class FilesSection extends HookConsumerWidget {
   final VoidCallback onZip;
   final VoidCallback onDownloadAll;
   final void Function(DriveFile f) onDownload;
+
+  /// Extra toolbar action ("Save all for offline"); null = none.
+  final Widget? offlineAction;
   const FilesSection({
     super.key,
+    this.offlineAction,
     required this.files,
     required this.progress,
     required this.onCancel,
@@ -187,6 +191,8 @@ class FilesSection extends HookConsumerWidget {
             ),
           ],
         ),
+
+        ?offlineAction,
 
         // Active Download Progress Card
         if (p != null)

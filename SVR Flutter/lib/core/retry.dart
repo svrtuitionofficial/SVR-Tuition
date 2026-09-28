@@ -102,6 +102,8 @@ String errorMessage(Object? e, [String fallback = 'Something went wrong.']) {
   if (isNetworkError(e)) return networkErrorMessage;
   // TypeError, RangeError, StateError…: for the crash report, not for the user.
   if (e is Error) return fallback;
+  // A response that could not be parsed ("Unexpected character …") is a server / proxy fault, not user copy.
+  if (e is FormatException) return fallback;
   String? message;
   String? code;
   try {

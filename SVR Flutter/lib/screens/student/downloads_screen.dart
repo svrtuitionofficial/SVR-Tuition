@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter_hooks/flutter_hooks.dart';
+import 'package:go_router/go_router.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:open_filex/open_filex.dart';
@@ -33,7 +34,7 @@ class OfflineDownloadsScreen extends HookConsumerWidget {
     Future<void> open(OfflineItem item) async {
       final file = await cachedFile(item.url);
       if (file == null) {
-        toast.error('File no longer on this device', 'Save it again from ${item.kind == OfflineKind.homework ? 'the homework' : 'Class Materials'}.');
+        toast.error('File no longer on this device', 'Save it again from ${item.kind == OfflineKind.homework ? 'the homework' : 'Class Materials or Question Papers'}.');
         await removeOffline(item.url);
         return;
       }
@@ -72,6 +73,8 @@ class OfflineDownloadsScreen extends HookConsumerWidget {
             title: 'No downloads yet',
             description: 'Tap the cloud icon on homework material or class materials to keep a copy for offline use.',
             icon: Icon(LucideIcons.cloudDownload, size: 26, color: c.mutedForeground),
+            action: () => context.push('/student/materials'),
+            actionLabel: 'Browse class materials',
           );
 
     final header = items.isEmpty

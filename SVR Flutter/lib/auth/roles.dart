@@ -64,3 +64,10 @@ String? validateStudentDetails(StudentDetails f) {
   if (f.address.length < 10) return 'Please enter a complete address.';
   return null;
 }
+
+/// True when the account's sign-in is Google only (`app_metadata.provider` / `providers` from Supabase Auth).
+bool signedInWithGoogle(Map<String, dynamic>? appMetadata) {
+  final m = appMetadata ?? const {};
+  final providers = [if (m['providers'] is List) ...(m['providers'] as List).map((p) => '$p'), if (m['provider'] != null) '${m['provider']}'];
+  return providers.contains('google') && !providers.contains('email');
+}

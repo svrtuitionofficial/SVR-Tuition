@@ -11,7 +11,10 @@ enum BadgeKind {
   perfectScore('Perfect Score'),
   mostImproved('Most Improved'),
   attendanceStar('Attendance Star'),
-  homeworkStreak('Homework Streak');
+  homeworkStreak('Homework Streak'),
+  studyStreak7('7-Day Streak'),
+  studyStreak30('30-Day Streak'),
+  weeklyGoal('Weekly Goal');
 
   final String title;
   const BadgeKind(this.title);
@@ -38,6 +41,9 @@ class EarnedBadge {
 const minRankedForRankBadges = 2;
 /// Homework handed in on time, consecutively.
 const homeworkStreakForBadge = 5;
+/// Consecutive active study days (lib/lib/student_streak.dart) for the streak badges; the longer one replaces the shorter.
+const studyStreakForBadge = 7;
+const studyStreakLongForBadge = 30;
 /// Scores needed in BOTH the period and the previous one before "Most Improved" compares averages.
 const minAttemptsForImprovement = 2;
 
@@ -85,6 +91,8 @@ List<EarnedBadge> computeBadges({
   List<({String batch, Board board})> boards = const [],
   ({int sessions, int attended})? attendance,
   int homeworkStreak = 0,
+  int studyStreak = 0,
+  ({int active, int goal})? week,
 }) {
   final earned = <BadgeKind, String>{};
   void add(BadgeKind k, String detail) => earned.putIfAbsent(k, () => detail);
@@ -115,6 +123,12 @@ List<EarnedBadge> computeBadges({
     add(BadgeKind.attendanceStar, '${attendance.sessions}/${attendance.sessions} classes this month');
   }
   if (homeworkStreak >= homeworkStreakForBadge) add(BadgeKind.homeworkStreak, '$homeworkStreak on time in a row');
+  if (studyStreak >= studyStreakLongForBadge) {
+    add(BadgeKind.studyStreak30, '$studyStreak study days in a row');
+  } else if (studyStreak >= studyStreakForBadge) {
+    add(BadgeKind.studyStreak7, '$studyStreak study days in a row');
+  }
+  if (week != null && week.goal > 0 && week.active >= week.goal) add(BadgeKind.weeklyGoal, '${week.active}/${week.goal} active days this week');
 
   return [for (final k in BadgeKind.values) if (earned[k] case final d?) EarnedBadge(k, d)];
 }

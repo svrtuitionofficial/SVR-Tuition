@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../auth/auth_provider.dart';
 import '../../components/calendar/calendar_agenda.dart';
@@ -8,6 +10,7 @@ import '../../hooks/use_async_data.dart';
 import '../../lib/calendar_events.dart';
 import '../../lib/date_utils.dart';
 import '../../shell/role_shell.dart';
+import '../../theme/theme.dart';
 import '../../ui/ui.dart';
 import '../../lib/my_batches.dart';
 
@@ -111,17 +114,67 @@ class StudentCalendarScreen extends HookConsumerWidget {
       body: AppScreen(
         onRefresh: res.refresh,
         refreshing: res.refreshing,
-        child: Reveal(
-          child: CalendarAgenda(
-            title: 'Academic Calendar',
-            subtitle: 'Track classes, exams, homework deadlines, and test papers',
-            events: res.data ?? const [],
-            fileName: 'student-calendar',
-            loading: res.loading,
-            error: res.error,
-            onRetry: res.refetch,
-          ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: Spacing.md,
+          children: [
+            Reveal(
+              child: CalendarAgenda(
+                title: 'Academic Calendar',
+                subtitle: 'Track classes, exams, homework deadlines, and test papers',
+                events: res.data ?? const [],
+                fileName: 'student-calendar',
+                loading: res.loading,
+                error: res.error,
+                onRetry: res.refetch,
+              ),
+            ),
+            // Guided next step under the agenda's own empty state.
+            if (!res.loading && res.error == null && (res.data?.isEmpty ?? false)) const _CalendarEmptyNextSteps(),
+          ],
         ),
+      ),
+    );
+  }
+}
+
+class _CalendarEmptyNextSteps extends ConsumerWidget {
+  const _CalendarEmptyNextSteps();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final c = ref.watch(colorsProvider);
+    return AppCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: Spacing.sm,
+        children: [
+          const AppText('Nothing scheduled yet', variant: TextVariant.subheading, fontWeight: FontWeight.w700),
+          const AppText(
+            'Classes, exams and homework deadlines from your batches appear here once they are scheduled. Until then, practise with a quiz.',
+            variant: TextVariant.caption,
+            tone: TextTone.muted,
+          ),
+          Wrap(
+            spacing: Spacing.sm,
+            runSpacing: Spacing.sm,
+            children: [
+              AppButton(
+                title: 'Practice quizzes',
+                size: ButtonSize.sm,
+                icon: const Icon(LucideIcons.listChecks, size: 14, color: Palette.white),
+                onPressed: () => context.push('/student/quizzes'),
+              ),
+              AppButton(
+                title: 'Exam timetable',
+                size: ButtonSize.sm,
+                variant: ButtonVariant.outline,
+                icon: Icon(LucideIcons.calendarDays, size: 14, color: c.primary),
+                onPressed: () => context.push('/student/exams'),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }

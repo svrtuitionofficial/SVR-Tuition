@@ -16,12 +16,18 @@ import '../../hooks/use_async_data.dart';
 import '../../hooks/use_layout.dart';
 import '../../lib/date_utils.dart';
 import '../../lib/device_profile.dart';
+import '../../lib/achievements.dart';
+import '../../lib/student_streak.dart';
 import '../../models/models.dart' hide formatTimeRange;
 import '../../navigation/router.dart';
 import '../../lib/revision_quiz_api.dart' show ensureRevisionQuizzesDaily;
+import '../../components/auth/missing_details.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
 import 'attendance/attendance_data.dart';
+import 'home/streak_card.dart';
+import 'home/today_card.dart';
+import 'home/today_summary.dart';
 import 'homework/homework_shared.dart' show AmbientOrb, getSubjectTheme, isHomeworkOverdue, isHomeworkPending;
 import 'paging/paged_by_ids.dart' show fetchAllRows;
 
@@ -66,6 +72,9 @@ class _DashboardData {
   final int enrolledCount, attendanceRate, present, attendanceTotal, lateCount, avgScore, marksCount, pendingHomeworkCount;
   final List<Map<String, dynamic>> pendingHomeworkRows, upcomingTests, todayClasses, notifications, messages;
   final TuitionTiming? timing;
+  /// "Today" card: unsubmitted homework due today/tomorrow, the next few exams, this month's unpaid fee.
+  final List<Map<String, dynamic>> dueSoonHomework, upcomingExams;
+  final Map<String, dynamic>? feeDue;
 
   const _DashboardData({
     required this.enrolledCount,
@@ -82,6 +91,9 @@ class _DashboardData {
     required this.notifications,
     required this.messages,
     required this.timing,
+    this.dueSoonHomework = const [],
+    this.upcomingExams = const [],
+    this.feeDue,
   });
 
   factory _DashboardData.fromJson(Map<String, dynamic> j) => _DashboardData(
@@ -99,6 +111,9 @@ class _DashboardData {
         notifications: _list(j['notifications']),
         messages: _list(j['messages']),
         timing: j['timing'] is Map ? TuitionTiming.fromJson(Map<String, dynamic>.from(j['timing'] as Map)) : null,
+        dueSoonHomework: _list(j['dueSoonHomework']),
+        upcomingExams: _list(j['upcomingExams']),
+        feeDue: _map(j['feeDue']),
       );
 
   Map<String, dynamic> toJson() => {
@@ -116,26 +131,36 @@ class _DashboardData {
         'notifications': notifications,
         'messages': messages,
         'timing': timing?.toJson(),
+        'dueSoonHomework': dueSoonHomework,
+        'upcomingExams': upcomingExams,
+        'feeDue': feeDue,
       };
 }
 
 /// Batch ids of the last dashboard load (under the read-cache prefix, so sign-out wipes it with the rest).
 String _batchIdsKey(String uid) => '${StorageKeys.cachePrefix}student-dashboard-batches:$uid';
 
-/// The two reads that need the batch ids: upcoming tests and every assignment (narrow) for the pending count.
+/// The reads that need the batch ids: upcoming tests, every assignment (narrow) for the pending count, and the
+/// next few exams (Today card + exam countdown). Always three lists, in that order.
 Future<List<List<Map<String, dynamic>>>> _batchScoped(String uid, List<String> batchIds, String todayIso) {
-  var tests = supabase.from('test_papers').select('id, title, test_date, batch_id, student_id').gte('test_date', todayIso);
+  var tests = supabase.from('test_papers').select('id, title, description, test_date, batch_id, student_id').gte('test_date', todayIso);
   tests = batchIds.isNotEmpty ? tests.or('student_id.eq.$uid,batch_id.in.(${batchIds.join(',')})') : tests.eq('student_id', uid);
+  Future<List<Map<String, dynamic>>> none() async => const [];
   return Future.wait<List<Map<String, dynamic>>>([
     _rows(tests.order('test_date', ascending: true).limit(10)),
-    if (batchIds.isNotEmpty)
-      // Read to the end (1000 rows per request): the tile is a count, a silent cap would make it wrong.
-      _rows(fetchAllRows((from, to) => supabase.from('homework').select('id, title, due_date, homework_type').inFilter('batch_id', batchIds).order('due_date', ascending: true).order('id').range(from, to))),
+    // Read to the end (1000 rows per request): the tile is a count, a silent cap would make it wrong.
+    batchIds.isNotEmpty
+        ? _rows(fetchAllRows((from, to) => supabase.from('homework').select('id, title, due_date, homework_type').inFilter('batch_id', batchIds).order('due_date', ascending: true).order('id').range(from, to)))
+        : none(),
+    batchIds.isNotEmpty
+        ? _rows(supabase.from('exams').select('id, name, description, batch_id, exam_date, start_time, total_marks, batch:batches(name, subject)').inFilter('batch_id', batchIds).gte('exam_date', todayIso).order('exam_date', ascending: true).limit(5))
+        : none(),
   ]);
 }
 
-Future<_DashboardData> _loadDashboard(String uid) async {
+Future<_DashboardData> _loadDashboard(String uid, String? createdAt) async {
   final todayIso = getTodayIST();
+  final ymd = todayIso.split('-').map(int.parse).toList();
   // One wave: the batch-scoped reads start together with everything else, on the batch ids of the last load.
   // Only a changed enrolment (or the very first load on this phone) asks for them again after the first wave.
   final known = (Storage.getJSONSync<List<dynamic>?>(_batchIdsKey(uid), null) ?? const []).whereType<String>().toList();
@@ -149,6 +174,8 @@ Future<_DashboardData> _loadDashboard(String uid) async {
     _rows(supabase.from('messages').select('id, text, created_at, is_read, sender:profiles!sender_id(full_name)').eq('receiver_id', uid).order('created_at', ascending: false).limit(50)),
     _row(supabase.from('tuition_timings').select().eq('date', todayIso).isFilter('batch_id', null).maybeSingle()),
     _rows(fetchAllRows((from, to) => supabase.from('homework_submissions').select('homework_id').eq('student_id', uid).order('homework_id').range(from, to))),
+    // This month's fee rows only (Today card). Any failure hides the fee row rather than claiming a due.
+    supabase.from('payments').select('*').eq('student_id', uid).eq('year', ymd[0]).eq('month', ymd[1]).then<List<Map<String, dynamic>>?>((r) => r, onError: (_) => null),
   ]);
   final enrollments = results[0] as List<Map<String, dynamic>>;
   final counts = results[1] as AttendanceCounts?;
@@ -162,7 +189,8 @@ Future<_DashboardData> _loadDashboard(String uid) async {
   final sameBatches = early != null && known.length == batchIds.length && known.toSet().containsAll(batchIds);
   final second = sameBatches ? await early : await _batchScoped(uid, batchIds, todayIso);
   if (!sameBatches) unawaited(Storage.setJSON(_batchIdsKey(uid), batchIds));
-  final homework = second.length > 1 ? second[1] : const <Map<String, dynamic>>[];
+  final homework = second[1];
+  final feeRows = results[7] as List<Map<String, dynamic>>?;
   // Same rule as the Homework list (homework/homework_shared.dart); the tile counts pending + overdue.
   final pendingHomework = homework.where((h) {
     final submitted = submittedIds.contains(h['id']);
@@ -213,6 +241,9 @@ Future<_DashboardData> _loadDashboard(String uid) async {
     notifications: notifs,
     messages: msgs,
     timing: timing != null ? TuitionTiming.fromJson(timing) : null,
+    dueSoonHomework: homeworkDueSoon(homework, submittedIds, todayIso).take(10).toList(),
+    upcomingExams: second[2],
+    feeDue: feeRows == null ? null : feeDueThisMonth(createdAt, feeRows, now: DateTime(ymd[0], ymd[1], ymd[2])),
   );
 }
 
@@ -334,7 +365,7 @@ class StudentDashboardScreen extends HookConsumerWidget {
       return t.cancel;
     }, [uid]);
     final data = useAsyncData<_DashboardData>(
-      () => _loadDashboard(uid),
+      () => _loadDashboard(uid, profile.createdAt),
       cacheKey: 'student-dashboard:$uid',
       keys: [uid],
       decode: (j) => _DashboardData.fromJson(Map<String, dynamic>.from(j as Map)),
@@ -342,6 +373,36 @@ class StudentDashboardScreen extends HookConsumerWidget {
     );
     final d = data.data;
     final derived = useMemoized(() => d == null ? null : _derive(d), [d]);
+    final todayIso = getTodayIST();
+    final todaySummary = useMemoized(
+      () => d == null
+          ? null
+          : buildTodaySummary(
+              classes: d.todayClasses,
+              holidayReason: d.timing?.isHoliday == true ? (d.timing!.holidayReason ?? '') : null,
+              dueSoon: d.dueSoonHomework,
+              exams: d.upcomingExams,
+              tests: d.upcomingTests,
+              fee: d.feeDue,
+              todayIso: todayIso,
+            ),
+      [d, todayIso],
+    );
+    // Study streak: its own cached, bounded read (shared with the badges section by cache key).
+    final activeDays = useAsyncData<List<String>>(
+      () => fetchActiveDays(uid, todayIso),
+      cacheKey: studyStreakCacheKey(uid),
+      keys: [uid, todayIso],
+      decode: (j) => (j as List).whereType<String>().toList(),
+    );
+    final goalInit = useMemoized(() => readWeeklyGoal(uid), [uid]);
+    final weeklyGoal = useState(goalInit);
+    final streak = useMemoized(() => activeDays.data == null ? null : computeStreak(activeDays.data!, todayIso, weeklyGoal: weeklyGoal.value), [activeDays.data, todayIso, weeklyGoal.value]);
+    // Streak milestones / weekly goal -> linked parents, once per key, only on fresh data.
+    useEffect(() {
+      if (streak != null && !activeDays.fromCache) reportAchievements(uid, streak: streak, todayIso: todayIso);
+      return null;
+    }, [streak, activeDays.fromCache]);
     final layout = useLayout();
     // Sections are built by the list as they come near the viewport. The ones mounted with the screen keep
     // their staggered entrance; one that is only built while scrolling appears at once.
@@ -612,6 +673,14 @@ class StudentDashboardScreen extends HookConsumerWidget {
           else if (data.error != null && d == null)
             () => ErrorState(error: data.error, onRetry: data.refetch)
           else if (d != null) ...[
+            // Today: one glance at classes, what is due, the next exam and this month's fee.
+            if (todaySummary != null)
+              () => Reveal(
+                once: 'student-dashboard-today',
+                delay: 30,
+                child: _SectionCard(title: 'Today', accent: Palette.orange[500]!, child: TodayBody(summary: todaySummary)),
+              ),
+
             // Stat tiles: 4-card grid with responsive metric cards
             () => Reveal(
               delay: 60,
@@ -660,6 +729,34 @@ class StudentDashboardScreen extends HookConsumerWidget {
                   ),
                 ],
               ),
+            ),
+
+            // Missing profile details: an occasional nudge (the widget decides when).
+            () => ProfileReminderCard(onFill: () => context.push('/student/profile')),
+
+            // Study streak + weekly goal (hidden only when its first read failed with nothing cached).
+            if (activeDays.data != null || activeDays.error == null)
+              () => Reveal(
+                once: 'student-dashboard-streak',
+                delay: stagger(90),
+                child: _SectionCard(
+                  title: 'Study Streak',
+                  accent: Palette.orange[500]!,
+                  child: StudyStreakBody(
+                    streak: streak,
+                    onGoalChanged: (g) {
+                      weeklyGoal.value = clampWeeklyGoal(g);
+                      unawaited(saveWeeklyGoal(uid, g));
+                    },
+                  ),
+                ),
+              ),
+
+            // Next exam / test countdown -> study plan.
+            () => Reveal(
+              once: 'student-dashboard-countdown',
+              delay: stagger(105),
+              child: _SectionCard(title: 'Exam Countdown', accent: Palette.rose[500]!, child: ExamCountdownBody(next: todaySummary?.next, uid: uid)),
             ),
 
             // Today's tuition schedule widget

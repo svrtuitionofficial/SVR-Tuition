@@ -54,6 +54,8 @@ List<({String title, List<RoleNavItem> items})> groupedNav(UserRole role) {
   final groups = _groupedNav(role);
   final placed = {for (final g in groups) ...g.items};
   final rest = [for (final i in roleNav[role] ?? const <RoleNavItem>[]) if (!placed.contains(i)) i];
+  final more = groups.indexWhere((g) => g.title == 'MORE');
+  if (more >= 0 && rest.isNotEmpty) return [for (var i = 0; i < groups.length; i++) i == more ? (title: 'MORE', items: [...groups[i].items, ...rest]) : groups[i]];
   return [...groups, if (rest.isNotEmpty) (title: 'MORE', items: rest)];
 }
 
@@ -61,10 +63,11 @@ List<_NavGroup> _groupedNav(UserRole role) {
   final all = roleNav[role] ?? const [];
   List<RoleNavItem> pick(List<String> labels) => all.where((i) => labels.contains(i.label)).toList();
   return switch (role) {
+    // Three short groups instead of a long list: what to study, how it is going, everything else.
     UserRole.student => [
-        (title: 'CORE HUB', items: pick(['Dashboard', 'Messages', 'Attendance'])),
-        (title: 'ACADEMICS & STUDY', items: pick(['Academic Papers', 'Homework', 'Quizzes', 'Doubt Desk', 'Test Papers', 'Question Papers', 'Class Materials'])),
-        (title: 'PERFORMANCE & SCHEDULE', items: pick(['View Results', 'Exam Timetable', 'Calendar', 'Fee Status'])),
+        (title: 'STUDY', items: pick(['Homework', 'Quizzes', 'Mistake Notebook', 'Class Materials', 'Academic Papers', 'Test Papers', 'Question Papers', 'Doubt Desk', 'Offline Downloads'])),
+        (title: 'PROGRESS', items: pick(['View Results', 'My Progress', 'Attendance', 'Exam Timetable', 'Leaderboard'])),
+        (title: 'MORE', items: pick(['Dashboard', 'Search', 'Messages', 'Calendar', 'Fee Status', 'Leave Requests'])),
       ],
     UserRole.tutor => [
         (title: 'CORE', items: pick(['Dashboard', 'Messages', 'Doubt Desk'])),

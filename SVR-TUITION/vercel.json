@@ -9,6 +9,10 @@
       "schedule": "30 13 * * *"
     },
     {
+      "path": "/api/cron/homework-due-today",
+      "schedule": "30 2 * * *"
+    },
+    {
       "path": "/api/cron/engagement",
       "schedule": "30 3 * * *"
     },

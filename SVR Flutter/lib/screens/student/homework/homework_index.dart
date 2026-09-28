@@ -211,3 +211,36 @@ HomeworkView buildHomeworkView(
     subjects: subjects.toList()..sort(),
   );
 }
+
+// ---------------------------------------------------------------- urgency / "Due soon"
+
+enum HomeworkUrgency { none, soon, overdue }
+
+/// Days ahead that still count as "due soon" (today, tomorrow, the day after).
+const dueSoonDays = 2;
+
+/// Red = overdue, amber = due within [dueSoonDays] days; submitted and undated work is never urgent.
+/// [dueDate] and [today] are IST `YYYY-MM-DD` (a timestamp's date part is used).
+HomeworkUrgency homeworkUrgency({required bool submitted, required String? dueDate, required String today}) {
+  if (submitted || dueDate == null || dueDate.length < 10) return HomeworkUrgency.none;
+  final due = DateTime.tryParse(dueDate.substring(0, 10)), now = DateTime.tryParse(today);
+  if (due == null || now == null) return HomeworkUrgency.none;
+  final days = DateTime.utc(due.year, due.month, due.day).difference(DateTime.utc(now.year, now.month, now.day)).inDays;
+  if (days < 0) return HomeworkUrgency.overdue;
+  return days <= dueSoonDays ? HomeworkUrgency.soon : HomeworkUrgency.none;
+}
+
+/// Not-submitted homework that is overdue or due within [dueSoonDays] days, under the same batch / subject
+/// filter as the list, in index order (due date ascending, so overdue first). [localSubmitted] as in
+/// [buildHomeworkView].
+List<String> dueSoonIds(HomeworkIndex index, {required String today, String batchFilter = 'all', String subject = 'all', Set<String> localSubmitted = const {}}) {
+  final batchById = {for (final b in index.batches) b.id: b};
+  final wanted = subject.toLowerCase().trim();
+  return [
+    for (final r in index.refs)
+      if ((batchFilter == 'all' || r.batchId == batchFilter) &&
+          (subject == 'all' || batchById[r.batchId]?.subject?.toLowerCase().trim() == wanted) &&
+          homeworkUrgency(submitted: index.submitted.contains(r.id) || localSubmitted.contains(r.id), dueDate: r.dueDate, today: today) != HomeworkUrgency.none)
+        r.id,
+  ];
+}

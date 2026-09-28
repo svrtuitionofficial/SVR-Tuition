@@ -13,6 +13,7 @@ import '../../models/functions.dart';
 import '../../shell/role_shell.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
+import 'mistakes_screen.dart' show useMistakeNotebook;
 import 'paging/paged_by_ids.dart';
 import 'paging/paged_show_more.dart';
 
@@ -56,6 +57,8 @@ class StudentQuizzesScreen extends HookConsumerWidget {
     final doneIds = index?.done ?? const <String>[];
     final openQ = usePagedByIds<StudentQuiz>(openIds, _loadQuizzes, idOf: (q) => q.id, cacheKey: 'student-quizzes:$uid:open', keys: [uid], enabled: openIds.isNotEmpty, decodeItem: _decodeQuiz, encodeItem: (q) => q.toJson());
     final doneQ = usePagedByIds<StudentQuiz>(doneIds, _loadQuizzes, idOf: (q) => q.id, cacheKey: 'student-quizzes:$uid:done', keys: [uid], enabled: doneIds.isNotEmpty, decodeItem: _decodeQuiz, encodeItem: (q) => q.toJson());
+    // Mistake notebook entry: only once something has been submitted (it reads submitted quizzes only).
+    final mistakes = useMistakeNotebook(uid, enabled: doneIds.isNotEmpty);
     Future<void> refreshAll() => Future.wait([res.refresh(), openQ.refresh(), doneQ.refresh()]);
     // Weekly revision quiz: ask the backend to build this week's once its slot has passed (no-op otherwise).
     // Also on resume / return from an attempt, since the screen can stay mounted across the slot time.
@@ -140,6 +143,42 @@ class StudentQuizzesScreen extends HookConsumerWidget {
                 ),
               ),
             ),
+            if (doneIds.isNotEmpty)
+              Reveal(
+                delay: 20,
+                child: Semantics(
+                  button: true,
+                  label: 'Open mistake notebook',
+                  child: Tap(
+                    onTap: () => context.push('/student/mistakes'),
+                    child: Container(
+                      constraints: const BoxConstraints(minHeight: kTouchTarget),
+                      padding: const EdgeInsets.symmetric(horizontal: Spacing.md, vertical: Spacing.sm),
+                      decoration: BoxDecoration(
+                        color: isDark ? const Color.fromRGBO(244, 63, 94, 0.1) : const Color(0xfffff1f2),
+                        border: Border.all(color: isDark ? const Color.fromRGBO(244, 63, 94, 0.3) : const Color(0xfffecdd3)),
+                        borderRadius: BorderRadius.circular(Radii.xl),
+                      ),
+                      child: Row(
+                        spacing: Spacing.sm,
+                        children: [
+                          Icon(LucideIcons.notebookPen, size: 18, color: Palette.rose[isDark ? 400 : 600]),
+                          Expanded(
+                            child: AppText(
+                              mistakes.data == null ? 'Mistake notebook' : 'Mistake notebook (${mistakes.data!.length})',
+                              variant: TextVariant.label,
+                              color: Palette.rose[isDark ? 300 : 700],
+                              maxLines: 2,
+                            ),
+                          ),
+                          Flexible(child: AppText('Review & retry', variant: TextVariant.small, tone: TextTone.muted, maxLines: 1)),
+                          Icon(LucideIcons.chevronRight, size: 16, color: c.mutedForeground),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             if ((res.loading && data == null) || firstLoad)
               const SkeletonList(count: 3)
             else if (res.error != null && data == null)
@@ -147,7 +186,13 @@ class StudentQuizzesScreen extends HookConsumerWidget {
             else if (rowsError != null)
               ErrorState(error: rowsError, onRetry: refreshAll)
             else if (openIds.isEmpty && doneIds.isEmpty)
-              EmptyState(title: 'No quizzes available', description: 'Batch quizzes will appear here when assigned by your tutor.', icon: Icon(LucideIcons.listChecks, size: 26, color: c.mutedForeground))
+              EmptyState(
+                title: 'No quizzes available',
+                description: 'Batch quizzes will appear here when assigned by your tutor. Meanwhile, revise from your class materials.',
+                icon: Icon(LucideIcons.listChecks, size: 26, color: c.mutedForeground),
+                action: () => context.push('/student/materials'),
+                actionLabel: 'Open class materials',
+              )
             else
               Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,

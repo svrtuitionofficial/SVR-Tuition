@@ -15,6 +15,7 @@ import '../../core/supabase.dart';
 import '../../hooks/use_async_data.dart';
 import '../../hooks/use_paged_query.dart';
 import '../../lib/ai_doubts.dart';
+import '../../lib/doubt_prefill.dart';
 import '../../lib/date_utils.dart';
 import '../../lib/file_validation.dart';
 import '../../lib/images.dart';
@@ -140,7 +141,17 @@ Future<List<_BatchLite>> _ownBatches(String uid) async {
 
 /// One queue for every role: RLS decides the rows (student = own, tutor = their batches, admin = all).
 class DoubtsScreen extends HookConsumerWidget {
-  const DoubtsScreen({super.key});
+  /// Opens the Ask sheet prefilled. Null = read `?compose=1&…` from the route (see `lib/doubt_prefill.dart`).
+  final DoubtPrefill? prefill;
+  const DoubtsScreen({super.key, this.prefill});
+
+  static DoubtPrefill? _routePrefill(BuildContext context) {
+    try {
+      return DoubtPrefill.fromQuery(GoRouterState.of(context).uri.queryParameters);
+    } on GoError {
+      return null; // not under a GoRoute (tests, embedded)
+    }
+  }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -188,7 +199,7 @@ class DoubtsScreen extends HookConsumerWidget {
     final reloadRef = useRef(reload);
     reloadRef.value = reload;
 
-    void openAsk() {
+    void openAsk([DoubtPrefill? fill]) {
       final batches = mine.data ?? const <_BatchLite>[];
       final first = batches.firstOrNull;
       if (first == null) {
@@ -199,9 +210,21 @@ class DoubtsScreen extends HookConsumerWidget {
         context,
         title: 'Ask a Doubt',
         subtitle: 'Your tutor gets notified instantly',
-        builder: (_) => _AskDoubtSheet(uid: uid, profile: profile, myBatches: batches, first: first, onSent: reload),
+        builder: (_) => _AskDoubtSheet(uid: uid, profile: profile, myBatches: batches, first: first, onSent: reload, prefill: fill),
       );
     }
+
+    // "Ask a doubt" from another screen: open the prefilled sheet once, as soon as the batches are known.
+    final fill = useMemoized(() => isStudent ? (prefill ?? _routePrefill(context)) : null);
+    final filled = useRef(false);
+    useEffect(() {
+      if (fill == null || filled.value || mine.data == null) return null;
+      filled.value = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (context.mounted) openAsk(fill);
+      });
+      return null;
+    }, [mine.data]);
 
     final accent = isDark ? Palette.teal[500]! : Palette.teal[600]!;
     final items = paged.items;
@@ -216,6 +239,8 @@ class DoubtsScreen extends HookConsumerWidget {
         title: filter.value == _Filter.open ? 'No open doubts' : 'Nothing here yet',
         description: isStudent ? 'Stuck on a problem? Tap Ask and attach a photo.' : 'Student doubts from your batches appear here.',
         icon: Icon(LucideIcons.messageCircleQuestionMark, size: 26, color: c.mutedForeground),
+        action: isStudent ? openAsk : null,
+        actionLabel: isStudent ? 'Ask your first doubt' : null,
       );
     } else {
       body = AppCard(
@@ -262,7 +287,7 @@ class DoubtsScreen extends HookConsumerWidget {
                           ],
                         ),
                       ),
-                      if (isStudent) AppButton(title: 'Ask', size: ButtonSize.sm, onPressed: openAsk, color: accent, icon: const Icon(LucideIcons.plus, size: 16, color: Palette.white)),
+                      if (isStudent) AppButton(title: 'Ask', size: ButtonSize.sm, onPressed: () => openAsk(), color: accent, icon: const Icon(LucideIcons.plus, size: 16, color: Palette.white)),
                     ],
                   ),
                   if (!isStudent && s != null) DoubtStatsRow(stats: s, accent: accent),
@@ -387,16 +412,20 @@ class _AskDoubtSheet extends HookConsumerWidget {
   final List<_BatchLite> myBatches;
   final _BatchLite first;
   final Future<void> Function() onSent;
-  const _AskDoubtSheet({required this.uid, required this.profile, required this.myBatches, required this.first, required this.onSent});
+  final DoubtPrefill? prefill;
+  const _AskDoubtSheet({required this.uid, required this.profile, required this.myBatches, required this.first, required this.onSent, this.prefill});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final c = ref.watch(colorsProvider);
     final toast = ref.read(toastProvider);
-    final batchId = useState(first.id);
-    final subject = useState(first.subject);
-    final chapter = useState('');
-    final question = useState('');
+    final fill = prefill;
+    // A prefilled subject picks the batch that teaches it; the batch's own subject otherwise.
+    final start = fill?.subject == null ? first : myBatches.where((b) => b.subject.toLowerCase() == fill!.subject!.toLowerCase()).firstOrNull ?? first;
+    final batchId = useState(start.id);
+    final subject = useState(fill?.subject ?? start.subject);
+    final chapter = useState(fill?.chapter ?? '');
+    final question = useState(fill?.questionText ?? '');
     final file = useState<PickedFile?>(null);
     final saving = useState(false);
 
@@ -494,6 +523,26 @@ class _AskDoubtSheet extends HookConsumerWidget {
         ),
       ],
       ),
+    );
+  }
+}
+
+/// "Ask a doubt" link for student screens: opens the Doubt Desk compose sheet prefilled (see `doubtComposeUrl`).
+class AskDoubtButton extends ConsumerWidget {
+  final String? subject, chapter, question, reference;
+  final String label;
+  final ButtonVariant variant;
+  const AskDoubtButton({super.key, this.subject, this.chapter, this.question, this.reference, this.label = 'Ask a doubt', this.variant = ButtonVariant.ghost});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final c = ref.watch(colorsProvider);
+    return AppButton(
+      title: label,
+      size: ButtonSize.sm,
+      variant: variant,
+      icon: Icon(LucideIcons.messageCircleQuestionMark, size: 14, color: c.foreground),
+      onPressed: () => context.push(doubtComposeUrl(subject: subject, chapter: chapter, question: question, ref: reference)),
     );
   }
 }

@@ -34,11 +34,13 @@ const Map<UserRole, List<RoleNavItem>> roleNav = {
     RoleNavItem(label: 'Question Papers', icon: LucideIcons.folderOpen, path: '/student/question-papers'),
     RoleNavItem(label: 'Class Materials', icon: LucideIcons.folderDown, path: '/student/materials'),
     RoleNavItem(label: 'Quizzes', icon: LucideIcons.listChecks, path: '/student/quizzes'),
+    RoleNavItem(label: 'Mistake Notebook', icon: LucideIcons.notebookPen, path: '/student/mistakes'),
     RoleNavItem(label: 'My Progress', icon: LucideIcons.trendingUp, path: '/student/progress'),
     RoleNavItem(label: 'Offline Downloads', icon: LucideIcons.hardDriveDownload, path: '/student/downloads'),
     RoleNavItem(label: 'Leaderboard', icon: LucideIcons.trophy, path: '/student/leaderboard'),
     RoleNavItem(label: 'Leave Requests', icon: LucideIcons.calendarMinus, path: '/student/leave'),
     RoleNavItem(label: 'Doubt Desk', icon: LucideIcons.messageCircleQuestionMark, path: '/student/doubts'),
+    RoleNavItem(label: 'Search', icon: LucideIcons.search, path: '/student/search'),
   ],
   UserRole.tutor: [
     RoleNavItem(label: 'Dashboard', icon: LucideIcons.layoutDashboard, path: '/tutor', tab: true),
@@ -161,7 +163,7 @@ final rolePathRe = RegExp(r'^/(student|tutor|parent|admin)(?:[/?]|$)');
 final _known = <RegExp>[
   RegExp(r'^/(student|tutor|parent|admin)$'),
   RegExp(
-    r'^/student/(papers|homework|results|chat|attendance|payments|calendar|exams|test-papers|question-papers|notifications|notification-settings|materials|quizzes|progress|downloads|leave|leaderboard|doubts|profile)$',
+    r'^/student/(papers|homework|results|chat|attendance|payments|calendar|exams|test-papers|question-papers|notifications|notification-settings|materials|quizzes|progress|downloads|leave|leaderboard|search|mistakes|doubts|profile)$',
   ),
   RegExp(r'^/student/homework/[^/]+/view$'),
   RegExp(r'^/student/quizzes/[^/]+$'),

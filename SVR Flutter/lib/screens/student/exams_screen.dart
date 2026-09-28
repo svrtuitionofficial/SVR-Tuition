@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
+import 'package:go_router/go_router.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -16,6 +17,7 @@ import '../../shell/role_shell.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
 import '../../lib/my_batches.dart';
+import 'home/study_plan_sheet.dart';
 
 // Built once, not per exam row per rebuild.
 final _fmtLong = DateFormat('EEE, MMM d, y');
@@ -111,11 +113,22 @@ class StudentExamsScreen extends HookConsumerWidget {
             else if (res.error != null && data == null)
               ErrorState(error: res.error, onRetry: res.refetch)
             else if ((data ?? const []).isEmpty)
-              EmptyState(title: 'No exams scheduled for your batches', icon: Icon(LucideIcons.calendarDays, size: 26, color: c.mutedForeground))
+              EmptyState(
+                title: 'No exams scheduled for your batches',
+                description: 'Your tutor adds exams here. Meanwhile, check the calendar for classes and homework deadlines.',
+                icon: Icon(LucideIcons.calendarDays, size: 26, color: c.mutedForeground),
+                actionLabel: 'Open calendar',
+                action: () => context.push('/student/calendar'),
+              )
             else ...[
               Reveal(delay: 80, child: SectionHeader(title: 'Upcoming Exams (${split.upcoming.length})')),
               if (upcoming.isEmpty)
-                const EmptyState(title: 'No upcoming exams')
+                EmptyState(
+                  title: 'No upcoming exams',
+                  description: 'Nothing scheduled right now. Keep sharp with a practice quiz.',
+                  actionLabel: 'Practice quizzes',
+                  action: () => context.push('/student/quizzes'),
+                )
               else
                 for (var idx = 0; idx < upcoming.length; idx++)
                   () {
@@ -174,6 +187,7 @@ class StudentExamsScreen extends HookConsumerWidget {
                                       children: [
                                         AppBadge(label: school ? 'School' : 'Tuition', tone: school ? BadgeTone.success : BadgeTone.violet),
                                         AppText(cd.label, variant: TextVariant.label, color: cd.color, fontWeight: FontWeight.w700, maxLines: 1),
+                                        StudyPlanButton(uid: uid, planId: e.id, title: e.name, subtitle: _fmtShort.format(_date(e.examDate)), description: e.description),
                                       ],
                                     ),
                                   ),

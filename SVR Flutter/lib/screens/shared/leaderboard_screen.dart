@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
+import 'package:go_router/go_router.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
@@ -109,6 +110,9 @@ class LeaderboardScreen extends HookConsumerWidget {
             title: 'No batches',
             description: role == UserRole.tutor || role == UserRole.admin ? 'Leaderboards appear for batches you teach.' : 'Leaderboards appear once you are enrolled in a batch.',
             icon: Icon(LucideIcons.trophy, size: 26, color: c.mutedForeground),
+            // Next step: admins open Batches; everyone else asks the centre to be added to one.
+            action: role == UserRole.admin ? () => context.go('/admin/batches') : () => context.push('/${role.name}/contact'),
+            actionLabel: role == UserRole.admin ? 'Open batches' : 'Contact the centre',
           ),
           builder: (all) => Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -162,11 +166,24 @@ class LeaderboardScreen extends HookConsumerWidget {
                         title: 'Leaderboards are not available yet',
                         description: 'Ranks will appear here after the next server update.',
                         icon: Icon(LucideIcons.trophy, size: 26, color: c.mutedForeground),
+                        action: board.refetch,
+                        actionLabel: 'Check again',
                       )
                     : EmptyState(
                         title: 'No ranks yet',
                         description: kind.value == BoardKind.tests ? 'Ranks appear once test marks are entered for this period.' : 'Ranks appear once quizzes are submitted in this period.',
                         icon: Icon(LucideIcons.trophy, size: 26, color: c.mutedForeground),
+                        // Next step: widen the window first; with all time already empty, a student can earn the first rank.
+                        action: period.value != BoardPeriod.all
+                            ? () => period.value = BoardPeriod.all
+                            : role == UserRole.student
+                                ? () => context.push(kind.value == BoardKind.tests ? '/student/test-papers' : '/student/quizzes')
+                                : null,
+                        actionLabel: period.value != BoardPeriod.all
+                            ? 'Show all time'
+                            : kind.value == BoardKind.tests
+                                ? 'Open test papers'
+                                : 'Take a quiz',
                       ),
                 builder: (b) {
                   final ranked = b.of(kind.value);

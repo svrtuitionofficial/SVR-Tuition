@@ -1,15 +1,18 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
+import 'package:go_router/go_router.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../auth/auth_provider.dart';
+import '../../components/files/save_all_offline_button.dart';
 import '../../components/files/save_offline_button.dart';
 import '../../core/supabase.dart';
 import '../../hooks/use_async_data.dart';
 import '../../hooks/use_paged_query.dart';
 import '../../hooks/use_windowed.dart';
 import '../../lib/date_utils.dart';
+import '../../lib/doubt_prefill.dart';
 import '../../lib/files.dart';
 import '../../lib/offline_files.dart';
 import '../../models/models.dart';
@@ -91,11 +94,13 @@ class StudentMaterialsScreen extends HookConsumerWidget {
             else if (grouped.isEmpty)
               EmptyState(
                 title: 'No materials yet',
-                description: 'Files your tutor shares with your batch will appear here.',
+                description: 'Files your tutor shares with your batch will appear here. Meanwhile, practise with past papers.',
                 icon: Icon(LucideIcons.folderDown, size: 26, color: c.mutedForeground),
+                action: () => context.push('/student/papers'),
+                actionLabel: 'Browse question papers',
               )
             else ...[
-              for (final e in grouped) _MaterialsGroup(key: ValueKey(e.key), title: batches?[e.key] ?? 'Batch', materials: e.value),
+              for (final e in grouped) _MaterialsGroup(key: ValueKey(e.key), batchId: e.key, title: batches?[e.key] ?? 'Batch', materials: e.value),
               PagedFooter(data: paged, auto: false),
             ],
           ],
@@ -108,9 +113,25 @@ class StudentMaterialsScreen extends HookConsumerWidget {
 /// One batch's card. A batch can hold well over the ~30-row budget (200 cap per screen), so rows are paged
 /// with "Show more" instead of mounting every InkWell at once. [materials] is stable (memoised by the parent).
 class _MaterialsGroup extends HookConsumerWidget {
+  final String batchId;
   final String title;
   final List<BatchMaterial> materials;
-  const _MaterialsGroup({super.key, required this.title, required this.materials});
+  const _MaterialsGroup({super.key, required this.batchId, required this.title, required this.materials});
+
+  // ponytail: the batch's newest 500 files (narrow columns), not just the page on screen; page it if a batch ever holds more.
+  Future<List<OfflineItem>> _allFiles() async {
+    final rows = await supabase.from('batch_materials').select('title, file_url, file_name').eq('batch_id', batchId).order('created_at', ascending: false).limit(500);
+    return [
+      for (final r in rows)
+        if ((r['file_url'] as String? ?? '').isNotEmpty)
+          OfflineItem(
+            url: r['file_url'] as String,
+            name: offlineFileName(fileName: r['file_name'] as String?, url: r['file_url'] as String, title: (r['title'] as String?) ?? ''),
+            title: (r['title'] as String?) ?? 'Material',
+            kind: OfflineKind.material,
+          ),
+    ];
+  }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -123,6 +144,10 @@ class _MaterialsGroup extends HookConsumerWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           CardHeader(title: title, subtitle: '${materials.length} file${materials.length == 1 ? '' : 's'}'),
+          Padding(
+            padding: const EdgeInsets.only(bottom: Spacing.sm),
+            child: Align(alignment: Alignment.centerLeft, child: SaveAllOfflineButton(load: _allFiles)),
+          ),
           for (final (i, m) in rows.indexed)
             Semantics(
               button: true,
@@ -154,6 +179,12 @@ class _MaterialsGroup extends HookConsumerWidget {
                             ),
                           ],
                         ),
+                      ),
+                      AppIconButton(
+                        size: 40,
+                        accessibilityLabel: 'Ask a doubt about ${m.title}',
+                        icon: Icon(LucideIcons.messageCircleQuestionMark, size: 18, color: c.foreground),
+                        onPressed: () => context.push(doubtComposeUrl(ref: "Class material '${m.title}' ($title)")),
                       ),
                       if (m.fileUrl.isNotEmpty) SaveOfflineButton(item: OfflineItem(url: m.fileUrl, name: offlineFileName(fileName: m.fileName, url: m.fileUrl, title: m.title), title: m.title, kind: OfflineKind.material)),
                     ],

@@ -85,11 +85,15 @@ PagedData<T> usePagedQuery<T>(
   final signature = useRef<int?>(null);
   final epoch = useRef(0);
   final dropExtra = useRef(false);
+  // Whether the last network first page came back full. Kept apart from the list's current length, so an
+  // optimistic removal (approve, dismiss) from a full first page does not end the paging.
+  final firstFull = useRef<bool?>(null);
 
   final first = useAsyncData<List<T>>(
     () async {
       final page = await fetchRef.value(PageRequest<T>(from: 0, size: size));
       fetched.value = page;
+      firstFull.value = page.length >= size;
       return page;
     },
     cacheKey: cacheKey,
@@ -104,6 +108,7 @@ PagedData<T> usePagedQuery<T>(
   final sig = Object.hashAll([cacheKey, ...keys, size]);
   final newQuery = signature.value != null && signature.value != sig;
   signature.value = sig;
+  if (newQuery) firstFull.value = null;
   final newPage = firstPage != null && identical(firstPage, fetched.value) && !identical(firstPage, adopted.value);
   if (newPage) adopted.value = firstPage;
   if (newQuery || newPage) {
@@ -131,7 +136,7 @@ PagedData<T> usePagedQuery<T>(
   }, [firstPage, more]);
 
   final done = exhausted.value && !dropExtra.value;
-  final hasMore = firstPage != null && !done && (more.isNotEmpty || firstPage.length >= size);
+  final hasMore = firstPage != null && !done && (more.isNotEmpty || (firstFull.value ?? firstPage.length >= size));
 
   // loadMore may run from a closure built a frame earlier (footer post-frame callback, a button): read the
   // offset from the latest build, so a stale closure can never request (and append) the same page twice.

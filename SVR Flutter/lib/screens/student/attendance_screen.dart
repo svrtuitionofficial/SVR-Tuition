@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
+import 'package:go_router/go_router.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -20,6 +21,7 @@ import '../../shell/role_shell.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
 import 'attendance/attendance_data.dart';
+import 'attendance/month_grid.dart';
 
 // Intl formatting is the slowest call; each date is formatted once per process, not once per row per render.
 final _dateLabels = <String, String>{};
@@ -286,6 +288,8 @@ class StudentAttendanceScreen extends HookConsumerWidget {
             },
           ),
         ),
+        // Read-only month calendar (own month-bounded query, cached per month).
+        Reveal(delay: 75, child: StudentAttendanceMonthCard(uid: uid)),
         Reveal(
           delay: 100,
           child: AppInput(
@@ -342,7 +346,21 @@ class StudentAttendanceScreen extends HookConsumerWidget {
             ? const SkeletonAttendance()
             : paged.error != null && paged.isEmpty
                 ? ErrorState(error: paged.error, onRetry: paged.refetch)
-                : const EmptyState(title: 'No attendance logs found matching criteria.');
+                : search.value.isNotEmpty || status.value != null
+                    ? EmptyState(
+                        title: 'No attendance logs found matching criteria.',
+                        action: () {
+                          search.value = '';
+                          status.value = null;
+                        },
+                        actionLabel: 'Show all records',
+                      )
+                    : EmptyState(
+                        title: 'No attendance logs found matching criteria.',
+                        description: 'Your record starts once a tutor marks your first class. Check when your next class is.',
+                        action: () => context.push('/student/calendar'),
+                        actionLabel: 'Open calendar',
+                      );
 
     return Scaffold(
       appBar: stackAppBar(context, ref, 'Attendance'),

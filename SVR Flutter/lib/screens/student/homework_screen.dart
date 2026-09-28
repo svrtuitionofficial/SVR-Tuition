@@ -17,6 +17,7 @@ import '../../lib/offline_queue.dart';
 import '../../lib/upload.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart' hide formatDateISO;
+import 'homework/due_soon.dart';
 import 'homework/hero_illustration.dart';
 import 'homework/homework_card.dart';
 import 'homework/homework_index.dart';
@@ -26,6 +27,9 @@ import 'homework/submit_homework_sheet.dart';
 import 'paging/paged_by_ids.dart';
 
 typedef _Tab = HomeworkTab;
+
+/// "Due soon" rows loaded at once (the header says how many more are in the list below).
+const _dueSoonMax = 5;
 
 class _LocalSub {
   final String fileUrl;
@@ -137,6 +141,28 @@ class StudentHomeworkScreen extends HookConsumerWidget {
       encodeItem: (h) => h.toJson(),
     );
 
+    // "Due soon", pinned on the All tab (not while searching): the index says which, a handful of rows say what.
+    final showSoon = tab.value == _Tab.all && query.isEmpty;
+    final soonIds = useMemoized(
+      () => idx == null || !showSoon ? const <String>[] : dueSoonIds(idx, today: today, batchFilter: batchFilter.value, subject: selectedSubject.value, localSubmitted: local.value.keys.toSet()),
+      [idx, today, showSoon, batchFilter.value, selectedSubject.value, local.value],
+    );
+    final soonShown = soonIds.take(_dueSoonMax).toList();
+    final soonKey = soonShown.join(',');
+    final soon = useAsyncData<List<HomeworkItem>>(
+      () => loadHomeworkRows(uid, soonShown, batchById),
+      cacheKey: 'student-homework-soon:$uid',
+      keys: [uid, soonKey],
+      enabled: soonShown.isNotEmpty,
+      decode: (j) => [for (final h in j as List) HomeworkItem.fromJson(Map<String, dynamic>.from(h as Map))],
+      encode: (v) => [for (final h in v) h.toJson()],
+    );
+    // Rows follow the ids (a cached set or a just-submitted one drops out at once), in index order.
+    final soonItems = useMemoized(() {
+      final byId = {for (final h in soon.data ?? const <HomeworkItem>[]) h.id: h};
+      return [for (final id in soonShown) ?byId[id]];
+    }, [soon.data, soonKey]);
+
     final homework = useMemoized<List<HomeworkItem>>(() {
       return paged.items.map((h) {
         final ls = local.value[h.id];
@@ -169,7 +195,7 @@ class StudentHomeworkScreen extends HookConsumerWidget {
       return [for (final e in groups.entries) _Section(e.key, e.value)];
     }, [homework, today]);
 
-    Future<void> refreshAll() => Future.wait([index.refresh(), paged.refresh()]);
+    Future<void> refreshAll() => Future.wait([index.refresh(), paged.refresh(), if (soonShown.isNotEmpty) soon.refresh()]);
     // The latest pager for callbacks that finish after an upload: an older one would write back an older list.
     final pagedRef = useRef(paged)..value = paged;
 
@@ -552,6 +578,13 @@ class StudentHomeworkScreen extends HookConsumerWidget {
                   ],
                 ),
               ),
+
+            // 5. Due soon (overdue first)
+            if (soonItems.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: HomeworkDueSoon(items: soonItems, total: soonIds.length, today: today, onOpen: openView),
+              ),
           ],
         ),
       );
@@ -596,7 +629,20 @@ class StudentHomeworkScreen extends HookConsumerWidget {
                 Padding(
                   padding: const EdgeInsets.only(top: Spacing.sm),
                   child: AppButton(title: 'Clear All Filters', size: ButtonSize.sm, variant: ButtonVariant.outline, onPressed: clearAll),
+                )
+              else ...[
+                AppText('All caught up. Try a practice quiz?', fontSize: 12, fontWeight: FontWeight.w700, color: c.foreground, textAlign: TextAlign.center),
+                Padding(
+                  padding: const EdgeInsets.only(top: Spacing.xs),
+                  child: AppButton(
+                    title: 'Practice a quiz',
+                    size: ButtonSize.sm,
+                    variant: ButtonVariant.outline,
+                    onPressed: () => context.push('/student/quizzes'),
+                    icon: Icon(LucideIcons.listChecks, size: 14, color: c.foreground),
+                  ),
                 ),
+              ],
             ],
           ),
         ),

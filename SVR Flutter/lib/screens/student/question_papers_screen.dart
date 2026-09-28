@@ -7,11 +7,13 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../auth/auth_provider.dart';
+import '../../components/files/save_all_offline_button.dart';
 import '../../core/api.dart';
 import '../../hooks/use_async_data.dart';
 import '../../hooks/use_windowed.dart';
 import '../../lib/downloads.dart';
 import '../../lib/files.dart';
+import '../../lib/offline_files.dart';
 import '../../lib/pool.dart';
 import '../../shell/role_shell.dart';
 import '../../lib/device_profile.dart';
@@ -356,8 +358,10 @@ class StudentQuestionPapersScreen extends HookConsumerWidget {
         if (rootList.isEmpty) {
           return EmptyState(
             title: 'No question folders found',
-            description: search.value.isNotEmpty ? 'No folders match your search query.' : 'No question paper folders have been assigned to your batch yet.',
+            description: search.value.isNotEmpty ? 'No folders match your search query.' : 'No question paper folders have been assigned to your batch yet. Your class materials are a good place to start.',
             icon: Icon(LucideIcons.folder, size: 28, color: c.mutedForeground),
+            action: search.value.isNotEmpty ? () => search.value = '' : () => context.push('/student/materials'),
+            actionLabel: search.value.isNotEmpty ? 'Clear search' : 'Open class materials',
           );
         }
         return Reveal(
@@ -451,6 +455,18 @@ class StudentQuestionPapersScreen extends HookConsumerWidget {
               onZip: downloadZip,
               onDownloadAll: downloadAll,
               onDownload: downloadFile,
+              // Into the app's offline index (Downloads screen), separate from "Download All" to the device.
+              offlineAction: Align(
+                alignment: Alignment.centerLeft,
+                child: SaveAllOfflineButton(
+                  key: ValueKey('offline-${current.id}'),
+                  direct: true,
+                  load: () async => [
+                    for (final f in contents.data?.files ?? const <DriveFile>[])
+                      OfflineItem(url: fileDownloadUrl(f).url, name: fileDownloadUrl(f).name, title: f.name, kind: OfflineKind.material),
+                  ],
+                ),
+              ),
             ),
         ],
       );

@@ -30,6 +30,9 @@ class ResultItem {
   final String title;
   final String? date;
   final String? batchName;
+  /// `batches.subject` of the evaluation's batch (the "By subject" trend groups on it); null in caches written
+  /// before it was read, and on rows without a batch.
+  final String? subject;
   final String? remarks;
   final num? score;
   final num? totalMarks;
@@ -46,6 +49,7 @@ class ResultItem {
     required this.title,
     required this.date,
     required this.batchName,
+    this.subject,
     required this.remarks,
     required this.score,
     required this.totalMarks,
@@ -63,6 +67,7 @@ class ResultItem {
         'title': title,
         'date': date,
         'batchName': batchName,
+        'subject': subject,
         'remarks': remarks,
         'score': score,
         'totalMarks': totalMarks,
@@ -80,6 +85,7 @@ class ResultItem {
         title: (j['title'] ?? '').toString(),
         date: j['date'] as String?,
         batchName: j['batchName'] as String?,
+        subject: j['subject'] as String?,
         remarks: j['remarks'] as String?,
         score: j['score'] as num?,
         totalMarks: j['totalMarks'] as num?,
@@ -100,6 +106,7 @@ class ResultItem {
         title: title,
         date: date,
         batchName: batchName,
+        subject: subject,
         remarks: remarks,
         score: score,
         totalMarks: totalMarks,
@@ -210,9 +217,9 @@ Future<List<Map<String, dynamic>>> _graded(String table, String cols, String uid
 /// ([loadMarksheets]). Three requests in one wave.
 Future<StudentResultsData> loadStudentResults(String uid) async {
   final r = await Future.wait([
-    _graded('marks', 'id, score, remarks, exam:exam_id(name, category, exam_date, total_marks, batch:batch_id(name))', uid, gradedOnly: false),
-    _graded('test_submissions', 'id, grade, feedback, graded_at, submitted_at, paper:test_paper_id(title, test_date, batch:batch_id(name))', uid),
-    _graded('homework_submissions', 'id, grade, feedback, graded_at, submitted_at, homework:homework_id(title, due_date, batch:batch_id(name))', uid),
+    _graded('marks', 'id, score, remarks, exam:exam_id(name, category, exam_date, total_marks, batch:batch_id(name, subject))', uid, gradedOnly: false),
+    _graded('test_submissions', 'id, grade, feedback, graded_at, submitted_at, paper:test_paper_id(title, test_date, batch:batch_id(name, subject))', uid),
+    _graded('homework_submissions', 'id, grade, feedback, graded_at, submitted_at, homework:homework_id(title, due_date, batch:batch_id(name, subject))', uid),
   ]);
   // Mapping, date parsing, sorting and the averages leave the UI thread once the history is long.
   return runHeavy(() => buildStudentResults(marks: r[0], testSubmissions: r[1], homeworkSubmissions: r[2]), size: (r[0].length + r[1].length + r[2].length) * 256);
@@ -222,6 +229,7 @@ Future<StudentResultsData> loadStudentResults(String uid) async {
 StudentResultsData buildStudentResults({required List<Map<String, dynamic>> marks, required List<Map<String, dynamic>> testSubmissions, required List<Map<String, dynamic>> homeworkSubmissions}) {
   final results = <ResultItem>[];
   String? batchName(Map<String, dynamic> parent) => _s(_m(parent['batch'])?['name']);
+  String? subject(Map<String, dynamic> parent) => _s(_m(parent['batch'])?['subject']);
 
   for (final m in marks) {
     final exam = _m(m['exam']);
@@ -239,6 +247,7 @@ StudentResultsData buildStudentResults({required List<Map<String, dynamic>> mark
       title: (exam['name'] ?? '').toString(),
       date: _s(exam['exam_date']),
       batchName: batchName(exam),
+      subject: subject(exam),
       remarks: _s(m['remarks']),
       score: score,
       totalMarks: total,
@@ -258,6 +267,7 @@ StudentResultsData buildStudentResults({required List<Map<String, dynamic>> mark
       title: (p['title'] ?? '').toString(),
       date: _s(p['test_date']) ?? _s(s['graded_at']) ?? _s(s['submitted_at']),
       batchName: batchName(p),
+      subject: subject(p),
       remarks: _s(s['feedback']),
       rawGrade: _s(s['grade']),
       score: g?.score,
@@ -277,6 +287,7 @@ StudentResultsData buildStudentResults({required List<Map<String, dynamic>> mark
       title: (h['title'] ?? '').toString(),
       date: _s(h['due_date']) ?? _s(s['graded_at']) ?? _s(s['submitted_at']),
       batchName: batchName(h),
+      subject: subject(h),
       remarks: _s(s['feedback']),
       rawGrade: _s(s['grade']),
       score: g?.score,

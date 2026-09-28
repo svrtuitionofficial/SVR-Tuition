@@ -10,7 +10,9 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../core/api.dart';
 import '../core/storage.dart';
+import 'device_tier.dart' show downloadConcurrency;
 import 'downloads.dart';
+import 'pool.dart';
 
 const kOfflineFilesKey = 'svr:offline-files';
 
@@ -95,8 +97,10 @@ bool looksLikeHtml(List<int> head) {
   return s.startsWith('<!doctype html') || s.startsWith('<html');
 }
 
-Future<OfflineItem> _save(OfflineItem item, void Function(int, int)? onProgress) async {
-  final src = await _directUrl(item.url);
+Future<OfflineItem> _save(OfflineItem item, void Function(int, int)? onProgress, bool direct) async {
+  // `direct`: the URL itself streams the file (question-paper download route) — probing it for a redirect first
+  // would download it twice.
+  final src = direct ? absoluteApiUrl(item.url) : await _directUrl(item.url);
   final tmp = await downloadToCache(DownloadItem(url: src, name: item.name, resolveRedirect: false), onProgress: onProgress);
   final head = await tmp.openRead(0, 256).fold<List<int>>([], (a, b) => a..addAll(b));
   if (looksLikeHtml(head) && !RegExp(r'\.html?$', caseSensitive: false).hasMatch(item.name)) {
@@ -122,11 +126,76 @@ Future<OfflineItem> _save(OfflineItem item, void Function(int, int)? onProgress)
   return saved;
 }
 
-/// Download and index [item]. A second call for the same URL joins the running download.
-Future<OfflineItem> saveOffline(OfflineItem item, {void Function(int written, int total)? onProgress}) {
+/// Download and index [item]. A second call for the same URL joins the running download. [direct]: the URL
+/// serves the bytes itself (no redirect / Drive-preview resolution).
+Future<OfflineItem> saveOffline(OfflineItem item, {void Function(int written, int total)? onProgress, bool direct = false}) {
   final running = _inflight[item.url];
   if (running != null) return running;
-  return _inflight[item.url] = _save(item, onProgress).whenComplete(() => _inflight.remove(item.url));
+  return _inflight[item.url] = _save(item, onProgress, direct).whenComplete(() => _inflight.remove(item.url));
+}
+
+/// Outcome of [saveAllOffline]. [skipped] were already saved; [failed] errored (see [firstError]).
+class BulkSaveResult {
+  final int total, saved, skipped, failed;
+  final bool cancelled, outOfSpace;
+  final Object? firstError;
+  const BulkSaveResult({required this.total, required this.saved, required this.skipped, required this.failed, this.cancelled = false, this.outOfSpace = false, this.firstError});
+}
+
+/// The phone ran out of storage (ENOSPC on Android/iOS, ERROR_DISK_FULL / HANDLE_DISK_FULL on Windows tests).
+bool isOutOfSpace(Object e) {
+  if (e is! FileSystemException) return false;
+  final os = e.osError;
+  return os?.errorCode == 28 || os?.errorCode == 112 || os?.errorCode == 39 || '${os?.message} ${e.message}'.toLowerCase().contains('no space');
+}
+
+const outOfSpaceMessage = 'Not enough storage space on this phone. Free up some space and try again.';
+
+/// "Save all for offline": [items] not already saved are downloaded [concurrency]-wide (device budget by
+/// default). [onProgress] gets (finished, toSave). [signal] stops new downloads (running ones finish); running
+/// out of space stops the batch too. Never throws for a single file; [save] is injectable for tests.
+Future<BulkSaveResult> saveAllOffline(
+  List<OfflineItem> items, {
+  AbortController? signal,
+  void Function(int done, int total)? onProgress,
+  int? concurrency,
+  bool direct = false,
+  Future<OfflineItem> Function(OfflineItem item)? save,
+}) async {
+  final have = {for (final i in await listOffline()) i.url};
+  final seen = <String>{};
+  final unique = [for (final i in items) if (i.url.isNotEmpty && seen.add(i.url)) i];
+  final todo = [for (final i in unique) if (!have.contains(i.url)) i];
+  final ctl = signal ?? AbortController();
+  var done = 0, saved = 0, failed = 0;
+  var outOfSpace = false;
+  Object? firstError;
+  onProgress?.call(0, todo.length);
+  await runPool<OfflineItem, void>(todo, concurrency ?? downloadConcurrency, (item, _) async {
+    try {
+      await (save ?? (i) => saveOffline(i, direct: direct))(item);
+      saved++;
+    } catch (e) {
+      failed++;
+      firstError ??= e;
+      if (isOutOfSpace(e)) {
+        outOfSpace = true;
+        ctl.abort();
+      }
+    } finally {
+      done++;
+      onProgress?.call(done, todo.length);
+    }
+  }, ctl);
+  return BulkSaveResult(
+    total: unique.length,
+    saved: saved,
+    skipped: unique.length - todo.length,
+    failed: failed,
+    cancelled: ctl.aborted && !outOfSpace && done < todo.length,
+    outOfSpace: outOfSpace,
+    firstError: firstError,
+  );
 }
 
 Future<void> removeOffline(String url) async {

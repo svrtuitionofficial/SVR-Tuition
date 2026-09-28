@@ -1,9 +1,11 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 
 import 'package:app_links/app_links.dart';
 import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_web_auth_2/flutter_web_auth_2.dart';
+import 'package:google_sign_in/google_sign_in.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -42,8 +44,10 @@ class AuthState {
   const AuthState({this.initializing = true, this.session, this.profile, this.passwordRecovery = false});
 
   UserRole? get role => profile?.role;
-  /// Google user who still needs to fill student details (auth/complete-profile).
-  bool get needsProfileCompletion => session != null && profile != null && !isProfileComplete(profile);
+  /// Nobody is held at the registration form any more: a student with blank details (added by the admin, or
+  /// signed in with Google) gets in, the profile page lists what is missing and the dashboard reminds them
+  /// now and then (lib/lib/profile_completion.dart).
+  bool get needsProfileCompletion => false;
   /// Signed in with a usable role stack (deep links wait for this).
   UserRole? get readyRole => session != null && profile != null && !needsProfileCompletion && !passwordRecovery ? role : null;
 
@@ -276,7 +280,51 @@ class AuthNotifier extends Notifier<AuthState> {
     }
   }
 
+  /// Native account picker (Android Credential Manager / iOS Google SDK): tap an account, signed in, no browser.
+  /// Null when it is not available here (no web client id configured, unsupported platform, or the Google
+  /// Console setup is incomplete) so the caller falls back to the browser flow; an [AuthResult] otherwise.
+  Future<AuthResult?> _nativeGoogleSignIn() async {
+    if (Env.googleWebClientId.isEmpty || !(Platform.isAndroid || Platform.isIOS)) return null;
+    final google = GoogleSignIn.instance;
+    try {
+      if (!_googleReady) {
+        await google.initialize(serverClientId: Env.googleWebClientId);
+        _googleReady = true;
+      }
+      if (!google.supportsAuthenticate()) return null;
+      final account = await google.authenticate();
+      final idToken = account.authentication.idToken;
+      if (idToken == null) return null;
+      final res = await supabase.auth.signInWithIdToken(provider: OAuthProvider.google, idToken: idToken);
+      final session = res.session;
+      if (session == null) return null;
+      final p = await ensureProfile(session);
+      if (p != null && !p.isActive) {
+        await supabase.auth.signOut(scope: SignOutScope.local);
+        await google.signOut().catchError((Object _) {});
+        return const AuthResult(error: 'Your account is disabled. Please contact support.');
+      }
+      state = state.copyWith(session: session, profile: p);
+      _profileLoadedFor = session.user.id;
+      _syncMonitoring();
+      return const AuthResult();
+    } on GoogleSignInException catch (e) {
+      if (e.code == GoogleSignInExceptionCode.canceled || e.code == GoogleSignInExceptionCode.interrupted) return const AuthResult();
+      // Misconfiguration (SHA / client id not registered yet) or no account on the phone: use the browser.
+      captureException(e);
+      return null;
+    } catch (e) {
+      if (isNetworkError(e)) return const AuthResult(error: networkMsg);
+      captureException(e);
+      return null;
+    }
+  }
+
+  bool _googleReady = false;
+
   Future<AuthResult> signInWithGoogle() async {
+    final native = await _nativeGoogleSignIn();
+    if (native != null) return native;
     try {
       // Web callback route hands control back through svrtuition://auth/callback?code=...
       final callbackUrl = '${Env.apiUrl}/auth/callback?source=android';
@@ -399,6 +447,8 @@ class AuthNotifier extends Notifier<AuthState> {
       try {
         await supabase.auth.signOut(scope: SignOutScope.local);
       } catch (_) {}
+      // The next Google sign-in shows the account picker again instead of reusing this account.
+      if (_googleReady) await GoogleSignIn.instance.signOut().catchError((Object _) {});
       state = const AuthState(initializing: false);
       _profileLoadedFor = null;
     } finally {

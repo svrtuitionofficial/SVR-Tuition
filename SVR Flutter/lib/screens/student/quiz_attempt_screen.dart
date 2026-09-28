@@ -16,6 +16,7 @@ import '../../lib/haptics.dart';
 import '../../models/json_helpers.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
+import '../shared/doubts_screen.dart' show AskDoubtButton;
 
 /// One MCQ of a student quiz attempt.
 class QuizQuestion {
@@ -355,6 +356,13 @@ class StudentQuizAttemptScreen extends HookConsumerWidget {
                 ],
               ),
             ),
+            if (correct < q.questions.length)
+              AppButton(
+                title: 'Review in mistake notebook',
+                variant: ButtonVariant.outline,
+                onPressed: () => context.push('/student/mistakes'),
+                icon: Icon(LucideIcons.notebookPen, size: 16, color: c.foreground),
+              ),
             for (var qi = 0; qi < reviewWindow.visible.length; qi++)
               () {
                 final question = q.questions[qi];
@@ -406,6 +414,10 @@ class StudentQuizAttemptScreen extends HookConsumerWidget {
                           decoration: BoxDecoration(color: c.surface, borderRadius: BorderRadius.circular(Radii.md)),
                           child: AppText(question.explanation!, variant: TextVariant.small, tone: TextTone.muted),
                         ),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: AskDoubtButton(question: 'Q${qi + 1}: ${question.prompt}', reference: "Quiz '${q.title}', question ${qi + 1}"),
+                      ),
                     ],
                   ),
                 );

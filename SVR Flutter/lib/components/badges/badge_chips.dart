@@ -6,9 +6,11 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../auth/auth_provider.dart';
 import '../../hooks/use_async_data.dart';
+import '../../lib/achievements.dart';
 import '../../lib/badges.dart';
 import '../../lib/date_utils.dart';
 import '../../lib/leaderboard.dart';
+import '../../lib/student_streak.dart';
 import '../../models/profile.dart' show UserRole;
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
@@ -21,6 +23,9 @@ import '../../ui/ui.dart';
       BadgeKind.mostImproved => (icon: LucideIcons.trendingUp, color: Palette.blue[500]!),
       BadgeKind.attendanceStar => (icon: LucideIcons.calendarCheck, color: Palette.cyan[600]!),
       BadgeKind.homeworkStreak => (icon: LucideIcons.flame, color: Palette.rose[500]!),
+      BadgeKind.studyStreak7 => (icon: LucideIcons.zap, color: Palette.orange[500]!),
+      BadgeKind.studyStreak30 => (icon: LucideIcons.rocket, color: Palette.violet[600]!),
+      BadgeKind.weeklyGoal => (icon: LucideIcons.target, color: Palette.teal[600]!),
     };
 
 /// Earned badges as wrapping pills (icon, title, one-line detail). Static: no animation, no shadow.
@@ -91,6 +96,9 @@ List<StudentBoard> _decodeBoards(Object? j) => [
 /// Progress-screen badges: this month's leaderboard badges across the student's batches plus attendance and
 /// homework-streak badges from data the screen already loaded. Before the leaderboard migration runs only the
 /// attendance / homework badges can appear; a failed board fetch degrades the same way.
+/// Study-streak badges ride on the dashboard's cached streak read (same cache key); the weekly-goal badge only
+/// for the student themself (the goal lives on their phone). A student's newly earned badges are reported to
+/// linked parents once each (lib/lib/achievements.dart).
 class StudentBadgesSection extends HookConsumerWidget {
   final String studentId;
   /// Current on-time homework streak; null while loading.
@@ -111,15 +119,33 @@ class StudentBadgesSection extends HookConsumerWidget {
       encode: (v) => [for (final b in v) {'batch': b.batchName, 'board': b.board.toJson()}],
       decode: _decodeBoards,
     );
+    final activeDays = useAsyncData<List<String>>(
+      () => fetchActiveDays(studentId, today),
+      cacheKey: studyStreakCacheKey(studentId),
+      keys: [studentId, today],
+      enabled: studentId.isNotEmpty,
+      decode: (j) => (j as List).whereType<String>().toList(),
+    );
+    final self = role == UserRole.student;
+    final streak = useMemoized(
+      () => activeDays.data == null ? null : computeStreak(activeDays.data!, today, weeklyGoal: self ? readWeeklyGoal(studentId) : defaultWeeklyGoal),
+      [activeDays.data, studentId, today, self],
+    );
     final badges = useMemoized(
       () => computeBadges(
         studentId: studentId,
         boards: [for (final b in boards.data ?? const <StudentBoard>[]) (batch: b.batchName, board: b.board)],
         attendance: attendance == null ? null : monthAttendance(attendance!, today),
         homeworkStreak: homeworkStreak ?? 0,
+        studyStreak: streak?.current ?? 0,
+        week: self && streak != null ? (active: streak.weekActive, goal: streak.weeklyGoal) : null,
       ),
-      [boards.data, attendance, homeworkStreak, studentId, today],
+      [boards.data, attendance, homeworkStreak, studentId, today, streak, self],
     );
+    useEffect(() {
+      if (self && badges.isNotEmpty) reportAchievements(studentId, badges: badges, todayIso: today);
+      return null;
+    }, [badges, self]);
     final path = switch (role) {
       UserRole.student => '/student/leaderboard',
       UserRole.parent => '/parent/leaderboard?studentId=$studentId',

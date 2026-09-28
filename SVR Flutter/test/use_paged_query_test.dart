@@ -91,6 +91,14 @@ void main() {
     expect(paged.hasMore, isTrue);
   });
 
+  testWidgets('an optimistic removal from a full first page keeps paging', (tester) async {
+    await mount(tester);
+    paged.update((items) => items.where((i) => i != 1).toList());
+    await tester.pump();
+    expect(paged.items, [0, 2]);
+    expect(paged.hasMore, isTrue);
+  });
+
   testWidgets('PagedFooter at the end of a builder list loads the next page by itself', (tester) async {
     await mount(tester, footer: true);
     for (var i = 0; i < 6; i++) {

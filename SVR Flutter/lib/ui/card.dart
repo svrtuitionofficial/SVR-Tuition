@@ -165,7 +165,8 @@ class KeyValue extends StatelessWidget {
           children: [
             Expanded(flex: 5, child: AppText(label, variant: TextVariant.caption, tone: TextTone.muted)),
             if (value is Widget)
-              value as Widget
+              // Bounded: a wide badge on a 320 dp phone at 1.6x text scales to fit instead of overflowing the row.
+              Flexible(flex: 7, child: Align(alignment: AlignmentDirectional.centerEnd, child: value as Widget))
             else
               Expanded(
                 flex: 7,

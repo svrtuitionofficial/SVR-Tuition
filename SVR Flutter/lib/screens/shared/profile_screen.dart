@@ -16,6 +16,7 @@ import '../../lib/file_validation.dart';
 import '../../lib/upload.dart';
 import '../../models/profile.dart';
 import '../../shell/role_shell.dart';
+import '../../components/auth/missing_details.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
 
@@ -340,6 +341,7 @@ class ProfileScreen extends HookConsumerWidget {
                 ],
               ),
             ),
+            const MissingDetailsCard(),
             AppCard(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,

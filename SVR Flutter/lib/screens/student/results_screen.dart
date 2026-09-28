@@ -4,6 +4,7 @@ library;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
+import 'package:go_router/go_router.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
@@ -19,6 +20,7 @@ import 'paging/paged_by_ids.dart';
 import 'results/result_card.dart';
 import 'results/result_detail_sheet.dart';
 import 'results/results_data.dart';
+import 'results/subject_trends.dart';
 
 export 'results/results_data.dart' show getSubjectMeta, parseGradeValue;
 
@@ -91,6 +93,8 @@ class StudentResultsScreen extends HookConsumerWidget {
 
     final results = data?.results ?? const <ResultItem>[];
     final stats = data?.stats;
+    // Per-subject trend from the index already loaded (no request).
+    final trends = useMemoized(() => subjectTrends(results), [results]);
 
     // Filter and search run on the index (every row, no request); only the visible page is completed with
     // its marksheets.
@@ -290,6 +294,9 @@ class StudentResultsScreen extends HookConsumerWidget {
                   ]),
               ]),
 
+            // 2b. By subject: sparkline + change since the previous test.
+            if (trends.isNotEmpty) Reveal(delay: 60, once: 'results-by-subject', child: SubjectTrendsSection(trends: trends)),
+
             // 3. Sleek Search Input
             AppInput(
               placeholder: 'Search results & exams...',
@@ -375,6 +382,33 @@ class StudentResultsScreen extends HookConsumerWidget {
                 style: TextStyle(fontSize: 12, height: 17 / 12, color: c.mutedForeground),
               ),
             ),
+            // What to do next: clear the search / filter, or — nothing graded yet — go take a test or quiz.
+            if (search.value.isNotEmpty || cat.value != null)
+              AppButton(
+                title: 'Show all results',
+                variant: ButtonVariant.outline,
+                size: ButtonSize.sm,
+                onPressed: () {
+                  searchCtl.clear();
+                  search.value = '';
+                  cat.value = null;
+                },
+              )
+            else if (results.isEmpty) ...[
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 260),
+                child: Text('Scores land here once a tutor grades a test, quiz or homework you handed in.', textAlign: TextAlign.center, style: TextStyle(fontSize: 12, height: 17 / 12, color: c.mutedForeground)),
+              ),
+              Wrap(
+                alignment: WrapAlignment.center,
+                spacing: Spacing.sm,
+                runSpacing: Spacing.sm,
+                children: [
+                  AppButton(title: 'Take a quiz', variant: ButtonVariant.primary, size: ButtonSize.sm, onPressed: () => context.push('/student/quizzes')),
+                  AppButton(title: 'Test papers', variant: ButtonVariant.outline, size: ButtonSize.sm, onPressed: () => context.push('/student/test-papers')),
+                ],
+              ),
+            ],
           ],
         ),
       );

@@ -55,6 +55,8 @@ import '../screens/shared/notification_settings_screen.dart';
 import '../screens/shared/notifications_screen.dart';
 import '../screens/student/downloads_screen.dart';
 import '../screens/student/progress_screen.dart';
+import '../screens/student/mistakes_screen.dart';
+import '../screens/student/search_screen.dart';
 import '../screens/shared/profile_screen.dart';
 import '../screens/shared/splash_screen.dart';
 import '../screens/student/attendance_screen.dart';
@@ -234,6 +236,8 @@ final routerProvider = Provider<GoRouter>((ref) {
       GoRoute(path: '/student/progress', builder: (_, _) => const StudentProgressScreen()),
       GoRoute(path: '/student/downloads', builder: (_, _) => const OfflineDownloadsScreen()),
       GoRoute(path: '/student/leave', builder: (_, _) => const LeaveRequestsScreen()),
+      GoRoute(path: '/student/search', builder: (_, _) => const StudentSearchScreen()),
+      GoRoute(path: '/student/mistakes', builder: (_, _) => const MistakeNotebookScreen()),
       GoRoute(
         path: '/student/leaderboard',
         builder: (_, s) => LeaderboardScreen(batchId: s.uri.queryParameters['batchId']),

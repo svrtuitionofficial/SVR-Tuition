@@ -6,6 +6,7 @@ import '../../../hooks/use_layout.dart';
 import '../../../lib/device_profile.dart';
 import '../../../theme/theme.dart';
 import '../../../ui/ui.dart';
+import '../../shared/doubts_screen.dart' show AskDoubtButton;
 import '../question_papers/illustrations.dart';
 import 'papers_data.dart';
 
@@ -186,6 +187,7 @@ class PaperCard extends ConsumerWidget {
             children: [
               AppText(p.title, fontSize: 16, fontWeight: FontWeight.w900, color: c.foreground, maxLines: 2, style: const TextStyle(letterSpacing: -0.2)),
               if (p.description != null && p.description!.isNotEmpty) AppText(p.description!, variant: TextVariant.caption, tone: TextTone.muted, maxLines: 2),
+              AskDoubtButton(subject: p.batch?.subject, reference: "Test paper '${p.title}'${p.testDate.isNotEmpty ? ' (${p.testDate})' : ''}"),
             ],
           ),
 

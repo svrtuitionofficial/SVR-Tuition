@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
+import 'package:go_router/go_router.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
@@ -49,6 +50,8 @@ class StudentProgressScreen extends HookConsumerWidget {
     final me = ref.watch(profileProvider.select((p) => p?.id));
     final sid = studentId ?? me ?? '';
     final today = getTodayIST();
+    // Next-step buttons in the empty states lead into the student's own screens; a parent viewing a child gets none.
+    final own = studentId == null || studentId == me;
 
     final hw = useAsyncData<_Row>(() => _loadHomework(sid), cacheKey: 'progress-homework:$sid', keys: [sid], enabled: sid.isNotEmpty, decode: (j) => Map<String, dynamic>.from(j as Map));
     final marks = useAsyncData<List<_Row>>(() => _loadMarks(sid), cacheKey: 'progress-marks:$sid', keys: [sid], enabled: sid.isNotEmpty, decode: _rows);
@@ -89,7 +92,13 @@ class StudentProgressScreen extends HookConsumerWidget {
                 onRetry: hw.refetch,
                 loader: const SkeletonCard(),
                 isEmpty: (s) => s.total == 0,
-                empty: EmptyState(title: 'No homework due yet', description: 'Your streak starts with the first assignment you hand in on time.', icon: Icon(LucideIcons.flame, size: 26, color: Palette.amber[500])),
+                empty: EmptyState(
+                  title: 'No homework due yet',
+                  description: 'Your streak starts with the first assignment you hand in on time.',
+                  icon: Icon(LucideIcons.flame, size: 26, color: Palette.amber[500]),
+                  action: own ? () => context.go('/student/homework') : null,
+                  actionLabel: 'Open homework',
+                ),
                 builder: (s) => HomeworkStreakSection(streak: s),
               ),
             ),
@@ -102,7 +111,12 @@ class StudentProgressScreen extends HookConsumerWidget {
                 data: series,
                 onRetry: marks.refetch,
                 loader: const SkeletonCard(lines: 5),
-                empty: const EmptyState(title: 'No marks yet', description: 'Exam scores appear here once your tutor grades them.'),
+                empty: EmptyState(
+                  title: 'No marks yet',
+                  description: 'Exam scores appear here once your tutor grades them.',
+                  action: own ? () => context.push('/student/exams') : null,
+                  actionLabel: 'See upcoming exams',
+                ),
                 builder: (p) => AppCard(child: MarksChart(points: p)),
               ),
             ),
@@ -116,7 +130,12 @@ class StudentProgressScreen extends HookConsumerWidget {
                 onRetry: () => Future.wait([att.refetch(), totals.refetch()]),
                 loader: const SkeletonCard(),
                 isEmpty: (a) => a.total == 0,
-                empty: const EmptyState(title: 'No sessions yet', description: 'Attendance appears once your first class is marked.'),
+                empty: EmptyState(
+                  title: 'No sessions yet',
+                  description: 'Attendance appears once your first class is marked.',
+                  action: own ? () => context.push('/student/calendar') : null,
+                  actionLabel: 'Open calendar',
+                ),
                 builder: (a) => AttendanceProgressSection(summary: a),
               ),
             ),
