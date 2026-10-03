@@ -18,7 +18,7 @@ class AdminTimingsScreen extends HookConsumerWidget {
     final uid = ref.watch(profileProvider)?.id ?? '';
     final data = useAsyncData<List<BatchOption>>(
       () async {
-        final rows = await supabase.from('batches').select('id, name, subject, capacity, is_active').eq('is_active', true).order('name', ascending: true);
+        final rows = await supabase.from('batches').select('id, name, subject').eq('is_active', true).order('name', ascending: true);
         return rows.map((b) => BatchOption(id: b['id'] as String, name: (b['name'] as String?) ?? '', subject: (b['subject'] as String?) ?? '')).toList();
       },
       cacheKey: 'admin-timings-batches',

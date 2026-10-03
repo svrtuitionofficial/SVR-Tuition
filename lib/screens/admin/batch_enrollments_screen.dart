@@ -21,6 +21,7 @@ import '../../shell/role_shell.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
 import 'components/check_row.dart';
+import 'components/paged_select.dart';
 
 typedef _Row = Map<String, dynamic>;
 
@@ -48,6 +49,8 @@ int _byLabel(String a, String b) => a.toLowerCase().compareTo(b.toLowerCase());
 Future<_Data> _load(String batchId) async {
   // Only a genuine no-rows result is "Batch not found" — an offline/timeout/RLS failure must surface as an
   // error with retry instead of bouncing the admin back to the batch list. A failed batch-list query degrades to `[]`.
+  // One parallel round (was two sequential): the roster embeds each student's profile instead of
+  // downloading every student (active or not) to join client-side; the directory is active students only.
   final res = await Future.wait<Object?>([
     supabase.from('batches').select('id, name, subject, capacity, is_active').eq('id', batchId).single().then<Object?>(
           (r) => r,
@@ -57,30 +60,37 @@ Future<_Data> _load(String batchId) async {
           },
         ),
     supabase.from('batches').select('id, name').eq('is_active', true).order('name', ascending: true).then<Object?>((r) => r, onError: (_) => const <_Row>[]),
+    selectAll((f, t) => supabase.from('enrollments').select('id, enrolled_at, student_id, profiles:student_id(id, full_name, email, is_active, role)').eq('batch_id', batchId).eq('is_active', true).order('id').range(f, t))
+        .then<Object?>((r) => r, onError: (_) => null),
+    selectAll((f, t) => supabase.from('profiles').select('id, full_name, email').eq('role', 'student').eq('is_active', true).order('id').range(f, t)).then<Object?>((r) => r, onError: (_) => null),
   ]);
   final batchRow = res[0] as _Row?;
   if (batchRow == null) throw Exception(_notFound);
   final batchesRows = res[1] as List<_Row>;
-  // Roster and student directory are independent: one parallel round, same error messages.
-  final (enrRes, profRes) = await (
-    supabase.from('enrollments').select('id, enrolled_at, student_id, is_active').eq('batch_id', batchId).eq('is_active', true).then<List<_Row>?>((r) => r, onError: (_) => null),
-    supabase.from('profiles').select('id, full_name, email, is_active').eq('role', 'student').then<List<_Row>?>((r) => r, onError: (_) => null),
-  ).wait;
-  final enrRows = enrRes ?? (throw Exception('Failed to load enrollments'));
-  final profRows = profRes ?? (throw Exception('Failed to load available students'));
-  final profiles = profRows.map(Profile.fromJson).toList();
-  final map = {for (final p in profiles) p.id: p};
+  final enrRows = res[2] as List<_Row>? ?? (throw Exception('Failed to load enrollments'));
+  final profRows = res[3] as List<_Row>? ?? (throw Exception('Failed to load available students'));
   final enrolled = <_Enrolled>[];
   for (final row in enrRows) {
-    final p = map[row['student_id'] as String];
-    if (p != null) enrolled.add(_Enrolled(student: p, enrollmentId: row['id'] as String, enrolledAt: (row['enrolled_at'] as String?) ?? ''));
+    // Same rule as before: only rows whose profile is a student (deactivated ones included, badged in the list).
+    final embed = row['profiles'];
+    if (embed is! Map || embed['role'] != 'student') continue;
+    enrolled.add(_Enrolled(student: Profile.fromJson(_Row.from(embed)), enrollmentId: row['id'] as String, enrolledAt: (row['enrolled_at'] as String?) ?? ''));
   }
   enrolled.sort((a, b) => _byLabel(_labelOf(a.student), _labelOf(b.student)));
   final enrolledIds = enrRows.map((r) => r['student_id'] as String).toSet();
-  final available = profiles.where((p) => p.isActive && !enrolledIds.contains(p.id)).toList()..sort((a, b) => _byLabel(_labelOf(a), _labelOf(b)));
+  final available = profRows.map(Profile.fromJson).where((p) => !enrolledIds.contains(p.id)).toList()..sort((a, b) => _byLabel(_labelOf(a), _labelOf(b)));
   final allBatches = batchesRows.map(Batch.fromJson).toList()..sort((a, b) => _byLabel(a.name, b.name));
   return _Data(batch: Batch.fromJson(batchRow), allBatches: allBatches, enrolled: enrolled, available: available);
 }
+
+/// Activates (stamping enrolled_at, as every reactivation did) or deactivates enrollments, 200 ids per request.
+Future<void> _setActive(List<String> ids, bool active) => Future.wait([
+      for (final c in idChunks(ids)) supabase.from('enrollments').update({'is_active': active, if (active) 'enrolled_at': DateTime.now().toUtc().toIso8601String()}).inFilter('id', c),
+    ]);
+
+/// Existing enrollment rows (any state) of [studentIds] in [batchId], 200 ids per request.
+Future<List<_Row>> _existing(String batchId, List<String> studentIds) async =>
+    (await Future.wait([for (final c in idChunks(studentIds)) supabase.from('enrollments').select('id, student_id, is_active').eq('batch_id', batchId).inFilter('student_id', c)])).expand((r) => r).toList();
 
 bool _matches(Profile s, String term) {
   final t = term.trim().toLowerCase();
@@ -182,7 +192,7 @@ class AdminBatchEnrollmentsScreen extends HookConsumerWidget {
       }
       processing.value = true;
       try {
-        final existing = await supabase.from('enrollments').select('id, student_id, is_active').eq('batch_id', batchId).inFilter('student_id', unique);
+        final existing = await _existing(batchId, unique);
         final byStudent = {for (final r in existing) r['student_id'] as String: r};
         final reactivate = <String>[];
         final insert = <String>[];
@@ -206,7 +216,7 @@ class AdminBatchEnrollmentsScreen extends HookConsumerWidget {
           toast.info('All selected students are already enrolled');
           return false;
         }
-        if (reactivate.isNotEmpty) await supabase.from('enrollments').update({'is_active': true, 'enrolled_at': DateTime.now().toUtc().toIso8601String()}).inFilter('id', reactivate);
+        if (reactivate.isNotEmpty) await _setActive(reactivate, true);
         var inserted = <String>[];
         if (insert.isNotEmpty) {
           final rows = await supabase.from('enrollments').insert(insert.map((studentId) => {'student_id': studentId, 'batch_id': batchId, 'is_active': true}).toList()).select('id');
@@ -218,7 +228,7 @@ class AdminBatchEnrollmentsScreen extends HookConsumerWidget {
         if (undoIds.isNotEmpty) {
           offerUndo(() async {
             try {
-              await supabase.from('enrollments').update({'is_active': false}).inFilter('id', undoIds);
+              await _setActive(undoIds, false);
             } catch (_) {
               toast.error('Failed to undo add operation');
               return;
@@ -246,12 +256,12 @@ class AdminBatchEnrollmentsScreen extends HookConsumerWidget {
       if (!ok) return;
       processing.value = true;
       try {
-        await supabase.from('enrollments').update({'is_active': false}).inFilter('id', ids);
+        await _setActive(ids, false);
         await reloadQuiet();
         toast.success('Removed ${ids.length} student${_plural(ids.length)} from batch');
         offerUndo(() async {
           try {
-            await supabase.from('enrollments').update({'is_active': true, 'enrolled_at': DateTime.now().toUtc().toIso8601String()}).inFilter('id', ids);
+            await _setActive(ids, true);
           } catch (_) {
             toast.error('Failed to undo change');
             return;
@@ -299,7 +309,7 @@ class AdminBatchEnrollmentsScreen extends HookConsumerWidget {
       try {
         final res = await Future.wait<Object?>([
           supabase.from('enrollments').count().eq('batch_id', targetId).eq('is_active', true),
-          supabase.from('enrollments').select('id, student_id, is_active').eq('batch_id', targetId).inFilter('student_id', studentIds),
+          _existing(targetId, studentIds),
           supabase.from('batches').select('capacity').eq('id', targetId).maybeSingle(),
         ]);
         final count = res[0] as int;
@@ -328,20 +338,20 @@ class AdminBatchEnrollmentsScreen extends HookConsumerWidget {
         final sourceIds = rows.map((s) => s.enrollmentId).toList();
         // Target first: if the insert fails the students stay in the source batch. Deactivating the source
         // first meant a failed insert dropped them out of both batches.
-        if (reactivate.isNotEmpty) await supabase.from('enrollments').update({'is_active': true, 'enrolled_at': DateTime.now().toUtc().toIso8601String()}).inFilter('id', reactivate);
+        if (reactivate.isNotEmpty) await _setActive(reactivate, true);
         var inserted = <String>[];
         if (insert.isNotEmpty) {
           final newRows = await supabase.from('enrollments').insert(insert.map((studentId) => {'student_id': studentId, 'batch_id': targetId, 'is_active': true}).toList()).select('id');
           inserted = newRows.map((r) => r['id'] as String).toList();
         }
         try {
-          await supabase.from('enrollments').update({'is_active': false}).inFilter('id', sourceIds);
+          await _setActive(sourceIds, false);
         } catch (e) {
           // Source still active: undo the target side so the students are not enrolled twice.
           final targetUndo = [...reactivate, ...inserted];
           if (targetUndo.isNotEmpty) {
             try {
-              await supabase.from('enrollments').update({'is_active': false}).inFilter('id', targetUndo);
+              await _setActive(targetUndo, false);
             } catch (e2, st2) {
               captureException(e2, stack: st2);
             }
@@ -352,9 +362,9 @@ class AdminBatchEnrollmentsScreen extends HookConsumerWidget {
         toast.success('Moved ${sourceIds.length} student${_plural(sourceIds.length)} to ${target.name}${alreadyActive > 0 ? ', $alreadyActive already active in target' : ''}');
         offerUndo(() async {
           try {
-            await supabase.from('enrollments').update({'is_active': true, 'enrolled_at': DateTime.now().toUtc().toIso8601String()}).inFilter('id', sourceIds);
+            await _setActive(sourceIds, true);
             final targetUndo = [...reactivate, ...inserted];
-            if (targetUndo.isNotEmpty) await supabase.from('enrollments').update({'is_active': false}).inFilter('id', targetUndo);
+            if (targetUndo.isNotEmpty) await _setActive(targetUndo, false);
             toast.success('Bulk move reverted');
             await reloadQuiet();
           } catch (e, st) {
@@ -374,7 +384,7 @@ class AdminBatchEnrollmentsScreen extends HookConsumerWidget {
 
     Widget body;
     if (data.loading && data.data == null) {
-      body = const AppScreen(child: LoadingState(label: 'Loading...'));
+      body = const AppScreen(child: SkeletonList(count: 4));
     } else if (data.error != null && data.data == null) {
       body = AppScreen(
         child: ErrorState(error: data.error, onRetry: data.refetch),

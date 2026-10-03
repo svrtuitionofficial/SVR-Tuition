@@ -11,6 +11,7 @@ import '../../lib/confirm.dart';
 import '../../shell/role_shell.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
+import 'components/paged_select.dart';
 
 typedef _Row = Map<String, dynamic>;
 
@@ -50,7 +51,7 @@ class AdminQuestionPapersScreen extends HookConsumerWidget {
         final results = await Future.wait<Object?>([
           api<Map<String, dynamic>?>('/api/admin/question-papers/assignments'),
           supabase.from('batches').select('id, name').eq('is_active', true).order('name'),
-          supabase.from('profiles').select('id, full_name, email').eq('role', 'student').eq('is_active', true).order('full_name'),
+          selectAll((f, t) => supabase.from('profiles').select('id, full_name, email').eq('role', 'student').eq('is_active', true).order('full_name').order('id').range(f, t)),
         ]);
         final assign = results[0] as Map<String, dynamic>?;
         if (assign?['error'] != null) throw Exception(assign!['error'].toString());
@@ -176,7 +177,7 @@ class AdminQuestionPapersScreen extends HookConsumerWidget {
               ),
             ),
             if (data.loading && d == null)
-              const LoadingState(label: 'Loading assignments...')
+              const SkeletonList(count: 3)
             else if (data.error != null && d == null)
               ErrorState(error: data.error, onRetry: data.refetch)
             else

@@ -5,6 +5,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../auth/auth_provider.dart';
 import '../../auth/roles.dart';
+import '../../components/doubts/batch_faq.dart';
 import '../../core/api.dart';
 import '../../core/supabase.dart';
 import '../../hooks/use_async_data.dart';
@@ -73,6 +74,10 @@ class DoubtThreadScreen extends HookConsumerWidget {
     );
     final data = state.data;
     final doubt = data?.doubt;
+    // Staff only; `available: false` (table not deployed) or a failed lookup hides every FAQ action.
+    final faqState = useAsyncData(() => fetchDoubtFaq(id), keys: [id], enabled: isStaff);
+    final pinned = faqState.data?.faq;
+    final canPin = isStaff && (faqState.data?.available ?? false);
 
     String nameOf(String senderId) {
       if (senderId == uid) return 'You';
@@ -144,6 +149,32 @@ class DoubtThreadScreen extends HookConsumerWidget {
       toast.success(status == DoubtStatus.resolved ? 'Marked resolved' : 'Doubt reopened');
     }
 
+    Future<void> editFaq() async {
+      if (doubt == null || data == null) return;
+      // Prefill with the latest staff explanation so pinning is usually one tap.
+      final latest = data.replies.where((r) => r.senderId != doubt.studentId && (r.text?.trim().isNotEmpty ?? false)).lastOrNull;
+      final res = await showFaqEditor(
+        context,
+        batchId: doubt.batchId,
+        doubtId: doubt.id,
+        subject: doubt.subject,
+        chapter: doubt.chapter,
+        question: pinned?.question ?? doubt.question,
+        answer: pinned?.answer ?? latest?.text?.trim() ?? '',
+        existing: pinned,
+        offerResolve: pinned == null && doubt.status == DoubtStatus.open,
+      );
+      if (res == null || !context.mounted) return;
+      faqState.setData((_) => (available: true, faq: res.faq));
+      if (res.resolve) await setStatus(DoubtStatus.resolved);
+    }
+
+    void unpin() {
+      final f = pinned;
+      if (f == null) return;
+      unpinFaq(context, ref, f, onRemove: () => faqState.setData((_) => (available: true, faq: null)), onRestore: () => faqState.setData((_) => (available: true, faq: f)));
+    }
+
     Future<void> open(String url) async {
       try {
         await openFile(url);
@@ -152,7 +183,23 @@ class DoubtThreadScreen extends HookConsumerWidget {
       }
     }
 
-    final appBar = stackAppBar(context, ref, 'Doubt');
+    final appBar = stackAppBar(context, ref, 'Doubt', actions: [
+      if (canPin && doubt != null)
+        PopupMenuButton<String>(
+          tooltip: pinned == null ? 'Pin as batch FAQ' : 'Batch FAQ options',
+          icon: Icon(pinned == null ? LucideIcons.ellipsisVertical : LucideIcons.pin, size: 20, color: pinned == null ? c.foreground : (isDark ? Palette.amber[400] : Palette.amber[600])),
+          color: c.card,
+          onSelected: (v) => v == 'unpin' ? unpin() : editFaq(),
+          itemBuilder: (_) => [
+            if (pinned == null)
+              PopupMenuItem(value: 'pin', child: Row(spacing: Spacing.sm, children: [Icon(LucideIcons.pin, size: 16, color: c.foreground), const AppText('Pin as batch FAQ')]))
+            else ...[
+              PopupMenuItem(value: 'edit', child: Row(spacing: Spacing.sm, children: [Icon(LucideIcons.squarePen, size: 16, color: c.foreground), const AppText('Edit FAQ')])),
+              PopupMenuItem(value: 'unpin', child: Row(spacing: Spacing.sm, children: [Icon(LucideIcons.pinOff, size: 16, color: c.destructive), AppText('Unpin', color: c.destructive)])),
+            ],
+          ],
+        ),
+    ]);
     if (state.loading && data == null) return Scaffold(appBar: appBar, body: const AppScreen(child: LoadingState()));
     if (state.error != null && data == null) return Scaffold(appBar: appBar, body: AppScreen(child: ErrorState(error: state.error, onRetry: state.refetch)));
     if (doubt == null) return Scaffold(appBar: appBar, body: const SizedBox.shrink());
@@ -181,7 +228,9 @@ class DoubtThreadScreen extends HookConsumerWidget {
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     spacing: Spacing.sm,
                     children: [
-                      AppBadge(label: st.label, tone: st.tone),
+                      Flexible(
+                        child: Wrap(spacing: 6, runSpacing: 6, children: [AppBadge(label: st.label, tone: st.tone), if (canPin && pinned != null) const AppBadge(label: 'In batch FAQ', tone: BadgeTone.info)]),
+                      ),
                       AppText(formatDateTime(doubt.createdAt), variant: TextVariant.small, tone: TextTone.muted),
                     ],
                   ),

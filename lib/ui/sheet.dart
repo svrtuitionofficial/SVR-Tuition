@@ -55,9 +55,11 @@ class _SheetBody extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final c = ref.watch(colorsProvider);
-    final body = Padding(padding: const EdgeInsets.symmetric(horizontal: Spacing.lg, vertical: Spacing.sm), child: child);
+    // Full-width landscape sheets: keep content off the side cut-out (0 inset in portrait).
+    final body = SafeArea(top: false, bottom: false, child: Padding(padding: const EdgeInsets.symmetric(horizontal: Spacing.lg, vertical: Spacing.sm), child: child));
     final sheet = Container(
-      constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * maxHeightFraction - MediaQuery.viewInsetsOf(context).bottom),
+      // Clamped: a tall keyboard on a ~360dp landscape window would make this negative (layout assertion).
+      constraints: BoxConstraints(maxHeight: (MediaQuery.sizeOf(context).height * maxHeightFraction - MediaQuery.viewInsetsOf(context).bottom).clamp(0.0, double.infinity)),
       padding: EdgeInsets.only(top: Spacing.sm, bottom: MediaQuery.paddingOf(context).bottom + Spacing.md),
       decoration: BoxDecoration(
         color: c.card,

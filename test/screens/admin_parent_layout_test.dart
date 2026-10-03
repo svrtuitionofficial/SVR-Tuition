@@ -28,7 +28,7 @@ import 'package:svr_tuition/screens/parent/dashboard_screen.dart';
 import 'package:svr_tuition/theme/theme.dart';
 import 'package:svr_tuition/ui/ui.dart';
 
-const _sizes = [(Size(320, 568), 1.6), (Size(360, 780), 1.0), (Size(800, 1280), 1.0)];
+const _sizes = [(Size(320, 568), 1.6), (Size(360, 780), 1.0), (Size(800, 1280), 1.0), (Size(780, 360), 1.0), (Size(1280, 800), 1.0)];
 
 final _student = Profile(
   id: 's1',

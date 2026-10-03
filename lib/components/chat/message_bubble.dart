@@ -160,7 +160,8 @@ class MessageBubble extends ConsumerWidget {
         child: Opacity(
           opacity: m.isPending ? 0.78 : 1,
           child: Container(
-            constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * 0.78),
+            // Capped so a bubble on a landscape tablet stays a readable line length (phones never reach the cap).
+            constraints: BoxConstraints(maxWidth: (MediaQuery.sizeOf(context).width * 0.78).clamp(0.0, 620.0)),
             padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
             decoration: mine
                 ? BoxDecoration(

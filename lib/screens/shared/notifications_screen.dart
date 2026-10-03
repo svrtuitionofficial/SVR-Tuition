@@ -471,16 +471,21 @@ class NotificationsScreen extends HookConsumerWidget {
     return Scaffold(
       backgroundColor: c.background,
       appBar: stackAppBar(context, ref, 'Notifications'),
-      body: RefreshIndicator(
-        onRefresh: feed.refresh,
-        color: c.primary,
-        backgroundColor: c.card,
-        child: CustomScrollView(
-          controller: scroll,
-          physics: const AlwaysScrollableScrollPhysics(),
-          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-          scrollCacheExtent: ScrollCacheExtent.pixels(perf.listCacheExtent),
-          slivers: slivers,
+      // Landscape: keep rows out from under the side notch / camera cut-out (no-op in portrait).
+      body: SafeArea(
+        top: false,
+        bottom: false,
+        child: RefreshIndicator(
+          onRefresh: feed.refresh,
+          color: c.primary,
+          backgroundColor: c.card,
+          child: CustomScrollView(
+            controller: scroll,
+            physics: const AlwaysScrollableScrollPhysics(),
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            scrollCacheExtent: ScrollCacheExtent.pixels(perf.listCacheExtent),
+            slivers: slivers,
+          ),
         ),
       ),
     );

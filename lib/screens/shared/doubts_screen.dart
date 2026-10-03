@@ -8,6 +8,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../auth/auth_provider.dart';
 import '../../auth/roles.dart';
+import '../../components/doubts/batch_faq.dart';
 import '../../core/retry.dart';
 import '../../core/supabase.dart';
 import '../../hooks/use_async_data.dart';
@@ -106,6 +107,8 @@ class DoubtsScreen extends HookConsumerWidget {
       decode: _Data.fromJson,
     );
     final data = state.data;
+    // Separate query so a missing doubt_faqs table (migration not applied) never breaks the queue.
+    final faqState = useBatchFaqs(uid);
 
     final doubts = data?.doubts ?? const <Doubt>[];
     final shown = useMemoized(() => doubts.where((d) => filter.value == _Filter.all || d.status.name == filter.value.name).toList(), [doubts, filter.value]);
@@ -129,7 +132,7 @@ class DoubtsScreen extends HookConsumerWidget {
         context,
         title: 'Ask a Doubt',
         subtitle: 'Your tutor gets notified instantly',
-        builder: (_) => _AskDoubtSheet(uid: uid, profile: profile, myBatches: data!.myBatches, first: first, onSent: state.refetch),
+        builder: (_) => _AskDoubtSheet(uid: uid, profile: profile, myBatches: data!.myBatches, first: first, faqs: faqState.data ?? const [], onSent: state.refetch),
       );
     }
 
@@ -212,7 +215,7 @@ class DoubtsScreen extends HookConsumerWidget {
       appBar: stackAppBar(context, ref, 'Doubt Desk'),
       body: AppScreen(
         refreshing: state.refreshing,
-        onRefresh: state.refresh,
+        onRefresh: () => Future.wait([state.refresh(), faqState.refresh()]),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           spacing: Spacing.md,
@@ -256,6 +259,8 @@ class DoubtsScreen extends HookConsumerWidget {
                 ],
               ),
             ),
+            // Only when FAQs exist: an empty section would still add a Column gap on the student/parent screen.
+            if (faqState.data?.isNotEmpty ?? false) BatchFaqSection(state: faqState, canManage: profile.role == UserRole.tutor || profile.role == UserRole.admin, batchNames: data?.batches ?? const {}),
             Segmented<_Filter>(
               value: filter.value,
               onChanged: (v) => filter.value = v,
@@ -280,8 +285,9 @@ class _AskDoubtSheet extends HookConsumerWidget {
   final Profile profile;
   final List<_BatchLite> myBatches;
   final _BatchLite first;
+  final List<BatchFaq> faqs;
   final Future<void> Function() onSent;
-  const _AskDoubtSheet({required this.uid, required this.profile, required this.myBatches, required this.first, required this.onSent});
+  const _AskDoubtSheet({required this.uid, required this.profile, required this.myBatches, required this.first, required this.faqs, required this.onSent});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -293,6 +299,8 @@ class _AskDoubtSheet extends HookConsumerWidget {
     final question = useState('');
     final file = useState<PickedFile?>(null);
     final saving = useState(false);
+    final batchFaqs = useMemoized(() => faqs.where((f) => f.batchId == batchId.value).toList(), [faqs, batchId.value]);
+    final faqMatches = useFaqMatches(question.value, batchFaqs);
 
     Future<void> submit() async {
       if (batchId.value.isEmpty) {
@@ -353,6 +361,7 @@ class _AskDoubtSheet extends HookConsumerWidget {
         AppInput(label: 'Subject', value: subject.value, onChanged: (v) => subject.value = v, placeholder: 'e.g. Maths'),
         AppInput(label: 'Chapter / Topic', value: chapter.value, onChanged: (v) => chapter.value = v, placeholder: 'e.g. Quadratic Equations'),
         AppInput(label: 'Your doubt', required: true, value: question.value, onChanged: (v) => question.value = v, placeholder: 'What exactly is confusing? Mention the question number.', multiline: true),
+        if (faqMatches.isNotEmpty) FaqSuggestions(matches: faqMatches),
         if (file.value != null)
           Container(
             padding: const EdgeInsets.all(Spacing.sm),

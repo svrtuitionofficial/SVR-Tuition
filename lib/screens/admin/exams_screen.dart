@@ -6,6 +6,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../core/supabase.dart';
 import '../../hooks/use_async_data.dart';
+import '../../hooks/use_layout.dart';
 import '../../hooks/use_windowed.dart';
 import '../../lib/confirm.dart';
 import '../../lib/date_utils.dart' show getTodayIST;
@@ -14,6 +15,7 @@ import '../../models/exam.dart';
 import '../../shell/role_shell.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
+import 'components/paged_select.dart';
 
 class _Data {
   final List<Batch> batches;
@@ -45,7 +47,11 @@ class AdminExamsScreen extends HookConsumerWidget {
         // All batches, not just active ones: an exam on a deactivated batch used to render "Unknown batch"
         // and open with an empty Batch select while still submitting the hidden id. New exams are still
         // restricted to active batches (see _ExamSheet).
-        final results = await Future.wait([supabase.from('batches').select('*').order('name'), supabase.from('exams').select('*').order('exam_date', ascending: true)]);
+        // Only the rendered columns; exams page past PostgREST's 1000-row cap (ascending, so the newest were the ones dropped).
+        final results = await Future.wait([
+          supabase.from('batches').select('id, name, subject, is_active').order('name'),
+          selectAll((f, t) => supabase.from('exams').select('id, name, batch_id, category, exam_date, start_time, end_time, total_marks').order('exam_date', ascending: true).order('id').range(f, t)),
+        ]);
         return _Data(batches: results[0].map(Batch.fromJson).toList(), exams: results[1].map(Exam.fromJson).toList());
       },
       cacheKey: 'admin-exams',
@@ -93,6 +99,14 @@ class AdminExamsScreen extends HookConsumerWidget {
     final indigo = isDark ? Palette.indigo[400]! : Palette.indigo[600]!;
     final green = isDark ? Palette.emerald[400]! : Palette.green[600]!;
     final hairline = 1 / MediaQuery.devicePixelRatioOf(context);
+    final wide = useLayout().isWide;
+    // Width >= 900: date cards two per row.
+    List<Widget> pairUp(List<Widget> cards) => !wide
+        ? cards
+        : [
+            for (var i = 0; i < cards.length; i += 2)
+              Row(crossAxisAlignment: CrossAxisAlignment.start, spacing: Spacing.md, children: [Expanded(child: cards[i]), Expanded(child: i + 1 < cards.length ? cards[i + 1] : const SizedBox.shrink())]),
+          ];
 
     return Scaffold(
       appBar: stackAppBar(context, ref, 'Exam Timetable'),
@@ -133,7 +147,7 @@ class AdminExamsScreen extends HookConsumerWidget {
               ],
             ),
             if (data.loading && d == null)
-              const LoadingState(label: 'Loading exams...')
+              const SkeletonList(count: 3)
             else if (data.error != null && d == null)
               ErrorState(error: data.error, onRetry: data.refetch)
             else if (groups.isEmpty)
@@ -144,6 +158,7 @@ class AdminExamsScreen extends HookConsumerWidget {
                 actionLabel: 'Schedule First Exam',
               )
             else
+              ...pairUp([
               for (final group in groupRows.visible)
                 RepaintBoundary(
                   key: ValueKey(group.key),
@@ -241,6 +256,7 @@ class AdminExamsScreen extends HookConsumerWidget {
                   ),
                   ),
                 ),
+              ]),
             ShowMore(remaining: groupRows.remaining, pageSize: groupRows.pageSize, onTap: groupRows.showMore),
           ],
         ),

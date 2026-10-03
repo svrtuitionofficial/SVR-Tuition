@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import '../../auth/admin_scope.dart';
 import '../../core/retry.dart';
 import '../../core/supabase.dart';
 import '../../hooks/use_async_data.dart';
@@ -21,6 +22,7 @@ import '../../shell/role_shell.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
 import 'components/check_row.dart';
+import 'components/paged_select.dart';
 
 typedef _Row = Map<String, dynamic>;
 
@@ -49,9 +51,9 @@ class _Data {
       );
 
   _Row toJson() => {
-        'students': students.map((p) => p.toJson()).toList(),
-        'tutors': tutors.map((p) => p.toJson()).toList(),
-        'parents': parents.map((p) => p.toJson()).toList(),
+        'students': students.map(_slim).toList(),
+        'tutors': tutors.map(_slim).toList(),
+        'parents': parents.map(_slim).toList(),
         'batches': batches.map((b) => b.toJson()).toList(),
         'enrollments': enrollments.map((e) => e.toJson()).toList(),
         'batchTutors': batchTutors.map((b) => b.toJson()).toList(),
@@ -60,6 +62,9 @@ class _Data {
         'parentLinkingAvailable': parentLinkingAvailable,
       };
 }
+
+/// Cache only what this screen renders (Profile.toJson carries ~25 mostly-null keys per person).
+_Row _slim(Profile p) => {'id': p.id, 'full_name': p.fullName, 'email': p.email, 'role': p.role.name};
 
 String _profileLabel(Profile? p) => p == null ? 'Unknown' : p.displayName;
 
@@ -74,33 +79,31 @@ Future<_Res> _try(Future<List<_Row>> f) async {
 }
 
 Future<_Data> _loadLinking() async {
+  // One round trip, 5 requests (was 7): the three per-role profile lists are one `role in (...)` select,
+  // split client-side. Only rendered columns; growing tables page past PostgREST's 1000-row cap.
   final res = await Future.wait([
-    _try(supabase.from('profiles').select('id, full_name, email').eq('role', 'student').eq('is_active', true).order('full_name', ascending: true)),
-    _try(supabase.from('profiles').select('id, full_name, email').eq('role', 'tutor').eq('is_active', true).order('full_name', ascending: true)),
-    _try(supabase.from('profiles').select('id, full_name, email').eq('role', 'parent').eq('is_active', true).order('full_name', ascending: true)),
-    _try(supabase.from('batches').select('id, name, subject, is_active').eq('is_active', true).order('name', ascending: true)),
-    _try(supabase.from('enrollments').select('id, student_id, batch_id, is_active, enrolled_at').eq('is_active', true).order('enrolled_at', ascending: false)),
-    _try(supabase.from('batch_tutors').select('id, batch_id, tutor_id, is_primary, assigned_at').order('assigned_at', ascending: false)),
-    _try(supabase.from('parent_student').select('id, parent_id, student_id, relationship, is_primary, created_at').order('created_at', ascending: false)),
+    _try(selectAll((f, t) => supabase.from('profiles').select('id, full_name, email, role').inFilter('role', const ['student', 'tutor', 'parent']).eq('is_active', true).order('full_name', ascending: true).order('id').range(f, t))),
+    _try(supabase.from('batches').select('id, name, subject').eq('is_active', true).order('name', ascending: true)),
+    _try(selectAll((f, t) => supabase.from('enrollments').select('id, student_id, batch_id').eq('is_active', true).order('enrolled_at', ascending: false).order('id').range(f, t))),
+    _try(selectAll((f, t) => supabase.from('batch_tutors').select('id, batch_id, tutor_id, is_primary').order('assigned_at', ascending: false).order('id').range(f, t))),
+    _try(selectAll((f, t) => supabase.from('parent_student').select('id, parent_id, student_id, relationship, is_primary').order('created_at', ascending: false).order('id').range(f, t))),
   ]);
-  final studentRes = res[0], tutorRes = res[1], parentRes = res[2], batchRes = res[3], enrollmentRes = res[4], batchTutorRes = res[5], parentLinkRes = res[6];
-  final required = [('Students', studentRes.error), ('Tutors', tutorRes.error), ('Batches', batchRes.error), ('Enrollments', enrollmentRes.error), ('Batch tutors', batchTutorRes.error)];
+  final profileRes = res[0], batchRes = res[1], enrollmentRes = res[2], batchTutorRes = res[3], parentLinkRes = res[4];
+  final required = [('Profiles', profileRes.error), ('Batches', batchRes.error), ('Enrollments', enrollmentRes.error), ('Batch tutors', batchTutorRes.error)];
   final failed = required.where((e) => e.$2 != null).toList();
   if (failed.isNotEmpty) throw Exception('Failed to load linking data: ${failed.map((e) => '${e.$1}: ${errorMessage(e.$2, 'unknown error')}').join(' | ')}');
   final warnings = <String>[];
   var parentLinkingAvailable = true;
-  if (parentRes.error != null) {
-    warnings.add('Parent profiles unavailable: ${errorMessage(parentRes.error)}');
-    parentLinkingAvailable = false;
-  }
   if (parentLinkRes.error != null) {
     warnings.add('Parent links unavailable: ${errorMessage(parentLinkRes.error)}');
     parentLinkingAvailable = false;
   }
+  final profiles = (profileRes.data ?? const <_Row>[]).map(Profile.fromJson).toList();
+  List<Profile> ofRole(UserRole r) => profiles.where((p) => p.role == r).toList();
   return _Data(
-    students: (studentRes.data ?? const []).map(Profile.fromJson).toList(),
-    tutors: (tutorRes.data ?? const []).map(Profile.fromJson).toList(),
-    parents: parentRes.error != null ? const [] : (parentRes.data ?? const []).map(Profile.fromJson).toList(),
+    students: ofRole(UserRole.student),
+    tutors: ofRole(UserRole.tutor),
+    parents: ofRole(UserRole.parent),
     batches: (batchRes.data ?? const []).map(Batch.fromJson).toList(),
     enrollments: (enrollmentRes.data ?? const []).map(Enrollment.fromJson).toList(),
     batchTutors: (batchTutorRes.data ?? const []).map(BatchTutor.fromJson).toList(),
@@ -358,10 +361,8 @@ class AdminLinkingScreen extends HookConsumerWidget {
                   ],
                 ),
               ),
-              Opacity(
-                opacity: repairMode.value ? 1 : 0.4,
-                child: AppIconButton(label: 'Remove link', size: 40, onPressed: !repairMode.value || submitting.value ? null : onRemove, icon: Icon(LucideIcons.trash2, size: 16, color: Palette.red[600])),
-              ),
+              // Dimmed through the glyph's alpha, not an Opacity layer per row.
+              AppIconButton(label: 'Remove link', size: 40, onPressed: !repairMode.value || submitting.value ? null : onRemove, icon: Icon(LucideIcons.trash2, size: 16, color: Palette.red[600]!.withValues(alpha: repairMode.value ? 1 : 0.4))),
             ],
           ),
           ),
@@ -388,6 +389,18 @@ class AdminLinkingScreen extends HookConsumerWidget {
           ),
         );
 
+    // Width >= 900: card lists pair up two per row instead of one long column.
+    Widget grid(List<Widget> cards) => Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: Spacing.md,
+          children: layout.isWide
+              ? [
+                  for (var i = 0; i < cards.length; i += 2)
+                    Row(crossAxisAlignment: CrossAxisAlignment.start, spacing: Spacing.md, children: [Expanded(child: cards[i]), Expanded(child: i + 1 < cards.length ? cards[i + 1] : const SizedBox.shrink())]),
+                ]
+              : cards,
+        );
+
     return Scaffold(
       appBar: stackAppBar(context, ref, 'Link Audit'),
       body: AppScreen(
@@ -408,7 +421,7 @@ class AdminLinkingScreen extends HookConsumerWidget {
               spacing: Spacing.sm,
               runSpacing: Spacing.sm,
               children: [
-                AppButton(title: 'Open Batch Wizard', variant: ButtonVariant.outline, size: ButtonSize.sm, onPressed: () => context.go('/admin/batches')),
+                if (adminCanOpen(ref.watch(adminScopeProvider), '/admin/batches')) AppButton(title: 'Open Batch Wizard', variant: ButtonVariant.outline, size: ButtonSize.sm, onPressed: () => context.go('/admin/batches')),
                 AppButton(
                   title: repairMode.value ? 'Disable Repair Mode' : 'Enable Repair Mode',
                   variant: repairMode.value ? ButtonVariant.destructive : ButtonVariant.secondary,
@@ -419,7 +432,7 @@ class AdminLinkingScreen extends HookConsumerWidget {
               ],
             ),
             if (data.loading && d == null)
-              const LoadingState()
+              const SkeletonList(count: 3)
             else if (data.error != null && d == null)
               ErrorState(error: data.error, onRetry: data.refetch)
             else if (d != null) ...[
@@ -475,7 +488,8 @@ class AdminLinkingScreen extends HookConsumerWidget {
                 ),
               ),
               AppInput(placeholder: 'Search audit records by name, batch, subject...', controller: searchCtl, left: Icon(LucideIcons.search, size: 18, color: c.mutedForeground)),
-              if (repairMode.value) ...[
+              if (repairMode.value)
+                grid([
                 repairCard('Repair Student-Batch Link', [
                   AppSelect<String>(label: 'Student', value: sel(enrollStudent.value), onChanged: (v) => enrollStudent.value = v, options: studentOpts, searchable: true),
                   AppSelect<String>(label: 'Batch', value: sel(enrollBatch.value), onChanged: (v) => enrollBatch.value = v, options: batchOpts, searchable: true),
@@ -502,7 +516,8 @@ class AdminLinkingScreen extends HookConsumerWidget {
                   CheckRow(compact: true, checked: isPrimaryParent.value, onToggle: () => isPrimaryParent.value = !isPrimaryParent.value, title: 'Set as primary guardian'),
                   AppButton(title: 'Apply Parent Link Repair', onPressed: addParentLink, loading: submitting.value, disabled: !d.parentLinkingAvailable),
                 ]),
-              ] else
+                ])
+              else
                 AppCard(
                   borderColor: isDark ? const Color.fromRGBO(59, 130, 246, 0.4) : Palette.blue[200],
                   color: isDark ? const Color.fromRGBO(59, 130, 246, 0.08) : Palette.blue[50],
@@ -523,6 +538,7 @@ class AdminLinkingScreen extends HookConsumerWidget {
                     ],
                   ),
                 ),
+              grid([
               recordsCard(
                 'Enrollment Audit Records (${filteredEnrollments.length})',
                 [for (final l in enrollmentRows.visible) auditRow(l.id, _profileLabel(maps.student[l.studentId]), '${maps.batch[l.batchId]?.name ?? 'Unknown batch'} - ${maps.batch[l.batchId]?.subject ?? ''}', null, () => removeEnrollment(l.id))],
@@ -541,6 +557,7 @@ class AdminLinkingScreen extends HookConsumerWidget {
                 'No parent links',
                 parentRows,
               ),
+              ]),
             ],
           ],
         ),

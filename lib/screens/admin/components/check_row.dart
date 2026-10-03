@@ -37,8 +37,8 @@ class CheckRow extends HookConsumerWidget {
         onTapUp: disabled ? null : (_) => pressed.value = false,
         onTapCancel: disabled ? null : () => pressed.value = false,
         onTap: disabled ? null : onToggle,
-        child: Opacity(
-          opacity: disabled ? 0.6 : 1,
+        child: _Dim(
+          dim: disabled,
           child: Container(
             constraints: BoxConstraints(minHeight: compact ? 40 : kTouchTarget),
             padding: EdgeInsets.symmetric(horizontal: Spacing.sm, vertical: compact ? 4 : Spacing.xs),
@@ -50,16 +50,7 @@ class CheckRow extends HookConsumerWidget {
             child: Row(
               spacing: Spacing.md,
               children: [
-                Container(
-                  width: 22,
-                  height: 22,
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(6),
-                    border: Border.all(color: checked ? c.primary : c.inputBorder, width: 2),
-                    color: checked ? c.primary : Colors.transparent,
-                  ),
-                  child: checked ? const Icon(LucideIcons.check, size: 14, color: Palette.white, weight: 700) : null,
-                ),
+                CheckMark(checked: checked),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -77,6 +68,37 @@ class CheckRow extends HookConsumerWidget {
         ),
       ),
       ),
+    );
+  }
+}
+
+/// Only disabled rows pay for an opacity layer; enabled rows (the common case) skip it entirely.
+class _Dim extends StatelessWidget {
+  final bool dim;
+  final Widget child;
+  const _Dim({required this.dim, required this.child});
+
+  @override
+  Widget build(BuildContext context) => dim ? Opacity(opacity: 0.6, child: child) : child;
+}
+
+/// The 22 dp checkbox square of [CheckRow], reused by selection-mode rows (admin people lists).
+class CheckMark extends ConsumerWidget {
+  final bool checked;
+  const CheckMark({super.key, required this.checked});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final c = ref.watch(colorsProvider);
+    return Container(
+      width: 22,
+      height: 22,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: checked ? c.primary : c.inputBorder, width: 2),
+        color: checked ? c.primary : Colors.transparent,
+      ),
+      child: checked ? const Icon(LucideIcons.check, size: 14, color: Palette.white, weight: 700) : null,
     );
   }
 }

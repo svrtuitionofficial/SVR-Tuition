@@ -4,21 +4,29 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+import '../auth/admin_scope.dart';
 import '../auth/auth_provider.dart';
 import '../hooks/use_async_data.dart' show routeObserver;
 import '../models/profile.dart';
+import '../screens/admin/access_screen.dart';
+import '../screens/admin/activity_screen.dart';
 import '../screens/admin/analytics_screen.dart';
 import '../screens/admin/batch_enrollments_screen.dart';
 import '../screens/admin/batches_screen.dart';
+import '../screens/admin/capacity_screen.dart';
 import '../screens/admin/dashboard_screen.dart';
 import '../screens/admin/exams_screen.dart';
+import '../screens/admin/finance_screen.dart';
+import '../screens/admin/import_screen.dart';
 import '../screens/admin/linking_screen.dart';
 import '../screens/admin/parents_screen.dart';
 import '../screens/admin/payments_screen.dart';
 import '../screens/admin/question_papers_screen.dart';
+import '../screens/admin/search_screen.dart';
 import '../screens/admin/sheets_screen.dart';
 import '../screens/admin/students_screen.dart';
 import '../screens/admin/timings_screen.dart';
+import '../screens/admin/tutor_activity_screen.dart';
 import '../screens/admin/tutors_screen.dart';
 import '../screens/auth/complete_profile_screen.dart';
 import '../screens/auth/contact_screen.dart';
@@ -39,6 +47,7 @@ import '../screens/shared/doubt_thread_screen.dart';
 import '../screens/shared/doubts_screen.dart';
 import '../screens/shared/notifications_screen.dart';
 import '../screens/shared/profile_screen.dart';
+import '../screens/shared/report_cards_screen.dart';
 import '../screens/shared/splash_screen.dart';
 import '../screens/shared/web_viewer_screen.dart';
 import '../screens/student/attendance_screen.dart';
@@ -59,6 +68,7 @@ import '../screens/student/results_screen.dart';
 import '../screens/student/test_papers_screen.dart';
 import '../screens/tutor/attendance_screen.dart';
 import '../screens/tutor/batches_screen.dart';
+import '../screens/tutor/broadcasts_screen.dart';
 import '../screens/tutor/calendar_screen.dart';
 import '../screens/tutor/chat_list_screen.dart';
 import '../screens/tutor/chat_screen.dart';
@@ -69,6 +79,7 @@ import '../screens/tutor/homework_submissions_screen.dart';
 import '../screens/tutor/marks_screen.dart';
 import '../screens/tutor/materials_screen.dart';
 import '../screens/tutor/quiz_builder_screen.dart';
+import '../screens/tutor/students_screen.dart';
 import '../screens/tutor/test_paper_submissions_screen.dart';
 import '../screens/tutor/test_paper_upload_screen.dart';
 import '../screens/tutor/test_papers_screen.dart';
@@ -95,6 +106,7 @@ class _AuthListenable extends ChangeNotifier {
     // matched route builder - the whole live shell.
     ref.listen(authProvider.select((s) => (s.initializing, s.session != null, s.role, s.needsProfileCompletion, s.passwordRecovery)), (_, _) => notifyListeners());
     ref.listen<String?>(pendingPathProvider, (_, _) => notifyListeners());
+    ref.listen(adminScopeProvider, (_, _) => notifyListeners());
   }
 }
 
@@ -158,6 +170,8 @@ final routerProvider = Provider<GoRouter>((ref) {
         final twin = roleTarget(full, role);
         return twin ?? root;
       }
+      // Sub-admin workspace scope (admin_scopes): areas outside it land on the admin home.
+      if (role == UserRole.admin && !adminCanOpen(ref.read(adminScopeProvider), loc)) return root;
       return null;
     },
     routes: [
@@ -215,6 +229,9 @@ final routerProvider = Provider<GoRouter>((ref) {
       GoRoute(path: '/tutor/fees', builder: (_, s) => TutorFeesScreen(studentId: s.uri.queryParameters['studentId'])),
       GoRoute(path: '/tutor/materials', builder: (_, s) => TutorMaterialsScreen(batchId: s.uri.queryParameters['batchId'])),
       GoRoute(path: '/tutor/quiz-builder', builder: (_, _) => const TutorQuizBuilderScreen()),
+      GoRoute(path: '/tutor/students', builder: (_, _) => const TutorStudentsScreen()),
+      GoRoute(path: '/tutor/broadcasts', builder: (_, _) => const TutorBroadcastsScreen()),
+      GoRoute(path: '/tutor/report-cards', builder: (_, _) => const ReportCardsScreen()),
       GoRoute(path: '/tutor/test-papers/upload', builder: (_, _) => const TutorTestPaperUploadScreen()),
       GoRoute(path: '/tutor/test-papers/:id/submissions', builder: (_, s) => TutorTestPaperSubmissionsScreen(id: s.pathParameters['id']!)),
       GoRoute(path: '/tutor/homework/:id/submissions', builder: (_, s) => TutorHomeworkSubmissionsScreen(id: s.pathParameters['id']!)),
@@ -253,6 +270,14 @@ final routerProvider = Provider<GoRouter>((ref) {
       GoRoute(path: '/admin/question-papers', builder: (_, _) => const AdminQuestionPapersScreen()),
       GoRoute(path: '/admin/sheets', builder: (_, _) => const AdminSheetsScreen()),
       GoRoute(path: '/admin/batches/:batchId/enrollments', builder: (_, s) => AdminBatchEnrollmentsScreen(batchId: s.pathParameters['batchId']!)),
+      GoRoute(path: '/admin/search', builder: (_, s) => AdminSearchScreen(key: ValueKey(s.uri.queryParameters['q']))),
+      GoRoute(path: '/admin/finance', builder: (_, _) => const AdminFinanceScreen()),
+      GoRoute(path: '/admin/tutor-activity', builder: (_, _) => const AdminTutorActivityScreen()),
+      GoRoute(path: '/admin/activity', builder: (_, _) => const AdminActivityScreen()),
+      GoRoute(path: '/admin/import', builder: (_, _) => const AdminImportScreen()),
+      GoRoute(path: '/admin/capacity', builder: (_, _) => const AdminCapacityScreen()),
+      GoRoute(path: '/admin/access', builder: (_, _) => const AdminAccessScreen()),
+      GoRoute(path: '/admin/report-cards', builder: (_, _) => const ReportCardsScreen()),
       ..._sharedRoutes('/admin'),
     ],
     errorBuilder: (context, state) => Scaffold(body: Center(child: Text('Page not found: ${state.uri}'))),

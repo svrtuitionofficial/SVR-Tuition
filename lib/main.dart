@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import 'app.dart';
@@ -15,8 +14,9 @@ import 'lib/push.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  // Portrait is already fixed in AndroidManifest / Info.plist; the channel call only has to be sent, not awaited.
-  unawaited(SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]));
+  // No orientation lock (Flutter adaptive guidance; Android 16 ignores locks on large screens anyway): every
+  // layout reads the live window size (useLayout / MediaQuery.sizeOf) and the shell switches to a side rail
+  // in landscape.
   await Storage.init();
   // Fast parallel startup with timeouts so native platform checks or slow network never freeze the cold start
   await Future.wait([

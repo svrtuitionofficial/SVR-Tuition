@@ -24,6 +24,7 @@ import '../../shell/role_shell.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
 import '../../lib/my_batches.dart';
+import 'components/question_bank_sheet.dart';
 
 enum _Tab { create, tests }
 
@@ -441,6 +442,17 @@ class TutorQuizBuilderScreen extends HookConsumerWidget {
       return true;
     }
 
+    Future<void> openQuestionBank() => showQuestionBankSheet(
+          context,
+          existingPrompts: [for (final q in questions.value) q.prompt],
+          onAdd: (picked) {
+            questions.value = [...questions.value, ...picked.map(_Q.fromParsed)];
+            showPaste.value = false;
+            haptics.successPattern();
+            toast.success('${picked.length} question${picked.length == 1 ? '' : 's'} added from bank');
+          },
+        );
+
     Future<void> openDetailSheet(_Published q) => showAppSheet<void>(
           context,
           title: q.title,
@@ -604,6 +616,14 @@ class TutorQuizBuilderScreen extends HookConsumerWidget {
                       },
                       icon: Icon(LucideIcons.plus, size: 16, color: c.foreground),
                     ),
+                    // Bank reads the quizzes table: hidden until it exists (same gate as publishing).
+                    if (data.data?.ready ?? false)
+                      AppButton(
+                        title: 'Add from question bank',
+                        variant: ButtonVariant.outline,
+                        onPressed: openQuestionBank,
+                        icon: Icon(LucideIcons.libraryBig, size: 16, color: c.foreground),
+                      ),
                   ],
                 ),
               ),

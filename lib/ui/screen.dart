@@ -74,6 +74,7 @@ class AppScreen extends HookConsumerWidget {
         child: wide(child),
       );
     }
-    return ColoredBox(color: backgroundColor ?? c.background, child: body);
+    // Landscape notch / camera cut-out sits on a side edge: keep content off it (portrait insets are 0 here).
+    return ColoredBox(color: backgroundColor ?? c.background, child: SafeArea(top: false, bottom: false, child: body));
   }
 }

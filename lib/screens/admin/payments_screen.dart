@@ -1,7 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
+import 'package:go_router/go_router.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show PostgresChangeEvent, PostgresChangePayload;
 
 import '../../components/payments/receipt_sheet.dart';
 import '../../core/api.dart';
@@ -11,7 +15,9 @@ import '../../hooks/use_debounced.dart';
 import '../../hooks/use_layout.dart';
 import '../../hooks/use_windowed.dart';
 import '../../lib/csv_export.dart';
-import '../../lib/date_utils.dart' show formatRupees, monthNames;
+import '../../lib/date_utils.dart' show formatRupees, getTodayIST, monthNames;
+import '../../lib/haptics.dart';
+import '../../lib/isolates.dart';
 import '../../lib/payment_status.dart';
 import '../../lib/tuition_dues.dart';
 import '../../lib/upi_payment.dart';
@@ -22,6 +28,7 @@ import '../../theme/theme.dart';
 import '../../ui/ui.dart';
 import 'payments/dunning_card.dart';
 import 'payments/fee_start_sheet.dart';
+import 'payments/finance_math.dart';
 import 'payments/ledger_row.dart';
 import 'payments/payments_common.dart';
 import 'payments/proof_preview_sheet.dart';
@@ -45,6 +52,23 @@ class _Data {
   Map<String, dynamic> toJson() => {'payments': payments.map((p) => p.raw.isNotEmpty ? p.raw : p.toJson()).toList(), 'students': students.map((s) => s.toJson()).toList()};
 }
 
+// Top-level so the isolate closure captures only the rows.
+Future<List<Payment>> _parsePayments(List<Map<String, dynamic>> rows) => runHeavy(() => rows.map(Payment.fromJson).toList(), size: rows.length * 400);
+
+/// Every payment (paged 1000 at a time: PostgREST silently caps one response at 1000 rows), newest first.
+/// The dues ledger needs each student's full history, so this stays a full read of the selected columns.
+Future<List<Payment>> _fetchPayments() async =>
+    _parsePayments(await fetchAllRows(() => supabase.from('payments').select(adminPaymentColumns).order('created_at', ascending: false).order('id')));
+
+/// `?age=<bucket>` deep link from the Finance cockpit's overdue ageing (null without a router, e.g. in tests).
+int? _ageParam(BuildContext context) {
+  try {
+    return int.tryParse(GoRouterState.of(context).uri.queryParameters['age'] ?? '');
+  } catch (_) {
+    return null;
+  }
+}
+
 /// Port of `screens/admin/PaymentsScreen.tsx` (admin "Payments" tab; body only, the shell supplies the header).
 class AdminPaymentsScreen extends HookConsumerWidget {
   const AdminPaymentsScreen({super.key});
@@ -57,13 +81,13 @@ class AdminPaymentsScreen extends HookConsumerWidget {
     final data = useAsyncData<_Data>(
       () async {
         final results = await Future.wait<Object?>([
-          supabase.from('payments').select('*').order('created_at', ascending: false),
+          _fetchPayments(),
           api<Map<String, dynamic>?>('/api/admin/users?role=student'),
         ]);
         final users = results[1] as Map<String, dynamic>?;
         if (users?['error'] != null) throw Exception(users!['error'].toString());
         return _Data(
-          payments: (results[0] as List).map((e) => Payment.fromJson(Map<String, dynamic>.from(e as Map))).toList(),
+          payments: results[0] as List<Payment>,
           students: ((users?['data'] as List?) ?? const []).map((e) => Map<String, dynamic>.from(e as Map)).where((s) => s['is_active'] == true).map(Profile.fromJson).toList(),
         );
       },
@@ -81,6 +105,10 @@ class AdminPaymentsScreen extends HookConsumerWidget {
     final viewMode = useState('ledger');
     final exporting = useState(false);
     final sendingReminders = useState(false);
+    final ageFilter = useState<int?>(null);
+    final newProofs = useState(0);
+    final scrollCtl = useScrollController();
+    final today = getTodayIST();
     final verifying = useState<String?>(null);
     final upiAccounts = useState<List<UpiAccount>>(defaultUpiAccounts);
 
@@ -102,6 +130,81 @@ class AdminPaymentsScreen extends HookConsumerWidget {
     }, const []);
 
     final dun = useDunning();
+
+    // Finance -> "Overdue 31-60 days": open the transactions list on that ageing bucket.
+    final ageParam = _ageParam(context);
+    useEffect(() {
+      if (ageParam != null && ageParam >= 0 && ageParam < ageBuckets.length) {
+        viewMode.value = 'records';
+        statusFilter.value = 'pending';
+        ageFilter.value = ageParam;
+      }
+      return null;
+    }, [ageParam]);
+
+    // Live proof queue: while mounted, payment changes re-read only the rows that changed (debounced), and a newly
+    // uploaded pending proof raises the banner. No full-ledger refetch.
+    final latest = useRef(data);
+    latest.value = data;
+    useEffect(() {
+      final changed = <String>{};
+      final deleted = <String>{};
+      Timer? flush;
+      var alive = true;
+
+      Future<void> apply() async {
+        final ids = changed.toList();
+        final gone = {...deleted};
+        changed.clear();
+        deleted.clear();
+        try {
+          final rows = <Map<String, dynamic>>[];
+          for (var i = 0; i < ids.length; i += 200) {
+            rows.addAll(await supabase.from('payments').select(adminPaymentColumns).inFilter('id', ids.sublist(i, i + 200 > ids.length ? ids.length : i + 200)));
+          }
+          if (!alive) return;
+          final fresh = {for (final r in rows) '${r['id']}': Payment.fromJson(r)};
+          latest.value.setData((prev) {
+            if (prev == null) return prev;
+            final known = {for (final p in prev.payments) p.id};
+            final added = [for (final p in fresh.values) if (!known.contains(p.id)) p]..sort((a, b) => (b.createdAt ?? '').compareTo(a.createdAt ?? ''));
+            return _Data(
+              payments: [...added, for (final p in prev.payments) if (!gone.contains(p.id)) fresh[p.id] ?? p],
+              students: prev.students,
+            );
+          });
+        } catch (_) {
+          // The next pull-to-refresh / resume refetch catches up.
+        }
+      }
+
+      void onChange(PostgresChangePayload p) {
+        if (p.eventType == PostgresChangeEvent.delete) {
+          final id = p.oldRecord['id'];
+          if (id != null) deleted.add('$id');
+        } else {
+          final rec = p.newRecord;
+          final id = rec['id'];
+          if (id == null) return;
+          changed.add('$id');
+          // A pending row that now carries a proof the screen has not seen yet = a new proof upload.
+          final had = latest.value.data?.payments.where((x) => x.id == '$id').firstOrNull;
+          if (isPendingPaymentStatus(rec['status']) && nz(rec['proof_url'] as String?) && !nz(had?.proofUrl)) {
+            newProofs.value++;
+            haptics.mediumClick();
+          }
+        }
+        flush?.cancel();
+        flush = Timer(const Duration(milliseconds: 600), apply);
+      }
+
+      final channel = supabase.channel('admin-payments-live').onPostgresChanges(event: PostgresChangeEvent.all, schema: 'public', table: 'payments', callback: onChange).subscribe();
+      return () {
+        alive = false;
+        flush?.cancel();
+        supabase.removeChannel(channel);
+      };
+    }, const []);
 
     final d = data.data;
     final payments = d?.payments ?? const <Payment>[];
@@ -143,9 +246,13 @@ class AdminPaymentsScreen extends HookConsumerWidget {
             : monthFilter.value == 'current'
                 ? p.month == currentMonthNum && p.year == now.year
                 : '${p.month}' == monthFilter.value;
-        return matchesSearch && matchesStatus && matchesMonth;
+        final matchesAge = ageFilter.value == null || ageBucketOf(p.raw.isNotEmpty ? p.raw : p.toJson(), today) == ageFilter.value;
+        return matchesSearch && matchesStatus && matchesMonth && matchesAge;
       }).toList();
-    }, [d, studentMap, search, statusFilter.value, monthFilter.value]);
+    }, [d, studentMap, search, statusFilter.value, monthFilter.value, ageFilter.value]);
+
+    // Who is overdue, by ageing bucket, from the rows already in memory (no extra download).
+    final ageing = useMemoized(() => ageOverdue([for (final p in payments) if (studentMap.containsKey(p.studentId)) p.raw.isNotEmpty ? p.raw : p.toJson()], today), [d, studentMap, today]);
 
     final filteredLedger = useMemoized(() {
       final q = search.toLowerCase();
@@ -165,6 +272,25 @@ class AdminPaymentsScreen extends HookConsumerWidget {
     // Every student / every payment ever recorded: page them so low-RAM phones don't mount thousands of rows.
     final ledger = useWindowed(filteredLedger);
     final records = useWindowed(filtered);
+
+    // Infinite scroll: mount the next window of rows as the end of the list nears (ShowMore stays as a fallback).
+    final active = viewMode.value == 'ledger'
+        ? (shown: ledger.visible.length, remaining: ledger.remaining, more: ledger.showMore)
+        : (shown: records.visible.length, remaining: records.remaining, more: records.showMore);
+    final activeRef = useRef(active);
+    activeRef.value = active;
+    useEffect(() {
+      var requestedAt = -1;
+      void onScroll() {
+        final a = activeRef.value;
+        if (a.remaining <= 0 || a.shown == requestedAt || !scrollCtl.hasClients || scrollCtl.position.extentAfter > 800) return;
+        requestedAt = a.shown;
+        a.more();
+      }
+
+      scrollCtl.addListener(onScroll);
+      return () => scrollCtl.removeListener(onScroll);
+    }, [scrollCtl]);
 
     Future<void> openRecord({String? studentId, int? month, int? year, int? amountPaise}) async {
       final changed = await showRecordPaymentSheet(context, students: students, studentId: studentId, month: month, year: year, amountPaise: amountPaise);
@@ -267,31 +393,8 @@ class AdminPaymentsScreen extends HookConsumerWidget {
     Future<void> sendReminders() async {
       if (sendingReminders.value) return;
       sendingReminders.value = true;
-      try {
-        final result = await api<Map<String, dynamic>?>('/api/admin/payments/reminders', method: 'POST') ?? const {};
-        if (result['skipped'] == true) {
-          toast.info((result['reason'] as String?)?.isNotEmpty == true ? result['reason'] as String : 'No unpaid students found for reminders');
-          return;
-        }
-        final sent = (result['sentEmails'] as num?)?.toInt() ?? 0;
-        final marked = (result['remindersMarked'] as num?)?.toInt() ?? 0;
-        final failed = (result['failedEmails'] as num?)?.toInt() ?? 0;
-        if (sent <= 0) {
-          final failures = result['failures'];
-          final reason = failures is List && failures.isNotEmpty && failures.first is Map ? (failures.first as Map)['reason'] as String? : null;
-          toast.error('No reminder emails were accepted by the mail server.${nz(reason) ? ' $reason' : ''}');
-          return;
-        }
-        if (failed > 0) {
-          toast.info('Reminder run partial: $sent accepted, $failed failed, $marked student(s) covered.');
-          return;
-        }
-        toast.success('Reminder run complete: $sent email(s) sent for $marked unpaid record(s).');
-      } catch (err) {
-        toast.error(err is ApiError && err.message.isNotEmpty ? err.message : 'Failed to send payment reminders');
-      } finally {
-        sendingReminders.value = false;
-      }
+      await sendReminderEmails(context, toast);
+      if (context.mounted) sendingReminders.value = false;
     }
 
     void showReceipt(Payment p, Profile? s) => showReceiptSheet(
@@ -377,9 +480,18 @@ class AdminPaymentsScreen extends HookConsumerWidget {
       tile(icon: Icon(LucideIcons.calendar, size: 18, color: Palette.blue[600]), label: 'This Month Paid', value: formatRupees(stats.month), valueColor: Palette.blue[600]!),
     ];
 
+    void reviewNewProofs() {
+      haptics.lightClick();
+      newProofs.value = 0;
+      ageFilter.value = null;
+      statusFilter.value = 'pending';
+      viewMode.value = 'records';
+    }
+
     return AppScreen(
       refreshing: data.refreshing,
       onRefresh: data.refresh,
+      controller: scrollCtl,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: Spacing.md,
@@ -420,8 +532,9 @@ class AdminPaymentsScreen extends HookConsumerWidget {
               ),
             ],
           ),
+          if (newProofs.value > 0) NewProofBanner(count: newProofs.value, onReview: reviewNewProofs, onDismiss: () => newProofs.value = 0),
           if (data.loading && d == null)
-            const LoadingState(label: 'Loading payment records...')
+            const SkeletonPayments()
           else if (data.error != null && d == null)
             ErrorState(error: data.error, onRetry: data.refetch)
           else ...[
@@ -483,7 +596,16 @@ class AdminPaymentsScreen extends HookConsumerWidget {
               )
             else ...[
               // Automated Fee Dunning Card
-              DunningCard(dun: dun),
+              DunningCard(
+                dun: dun,
+                ageing: ageing,
+                nameOf: (id) => studentMap[id] != null ? studentLabel(studentMap[id]!) : 'Student',
+                onOpenBucket: (b) {
+                  haptics.selection();
+                  statusFilter.value = 'pending';
+                  ageFilter.value = b;
+                },
+              ),
               // Search & Filters
               searchField,
               Row(
@@ -505,6 +627,11 @@ class AdminPaymentsScreen extends HookConsumerWidget {
                   Expanded(child: AppSelect<String>(value: monthFilter.value, onChanged: (v) => monthFilter.value = v, options: monthOpts)),
                 ],
               ),
+              if (ageFilter.value != null)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: AppChip(label: 'Overdue ${ageBuckets[ageFilter.value!].label} ✕', selected: true, icon: LucideIcons.hourglass, onTap: () => ageFilter.value = null),
+                ),
               // Payment Records List
               AppCard(
                 child: Column(
@@ -543,6 +670,36 @@ class AdminPaymentsScreen extends HookConsumerWidget {
             ],
           ],
         ],
+      ),
+    );
+  }
+}
+
+/// Toast-lite banner for proofs that arrived over realtime while the screen was open.
+class NewProofBanner extends ConsumerWidget {
+  final int count;
+  final VoidCallback onReview;
+  final VoidCallback onDismiss;
+  const NewProofBanner({super.key, required this.count, required this.onReview, required this.onDismiss});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final c = ref.watch(colorsProvider);
+    final blue = Palette.blue[600]!;
+    return Semantics(
+      liveRegion: true,
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(Spacing.md, Spacing.xs, Spacing.xs, Spacing.xs),
+        decoration: BoxDecoration(color: blue.withValues(alpha: 0.1), borderRadius: BorderRadius.circular(Radii.lg), border: Border.all(color: blue.withValues(alpha: 0.4))),
+        child: Row(
+          spacing: Spacing.sm,
+          children: [
+            Icon(LucideIcons.imageUp, size: 18, color: blue),
+            Expanded(child: AppText(count == 1 ? 'New payment proof' : '$count new payment proofs', variant: TextVariant.label, fontWeight: FontWeight.w700, color: c.foreground, maxLines: 2)),
+            AppButton(title: 'Review', size: ButtonSize.sm, onPressed: onReview),
+            AppIconButton(label: 'Dismiss', size: kTouchTarget, variant: ButtonVariant.ghost, onPressed: onDismiss, icon: Icon(LucideIcons.x, size: 16, color: c.mutedForeground)),
+          ],
+        ),
       ),
     );
   }

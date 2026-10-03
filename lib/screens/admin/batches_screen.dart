@@ -9,6 +9,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../../core/api.dart';
 import '../../core/supabase.dart';
 import '../../hooks/use_async_data.dart';
+import '../../hooks/use_layout.dart';
 import '../../hooks/use_windowed.dart';
 import '../../lib/confirm.dart';
 import '../../models/batch.dart';
@@ -16,6 +17,7 @@ import '../../models/profile.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
 import 'components/check_row.dart';
+import 'components/paged_select.dart';
 
 typedef _Row = Map<String, dynamic>;
 
@@ -69,59 +71,53 @@ const _steps = ['Details', 'Mentor', 'Students', 'Review'];
 Future<List<_Row>?> _settle(Future<List<_Row>> f) => f.then<List<_Row>?>((v) => v, onError: (_) => null);
 
 Future<_Data> _loadData() async {
-  // Active tutor/student lists do not depend on the batch chain: in flight alongside it (were 2 trailing round trips).
+  // One parallel round (was three sequential: batches -> enrollments + links -> tutor profiles). The
+  // `batch_id in (every batch)` filters matched every row anyway, so they are dropped; tutor names come
+  // embedded on the link rows. Growing tables page past PostgREST's 1000-row cap.
   final tutorsF = _settle(supabase.from('profiles').select('id, full_name, email').eq('role', 'tutor').eq('is_active', true));
-  final studentsF = _settle(supabase.from('profiles').select('id, full_name, email').eq('role', 'student').eq('is_active', true));
-  List<_Row> batchRows;
-  try {
-    batchRows = await supabase.from('batches').select('id, name, subject, description, capacity, schedule, is_active, created_at').order('created_at', ascending: false);
-  } catch (_) {
-    throw Exception('Failed to fetch batches');
-  }
-  final ids = batchRows.map((b) => b['id'] as String).toList();
-  final enrollmentRows = <_Row>[];
-  final tutorLinks = <_Row>[];
-  final tutorProfiles = <String, Profile>{};
-  if (ids.isNotEmpty) {
-    List<List<_Row>> res;
-    try {
-      res = await Future.wait([
-        supabase.from('enrollments').select('batch_id, student_id').inFilter('batch_id', ids).eq('is_active', true),
-        supabase.from('batch_tutors').select('batch_id, tutor_id').inFilter('batch_id', ids),
-      ]);
-    } catch (_) {
-      throw Exception('Failed to fetch batches');
-    }
-    enrollmentRows.addAll(res[0]);
-    tutorLinks.addAll(res[1]);
-    final tutorIds = tutorLinks.map((l) => l['tutor_id'] as String).toSet().toList();
-    if (tutorIds.isNotEmpty) {
-      try {
-        final profiles = await supabase.from('profiles').select('id, full_name, email').inFilter('id', tutorIds);
-        for (final p in profiles) {
-          tutorProfiles[p['id'] as String] = Profile.fromJson(p);
-        }
-      } catch (_) {}
-    }
-  }
+  final studentsF = _settle(selectAll((f, t) => supabase.from('profiles').select('id, full_name, email').eq('role', 'student').eq('is_active', true).order('id').range(f, t)));
+  final batchesF = _settle(supabase.from('batches').select('id, name, subject, description, capacity, schedule, is_active').order('created_at', ascending: false));
+  final enrollmentsF = _settle(selectAll((f, t) => supabase.from('enrollments').select('batch_id, student_id').eq('is_active', true).order('id').range(f, t)));
+  final linksF = _settle(selectAll((f, t) => supabase.from('batch_tutors').select('batch_id, tutor_id, profiles:tutor_id(id, full_name, email)').order('id').range(f, t)));
+  final batchRows = await batchesF ?? (throw Exception('Failed to fetch batches'));
+  final enrollmentRows = await enrollmentsF;
+  final tutorLinks = await linksF;
+  if (batchRows.isNotEmpty && (enrollmentRows == null || tutorLinks == null)) throw Exception('Failed to fetch batches');
   final tutorsRes = await tutorsF ?? (throw Exception('Failed to fetch tutors'));
   final studentsRes = await studentsF ?? (throw Exception('Failed to fetch students'));
   // Count only enrollments of students who still have an active profile: the roster screen and the edit
   // wizard both drop deactivated students, so counting them here gave one batch three different numbers.
   final activeStudentIds = studentsRes.map((s) => s['id'] as String).toSet();
   final studentCount = <String, int>{};
-  for (final e in enrollmentRows) {
+  for (final e in enrollmentRows ?? const <_Row>[]) {
     if (!activeStudentIds.contains(e['student_id'])) continue;
     final batchId = e['batch_id'] as String;
     studentCount[batchId] = (studentCount[batchId] ?? 0) + 1;
   }
+  final tutorsByBatch = <String, List<Profile>>{};
+  for (final l in tutorLinks ?? const <_Row>[]) {
+    final p = l['profiles'];
+    if (p is Map) (tutorsByBatch[l['batch_id'] as String] ??= []).add(Profile.fromJson(_Row.from(p)));
+  }
   final batches = batchRows.map((raw) {
     final b = Batch.fromJson(raw);
-    final tutors = tutorLinks.where((l) => l['batch_id'] == b.id).map((l) => tutorProfiles[l['tutor_id'] as String]).whereType<Profile>().toList();
+    final tutors = tutorsByBatch[b.id] ?? const <Profile>[];
     return _BatchRow(batch: b, studentCount: studentCount[b.id] ?? 0, tutorCount: tutors.length, tutors: tutors);
   }).toList();
   return _Data(batches: batches, tutors: tutorsRes.map(Profile.fromJson).toList(), students: studentsRes.map(Profile.fromJson).toList());
 }
+
+/// Inactive batches fade toward the page colour: a foreground tint instead of an Opacity layer per card.
+Widget _dimmed(bool on, Color bg, Widget child) =>
+    on ? DecoratedBox(position: DecorationPosition.foreground, decoration: BoxDecoration(color: bg.withValues(alpha: 0.4), borderRadius: BorderRadius.circular(Radii.xl)), child: child) : child;
+
+/// Width >= 900: cards two per row.
+List<Widget> _pairUp(bool wide, List<Widget> cards) => !wide
+    ? cards
+    : [
+        for (var i = 0; i < cards.length; i += 2)
+          Row(crossAxisAlignment: CrossAxisAlignment.start, spacing: Spacing.md, children: [Expanded(child: cards[i]), Expanded(child: i + 1 < cards.length ? cards[i + 1] : const SizedBox.shrink())]),
+      ];
 
 class AdminBatchesScreen extends HookConsumerWidget {
   const AdminBatchesScreen({super.key});
@@ -131,6 +127,7 @@ class AdminBatchesScreen extends HookConsumerWidget {
     final c = ref.watch(colorsProvider);
     final isDark = ref.watch(isDarkProvider);
     final toast = ref.read(toastProvider);
+    final layout = useLayout();
     final data = useAsyncData<_Data>(_loadData, cacheKey: 'admin-batches-list', decode: (j) => _Data.fromJson(_Row.from(j as Map)), encode: (v) => v.toJson());
 
     final search = useState('');
@@ -239,18 +236,20 @@ class AdminBatchesScreen extends HookConsumerWidget {
           ),
           if (search.value != q || data.refreshing) const AppText('Updating batch results...', variant: TextVariant.small, tone: TextTone.muted),
           if (data.loading && data.data == null)
-            const LoadingState(label: 'Loading...')
+            const SkeletonList(count: 3)
           else if (data.error != null && data.data == null)
             ErrorState(error: data.error, onRetry: data.refetch)
           else if (filtered.isEmpty)
             const EmptyState(title: 'No batches found')
           else
+            ..._pairUp(layout.isWide, [
             for (final b in rows.visible)
               RepaintBoundary(
                 key: ValueKey(b.batch.id),
-                child: Opacity(
-                opacity: b.batch.isActive ? 1 : 0.6,
-                child: AppCard(
+                child: _dimmed(
+                !b.batch.isActive,
+                c.background,
+                AppCard(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
@@ -327,6 +326,7 @@ class AdminBatchesScreen extends HookConsumerWidget {
                 ),
                 ),
               ),
+            ]),
           ShowMore(remaining: rows.remaining, pageSize: rows.pageSize, onTap: rows.showMore),
         ],
       ),
@@ -412,6 +412,9 @@ class _BatchWizard extends HookConsumerWidget {
             'standard': f.standard.trim(),
             'description': f.description.trim(),
             'capacity': max(max(f.capacity, validStudentIds.length), 1),
+            // The route rewrites `schedule` on every PATCH; send the stored one back so an edit here does not
+            // wipe the class days/time the capacity heatmap reads.
+            if (editing?.batch.schedule != null) 'schedule': editing!.batch.schedule,
             'tutorIds': validTutorIds,
             'studentIds': validStudentIds,
           },

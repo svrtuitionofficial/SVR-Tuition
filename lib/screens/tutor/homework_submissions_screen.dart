@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -10,6 +12,8 @@ import '../../hooks/use_async_data.dart';
 import '../../hooks/use_windowed.dart';
 import '../../lib/date_utils.dart';
 import '../../lib/files.dart';
+import '../../lib/haptics.dart';
+import '../../lib/device_profile.dart';
 import '../../lib/monitoring.dart';
 import '../../models/models.dart';
 import '../../shell/role_shell.dart';
@@ -131,6 +135,44 @@ class TutorHomeworkSubmissionsScreen extends HookConsumerWidget {
       return null;
     }, [data.data]);
 
+    // The one grade write path (card Save and Grade mode chips).
+    Future<void> writeGrade(String submissionId, String normalized, String feedback) => supabase.from('homework_submissions').update({
+          'grade': normalized.isEmpty ? null : normalized,
+          'feedback': feedback.isEmpty ? null : feedback,
+          'graded_by': profile!.id,
+          'graded_at': DateTime.now().toUtc().toIso8601String(),
+        }).eq('id', submissionId);
+
+    void patchSub(String id, HomeworkSubmission Function(HomeworkSubmission) f) => data.setData(
+          (d) => d == null ? d : _Data(homework: d.homework, submissions: [for (final s in d.submissions) s.sub.id == id ? _Submission(f(s.sub), s.student) : s]),
+        );
+
+    // Grade mode save: optimistic patch of the cached list, rolled back (with a toast) if the write fails.
+    Future<bool> quickGrade(_Submission s, String normalized, String feedback) async {
+      final original = s.sub;
+      patchSub(
+        original.id,
+        (sub) => HomeworkSubmission.fromJson({
+          ...sub.toJson(),
+          'grade': normalized,
+          'feedback': feedback.isEmpty ? null : feedback,
+          'graded_by': profile?.id,
+          'graded_at': DateTime.now().toUtc().toIso8601String(),
+        }),
+      );
+      drafts.value.remove(original.id);
+      try {
+        await writeGrade(original.id, normalized, feedback);
+        return true;
+      } catch (e, st) {
+        captureException(e, stack: st);
+        patchSub(original.id, (_) => original);
+        haptics.errorPattern();
+        toast.error('Failed to save grade', s.student?.fullName);
+        return false;
+      }
+    }
+
     Future<void> saveGrade(String submissionId) async {
       saving.value = submissionId;
       try {
@@ -140,12 +182,7 @@ class TutorHomeworkSubmissionsScreen extends HookConsumerWidget {
           toast.error('Enter grade as 80 or 80/100');
           return;
         }
-        await supabase.from('homework_submissions').update({
-          'grade': normalized.isEmpty ? null : normalized,
-          'feedback': g.feedback.isEmpty ? null : g.feedback,
-          'graded_by': profile!.id,
-          'graded_at': DateTime.now().toUtc().toIso8601String(),
-        }).eq('id', submissionId);
+        await writeGrade(submissionId, normalized, g.feedback);
         toast.success('Grade saved');
         justSaved.value = submissionId;
         data.refetch();
@@ -169,6 +206,7 @@ class TutorHomeworkSubmissionsScreen extends HookConsumerWidget {
       body = const AppScreen(child: EmptyState(title: 'Homework not found'));
     } else {
       final homework = d!.homework!;
+      final ungraded = [for (final s in d.submissions) if ((s.sub.grade ?? '').isEmpty) s];
       body = AppScreen(
         refreshing: data.refreshing,
         onRefresh: data.refresh,
@@ -183,6 +221,17 @@ class TutorHomeworkSubmissionsScreen extends HookConsumerWidget {
                 AppText('${d.submissions.length} submissions received', variant: TextVariant.caption, tone: TextTone.muted),
               ],
             ),
+            if (ungraded.isNotEmpty)
+              AppButton(
+                title: 'Grade mode · ${ungraded.length} pending',
+                onPressed: () => Navigator.of(context, rootNavigator: true).push(
+                  MaterialPageRoute<void>(
+                    fullscreenDialog: true,
+                    builder: (_) => _GradeModeScreen(items: ungraded, outOf: gradeOutOf(d.submissions.map((x) => x.sub.grade)), onGrade: quickGrade, onOpen: view),
+                  ),
+                ),
+                icon: const Icon(LucideIcons.zap, size: 16, color: Palette.white),
+              ),
             AppCard(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -280,6 +329,338 @@ class TutorHomeworkSubmissionsScreen extends HookConsumerWidget {
       backgroundColor: c.background,
       appBar: stackAppBar(context, ref, 'Homework Submissions'),
       body: body,
+    );
+  }
+}
+
+/// Most common total ("x/T") among grades already given for this homework; 100 when none.
+int gradeOutOf(Iterable<String?> grades) {
+  final counts = <int, int>{};
+  for (final g in grades) {
+    final t = int.tryParse((g ?? '').split('/').elementAtOrNull(1)?.trim() ?? '');
+    if (t != null && t > 0) counts[t] = (counts[t] ?? 0) + 1;
+  }
+  if (counts.isEmpty) return 100;
+  return counts.entries.reduce((a, b) => b.value > a.value || (b.value == a.value && b.key == 100) ? b : a).key;
+}
+
+/// Quick-score chips for a total: 100%..40% in 10% steps, rounded, distinct.
+List<int> quickScores(int outOf) => {for (final p in const [10, 9, 8, 7, 6, 5, 4]) (outOf * p / 10).round()}.toList();
+const _tabular = TextStyle(fontFeatures: [FontFeature.tabularFigures()]);
+
+/// Full-screen swipe-through of ungraded submissions: tap a score chip to save (optimistic) and advance.
+class _GradeModeScreen extends HookConsumerWidget {
+  /// Snapshot of ungraded submissions when Grade mode opened.
+  final List<_Submission> items;
+  /// Total the chips score against (matches grades already given for this homework).
+  final int outOf;
+  final Future<bool> Function(_Submission s, String normalized, String feedback) onGrade;
+  final void Function(String path) onOpen;
+  const _GradeModeScreen({required this.items, required this.outOf, required this.onGrade, required this.onOpen});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final c = ref.watch(colorsProvider);
+    final motion = ref.watch(perfProvider.select((p) => p.motionScale));
+    final controller = usePageController();
+    final index = useState(0);
+    // submission id -> grade saved (or in flight) during this session.
+    final graded = useState<Map<String, String>>(const {});
+    final total = items.length;
+    final done = index.value >= total;
+
+    void goTo(int page) {
+      if (!controller.hasClients) return;
+      if (motion == 0) {
+        controller.jumpToPage(page);
+      } else {
+        controller.animateToPage(page, duration: Duration(milliseconds: (260 * motion).round()), curve: Curves.easeOutCubic);
+      }
+    }
+
+    Future<void> grade(int i, String normalized, String feedback) async {
+      final id = items[i].sub.id;
+      final prev = graded.value[id];
+      FocusScope.of(context).unfocus();
+      haptics.selection();
+      graded.value = {...graded.value, id: normalized};
+      goTo(i + 1);
+      if (await onGrade(items[i], normalized, feedback)) return;
+      if (!context.mounted) return;
+      final m = {...graded.value};
+      if (prev == null) {
+        m.remove(id);
+      } else {
+        m[id] = prev;
+      }
+      graded.value = m;
+    }
+
+    final firstUngraded = items.indexWhere((s) => !graded.value.containsKey(s.sub.id));
+
+    return Scaffold(
+      backgroundColor: c.background,
+      body: SafeArea(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(Spacing.xs, Spacing.xs, Spacing.sm, 0),
+              child: Row(
+                spacing: Spacing.xs,
+                children: [
+                  AppIconButton(
+                    label: 'Close grade mode',
+                    onPressed: () => Navigator.of(context).pop(),
+                    icon: Icon(LucideIcons.x, size: 22, color: c.foreground),
+                  ),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const AppText('Grade mode', variant: TextVariant.subheading, maxLines: 1),
+                        AppText(
+                          done ? '${graded.value.length} of $total graded' : '${index.value + 1} of $total',
+                          variant: TextVariant.small,
+                          tone: TextTone.muted,
+                          style: _tabular,
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (!done)
+                    AppButton(
+                      title: 'Skip',
+                      variant: ButtonVariant.ghost,
+                      size: ButtonSize.sm,
+                      onPressed: () => goTo(index.value + 1),
+                      rightIcon: Icon(LucideIcons.chevronRight, size: 16, color: c.foreground),
+                    ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: Spacing.md, vertical: Spacing.sm),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(Radii.full),
+                child: LinearProgressIndicator(
+                  value: total == 0 ? 1 : graded.value.length / total,
+                  minHeight: 4,
+                  backgroundColor: c.muted,
+                  color: Palette.emerald[600],
+                ),
+              ),
+            ),
+            Expanded(
+              child: PageView.builder(
+                controller: controller,
+                itemCount: total + 1,
+                onPageChanged: (i) => index.value = i,
+                itemBuilder: (context, i) => i < total
+                    ? _GradePage(
+                        key: ValueKey(items[i].sub.id),
+                        item: items[i],
+                        savedGrade: graded.value[items[i].sub.id],
+                        outOf: outOf,
+                        onGrade: (g, f) => grade(i, g, f),
+                        onOpen: onOpen,
+                      )
+                    : _GradeDone(
+                        graded: graded.value.length,
+                        total: total,
+                        onReview: firstUngraded < 0 ? null : () => goTo(firstUngraded),
+                        onClose: () => Navigator.of(context).pop(),
+                      ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// One submission in Grade mode; owns its feedback / custom-score text so typing rebuilds only this page.
+class _GradePage extends HookConsumerWidget {
+  final _Submission item;
+  final String? savedGrade;
+  final int outOf;
+  final void Function(String normalized, String feedback) onGrade;
+  final void Function(String path) onOpen;
+  const _GradePage({super.key, required this.item, required this.savedGrade, required this.outOf, required this.onGrade, required this.onOpen});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final c = ref.watch(colorsProvider);
+    final toast = ref.read(toastProvider);
+    final feedback = useState(item.sub.feedback ?? '');
+    final custom = useState('');
+    final s = item;
+
+    void saveCustom() {
+      final normalized = normalizeScoreFormat(custom.value);
+      if (normalized == null || normalized.isEmpty) {
+        toast.error('Enter grade as 80 or 80/100');
+        return;
+      }
+      onGrade(normalized, feedback.value.trim());
+    }
+
+    final size = MediaQuery.sizeOf(context);
+    // Tablet landscape: keep the page at a readable width instead of stretching chips edge to edge.
+    final side = math.max(Spacing.md, (size.width - 760) / 2);
+    final info = AppCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: Spacing.md,
+        children: [
+          Row(
+            spacing: Spacing.sm,
+            children: [
+              Avatar(name: s.student?.fullName, email: s.student?.email, size: 44),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    AppText(s.student?.fullName ?? 'Unknown', variant: TextVariant.heading, maxLines: 1),
+                    AppText('Submitted: ${formatDateTime(s.sub.submittedAt)}', variant: TextVariant.small, tone: TextTone.muted),
+                  ],
+                ),
+              ),
+              if (savedGrade != null)
+                AppBadge(
+                  label: savedGrade!,
+                  tone: BadgeTone.success,
+                  icon: Icon(LucideIcons.check, size: 12, color: Palette.emerald[700]),
+                ),
+            ],
+          ),
+          if (s.sub.fileUrl != null && s.sub.fileUrl!.isNotEmpty)
+            AppButton(
+              title: 'Open Submission',
+              variant: ButtonVariant.outline,
+              onPressed: () => onOpen('/api/tutor/homework/submissions/${s.sub.id}/view'),
+              icon: Icon(LucideIcons.fileText, size: 16, color: c.foreground),
+            )
+          else
+            const AppText('No file submitted', variant: TextVariant.caption, tone: TextTone.muted),
+        ],
+      ),
+    );
+    final scoring = <Widget>[
+      AppText('Score (out of $outOf)', variant: TextVariant.label),
+      const SizedBox(height: Spacing.sm),
+      Wrap(
+        spacing: Spacing.sm,
+        runSpacing: Spacing.sm,
+        children: [
+          for (final v in quickScores(outOf))
+            ConstrainedBox(
+              constraints: const BoxConstraints(minWidth: 56, minHeight: kTouchTarget),
+              child: AppChip(
+                label: '$v',
+                outline: true,
+                selected: savedGrade == '$v/$outOf',
+                color: Palette.emerald[600],
+                onTap: () => onGrade('$v/$outOf', feedback.value.trim()),
+              ),
+            ),
+        ],
+      ),
+      const SizedBox(height: Spacing.md),
+      Row(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        spacing: Spacing.sm,
+        children: [
+          Expanded(
+            child: AppInput(
+              label: 'Other score',
+              placeholder: outOf == 100 ? '45/50' : '45/$outOf',
+              value: custom.value,
+              onChanged: (v) => custom.value = v,
+              textInputAction: TextInputAction.done,
+              onSubmitted: saveCustom,
+            ),
+          ),
+          AppButton(title: 'Save', variant: ButtonVariant.outline, onPressed: saveCustom),
+        ],
+      ),
+      const SizedBox(height: Spacing.md),
+      AppInput(
+        label: 'Feedback',
+        placeholder: 'Optional short feedback...',
+        value: feedback.value,
+        onChanged: (v) => feedback.value = v,
+        maxLength: 300,
+        multiline: true,
+      ),
+    ];
+    // Phone landscape (~280 dp tall): submission on the left, score chips on the right, so grading needs no scroll.
+    if (size.height < 500 && size.width >= 600) {
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(child: ListView(padding: const EdgeInsets.fromLTRB(Spacing.md, Spacing.xs, Spacing.xs, Spacing.xl), children: [info])),
+          Expanded(
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(Spacing.xs, Spacing.xs, Spacing.md, Spacing.xl),
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+              children: scoring,
+            ),
+          ),
+        ],
+      );
+    }
+    return ListView(
+      padding: EdgeInsets.fromLTRB(side, Spacing.xs, side, Spacing.xl),
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      children: [
+        info,
+        const SizedBox(height: Spacing.md),
+        ...scoring,
+      ],
+    );
+  }
+}
+
+/// Last page of Grade mode.
+class _GradeDone extends ConsumerWidget {
+  final int graded;
+  final int total;
+  final VoidCallback? onReview;
+  final VoidCallback onClose;
+  const _GradeDone({required this.graded, required this.total, required this.onReview, required this.onClose});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final c = ref.watch(colorsProvider);
+    final all = graded >= total;
+    final tint = all ? Palette.emerald[600]! : c.primary;
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(Spacing.lg),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          spacing: Spacing.md,
+          children: [
+            Container(
+              width: 72,
+              height: 72,
+              decoration: BoxDecoration(color: tint.withValues(alpha: 0.12), shape: BoxShape.circle),
+              child: Icon(all ? LucideIcons.circleCheckBig : LucideIcons.listChecks, size: 36, color: tint),
+            ),
+            AppText(all ? 'All graded' : '$graded of $total graded', variant: TextVariant.title, textAlign: TextAlign.center, style: _tabular),
+            AppText(
+              all ? 'Every pending submission now has a grade.' : '${total - graded} skipped. Go back to grade them, or finish later from the list.',
+              variant: TextVariant.caption,
+              tone: TextTone.muted,
+              textAlign: TextAlign.center,
+            ),
+            if (!all && onReview != null) AppButton(title: 'Review skipped', variant: ButtonVariant.outline, onPressed: onReview, fullWidth: true),
+            AppButton(title: 'Done', onPressed: onClose, fullWidth: true),
+          ],
+        ),
+      ),
     );
   }
 }

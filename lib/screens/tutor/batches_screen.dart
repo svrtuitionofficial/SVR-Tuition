@@ -104,6 +104,16 @@ class TutorBatchesScreen extends HookConsumerWidget {
       decode: (j) => (j as List).whereType<Map>().map((m) => RiskRow.fromJson(Map<String, dynamic>.from(m))).toList(),
     );
 
+    Widget card(BatchWithCount item, List<BatchWithCount> all) => TutorBatchCard(
+          key: ValueKey(item.batch.id),
+          item: item,
+          atRisk: (risk.data ?? const <RiskRow>[]).where((r) => item.studentIds.contains(r.risk.studentId)).toList(),
+          onAttendance: () => context.push(Uri(path: '/tutor/attendance', queryParameters: {'batchId': item.batch.id}).toString()),
+          onMessage: () => showBatchMessageSheet(context, batches: [for (final x in all) BatchLite(id: x.batch.id, name: x.batch.name)], fixedBatch: BatchLite(id: item.batch.id, name: item.batch.name)),
+          onChat: (r) => context.push(Uri(path: '/tutor/chat/${r.risk.studentId}', queryParameters: {'name': r.name}).toString()),
+        );
+    final wide = MediaQuery.sizeOf(context).width >= 900;
+
     return Scaffold(
       appBar: stackAppBar(context, ref, 'My Batches'),
       body: AppScreen(
@@ -125,16 +135,19 @@ class TutorBatchesScreen extends HookConsumerWidget {
                 action: () => context.pushShared('contact'),
                 actionLabel: 'Contact admin',
               )
+            else if (wide)
+              // Landscape tablet: two cards per row instead of one 760 dp card per screen.
+              for (var i = 0; i < data.length; i += 2)
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  spacing: Spacing.md,
+                  children: [
+                    Expanded(child: card(data[i], data)),
+                    Expanded(child: i + 1 < data.length ? card(data[i + 1], data) : const SizedBox.shrink()),
+                  ],
+                )
             else
-              for (final item in data)
-                TutorBatchCard(
-                  key: ValueKey(item.batch.id),
-                  item: item,
-                  atRisk: (risk.data ?? const <RiskRow>[]).where((r) => item.studentIds.contains(r.risk.studentId)).toList(),
-                  onAttendance: () => context.push(Uri(path: '/tutor/attendance', queryParameters: {'batchId': item.batch.id}).toString()),
-                  onMessage: () => showBatchMessageSheet(context, batches: [for (final x in data) BatchLite(id: x.batch.id, name: x.batch.name)], fixedBatch: BatchLite(id: item.batch.id, name: item.batch.name)),
-                  onChat: (r) => context.push(Uri(path: '/tutor/chat/${r.risk.studentId}', queryParameters: {'name': r.name}).toString()),
-                ),
+              for (final item in data) card(item, data),
           ],
         ),
       ),

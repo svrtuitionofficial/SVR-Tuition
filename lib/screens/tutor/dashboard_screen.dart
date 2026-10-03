@@ -1,4 +1,8 @@
+import 'dart:async';
+
+import 'package:collection/collection.dart' show mergeSort;
 import 'package:flutter/material.dart';
+import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -8,8 +12,7 @@ import '../../auth/auth_provider.dart';
 import '../../components/timings/today_tuition_schedule_widget.dart';
 import '../../core/supabase.dart';
 import '../../hooks/use_async_data.dart';
-import '../../lib/date_utils.dart' show formatRupees, getDaysAgoIST, getISTDateParts, getStartOfWeekIST, getTodayIST;
-import '../../lib/payment_status.dart';
+import '../../lib/date_utils.dart' show formatDisplayDateIST, formatRupees, getDaysAgoIST, getISTDateParts, getStartOfWeekIST, getTodayIST;import '../../lib/payment_status.dart';
 import '../../models/profile.dart';
 import '../../models/tuition_timing.dart';
 import '../../navigation/role_nav.dart';
@@ -82,6 +85,68 @@ List<_Row> _maps(Object? v) => ((v as List?) ?? const []).whereType<Map>().map((
 
 /// RN `const { data } = await query` never throws; a failed side query just reads as empty.
 Future<T> _or<T>(Future<T> f, T fallback) => f.catchError((_) => fallback);
+
+/// Minutes since midnight; [end] is null when the schedule names only a start.
+typedef ScheduleSlot = ({int start, int? end});
+
+// A clock time: "5", "5:30", "17.00", optionally followed by am/pm ("5 PM", "4:30p.m.").
+final _clockRe = RegExp(r'(?<!\d)(\d{1,2})(?:[:.](\d{2}))?(?!\d)\s*(?:([ap])\.?m\b\.?)?', caseSensitive: false);
+
+/// Parses a batch schedule `time` ('5:00 PM', '17:00', '5-6 PM', '4:30 PM - 5:30 PM'). A meridiem written once
+/// applies to both ends ('5-6 PM', '11-1 PM' = 11 am to 1 pm). Bare numbers with neither a colon nor am/pm
+/// ('Time TBD', '5-6') are too ambiguous to place on a timeline and return null.
+ScheduleSlot? parseScheduleSlot(String text) {
+  final ms = _clockRe.allMatches(text).take(2).toList();
+  if (ms.isEmpty || !ms.any((m) => m[2] != null || m[3] != null)) return null;
+  int? merOf(RegExpMatch m) => m[3] == null ? null : (m[3]!.toLowerCase() == 'p' ? 12 : 0);
+  int? minutes(RegExpMatch m, int? mer) {
+    final h = int.parse(m[1]!), min = m[2] == null ? 0 : int.parse(m[2]!);
+    if (min > 59) return null;
+    if (mer == null) return h > 23 ? null : h * 60 + min;
+    return h < 1 || h > 12 ? null : (h % 12 + mer) * 60 + min;
+  }
+
+  final a = merOf(ms.first), b = ms.length > 1 ? merOf(ms[1]) : null;
+  var start = minutes(ms.first, a ?? b);
+  if (start == null) return null;
+  if (ms.length == 1) return (start: start, end: null);
+  var end = minutes(ms[1], b ?? a);
+  if (end == null) return null;
+  // The borrowed meridiem was wrong when it puts the class backwards ('11-1 PM', '11 AM - 1').
+  if (end <= start && a == null && b != null && start >= 720) start -= 720;
+  if (end <= start && b == null && a != null && end < 720) end += 720;
+  return (start: start, end: end > start ? end : null);
+}
+
+/// Stable order by start time; unparseable times keep their relative order at the end.
+List<({T item, ScheduleSlot? slot})> orderBySchedule<T>(Iterable<T> items, String Function(T) timeOf) {
+  final rows = [for (final i in items) (item: i, slot: parseScheduleSlot(timeOf(i)))];
+  mergeSort(rows, compare: (x, y) => x.slot == null ? (y.slot == null ? 0 : 1) : (y.slot == null ? -1 : x.slot!.start - y.slot!.start));
+  return rows;
+}
+
+enum ClassState { done, now, next, later, tbd }
+
+/// A class without an end time runs [defaultMinutes]. Only the first upcoming class is "next".
+List<ClassState> classStates(List<ScheduleSlot?> sortedSlots, int nowMinutes, {int defaultMinutes = 60}) {
+  var nextTaken = false;
+  final out = <ClassState>[];
+  for (final s in sortedSlots) {
+    if (s == null) {
+      out.add(ClassState.tbd);
+    } else if (nowMinutes >= (s.end ?? s.start + defaultMinutes)) {
+      out.add(ClassState.done);
+    } else if (nowMinutes >= s.start) {
+      out.add(ClassState.now);
+    } else {
+      out.add(nextTaken ? ClassState.later : ClassState.next);
+      nextTaken = true;
+    }
+  }
+  return out;
+}
+
+const _tabular = TextStyle(fontFeatures: [FontFeature.tabularFigures()]);
 
 class _Action {
   final String title, description;
@@ -235,6 +300,9 @@ class TutorDashboardScreen extends HookConsumerWidget {
       _Action('Publish Test', 'Share assessments', LucideIcons.fileText, Palette.cyan[600]!, () => context.push('/tutor/test-papers/upload')),
       _Action('Review Homework', 'Grade submissions', LucideIcons.bookOpen, Palette.indigo[600]!, () => context.go('/tutor/homework')),
       _Action('Student Messages', 'Communication', LucideIcons.messageSquare, Palette.amber[600]!, () => context.go('/tutor/chat')),
+      _Action('My Students', 'Who needs attention', LucideIcons.usersRound, Palette.rose[600]!, () => context.push('/tutor/students')),
+      _Action('Report Cards', 'Monthly progress reports', LucideIcons.fileChartColumn, Palette.blue[600]!, () => context.push('/tutor/report-cards')),
+      _Action('Broadcasts', 'Read receipts', LucideIcons.radioTower, Palette.orange[600]!, () => context.push('/tutor/broadcasts')),
       _Action('Quiz Builder', 'Publish timed quizzes', LucideIcons.listChecks, Palette.violet[600]!, () => context.push('/tutor/quiz-builder')),
       _Action('Doubt Desk', openDoubts != 0 ? '$openDoubts open' : 'Answer doubts', LucideIcons.messageCircleQuestionMark, Palette.teal[600]!, () => context.pushShared('doubts')),
       _Action('Message Batch', 'Batch broadcast', LucideIcons.megaphone, Palette.pink[600]!, () {
@@ -277,7 +345,7 @@ class TutorDashboardScreen extends HookConsumerWidget {
           child: Container(
             padding: const EdgeInsets.all(Spacing.md),
             decoration: BoxDecoration(color: c.surface, borderRadius: BorderRadius.circular(Radii.lg)),
-            child: Column(children: [AppText(value, variant: TextVariant.title), AppText(label, variant: TextVariant.small, tone: TextTone.muted)]),
+            child: Column(children: [AppText(value, variant: TextVariant.title, style: _tabular), AppText(label, variant: TextVariant.small, tone: TextTone.muted)]),
           ),
         );
 
@@ -311,7 +379,9 @@ class TutorDashboardScreen extends HookConsumerWidget {
                   ],
                 ),
                 AppText('Welcome back, $firstName', variant: TextVariant.title, tone: TextTone.inverse),
-                const AppText('Monitor your assigned batches, student activity, attendance logs, and pending reviews from a single workspace.', variant: TextVariant.caption, color: Color.fromRGBO(255, 255, 255, 0.85)),
+                // Phone landscape (~280 dp body): skip the tagline so the hero leaves room for today's classes.
+                if (MediaQuery.sizeOf(context).height >= 500)
+                  const AppText('Monitor your assigned batches, student activity, attendance logs, and pending reviews from a single workspace.', variant: TextVariant.caption, color: Color.fromRGBO(255, 255, 255, 0.85)),
               ],
             ),
           ),
@@ -319,24 +389,53 @@ class TutorDashboardScreen extends HookConsumerWidget {
             const SkeletonList(count: 4)
           else if (q.error != null && data == null)
             ErrorState(error: q.error, onRetry: q.refetch)
-          else if (data != null) ...[
+          else if (data != null) ...Stagger.wrap(step: 40, [
+            if (activeBatches.isEmpty)
+              AppCard(
+                borderColor: Palette.amber[200],
+                color: isDark ? const Color.fromRGBO(245, 158, 11, 0.08) : Palette.amber[50],
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    AppText('No active batches are linked to your tutor account.', variant: TextVariant.subheading, color: isDark ? Palette.amber[400] : Palette.amber[700]),
+                    const Padding(padding: EdgeInsets.only(top: 4), child: AppText('Ask an admin to assign you through the linking center so students and classes appear here.', variant: TextVariant.caption, tone: TextTone.muted)),
+                  ],
+                ),
+              )
+            else
+              _TodayTimeline(batches: todayBatches, pendingReviews: pendingReviews, openDoubts: openDoubts),
+            // Bento: the two numbers a tutor acts on first get the large tiles; the rest stay in the grid.
+            IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: Spacing.md,
+                children: [
+                  Expanded(
+                    child: _HeroStat(
+                      label: "Today's Classes",
+                      value: todayBatches.length,
+                      icon: LucideIcons.clock,
+                      tint: todayBatches.isNotEmpty ? Palette.indigo[600]! : Palette.slate[500]!,
+                      sub: todayBatches.isNotEmpty ? 'Schedule in progress' : 'No classes scheduled',
+                      onTap: () => context.push('/tutor/attendance'),
+                    ),
+                  ),
+                  Expanded(
+                    child: _HeroStat(
+                      label: 'Pending Reviews',
+                      value: pendingReviews,
+                      icon: LucideIcons.fileText,
+                      tint: pendingReviews > 0 ? Palette.rose[600]! : Palette.emerald[600]!,
+                      sub: pendingReviews > 0 ? 'Needs attention' : 'All reviewed',
+                      onTap: () => context.go('/tutor/homework'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
             StatGrid(children: [
               StatTile(label: 'My Batches', value: activeBatches.length, icon: Icon(LucideIcons.calendar, size: 20, color: Palette.slate[600]), color: Palette.slate[600], sub: '${todayBatches.length} today'),
               StatTile(label: 'Total Students', value: totalStudents, icon: Icon(LucideIcons.users, size: 20, color: tutor.primary), color: tutor.primary, sub: 'Across assigned batches'),
-              StatTile(
-                label: "Today's Classes",
-                value: todayBatches.length,
-                icon: Icon(LucideIcons.clock, size: 20, color: todayBatches.isNotEmpty ? Palette.indigo[600] : Palette.slate[500]),
-                color: todayBatches.isNotEmpty ? Palette.indigo[600] : Palette.slate[500],
-                sub: todayBatches.isNotEmpty ? 'Schedule in progress' : 'No classes scheduled',
-              ),
-              StatTile(
-                label: 'Pending Reviews',
-                value: pendingReviews,
-                icon: Icon(LucideIcons.fileText, size: 20, color: pendingReviews > 0 ? Palette.rose[600] : Palette.emerald[600]),
-                color: pendingReviews > 0 ? Palette.rose[600] : Palette.emerald[600],
-                sub: pendingReviews > 0 ? 'Needs attention' : 'All reviewed',
-              ),
               StatTile(
                 label: 'Fees Collected',
                 value: formatRupees(feeCollectedByMe),
@@ -355,57 +454,6 @@ class TutorDashboardScreen extends HookConsumerWidget {
               ),
             ]),
             TodayTuitionScheduleWidget(timing: todayTiming, role: UserRole.tutor, onManage: () => context.push('/tutor/timings')),
-            if (activeBatches.isEmpty)
-              AppCard(
-                borderColor: Palette.amber[200],
-                color: isDark ? const Color.fromRGBO(245, 158, 11, 0.08) : Palette.amber[50],
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    AppText('No active batches are linked to your tutor account.', variant: TextVariant.subheading, color: isDark ? Palette.amber[400] : Palette.amber[700]),
-                    const Padding(padding: EdgeInsets.only(top: 4), child: AppText('Ask an admin to assign you through the linking center so students and classes appear here.', variant: TextVariant.caption, tone: TextTone.muted)),
-                  ],
-                ),
-              )
-            else if (todayBatches.isNotEmpty)
-              AppCard(
-                borderColor: isDark ? const Color.fromRGBO(99, 102, 241, 0.4) : Palette.indigo[200],
-                color: isDark ? const Color.fromRGBO(99, 102, 241, 0.08) : Palette.indigo[50],
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    const CardHeader(title: "Today's Classes", subtitle: 'Schedule in progress'),
-                    Column(
-                      spacing: Spacing.sm,
-                      children: [
-                        for (final b in todayBatches)
-                          classTile(bg: c.card, border: c.cardBorder, children: [
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  AppText(b.name, variant: TextVariant.subheading, maxLines: 1),
-                                  AppText(b.subject, variant: TextVariant.caption, tone: TextTone.muted),
-                                  Padding(padding: const EdgeInsets.only(top: 2), child: AppText(b.scheduleTime, variant: TextVariant.small, color: Palette.indigo[600])),
-                                ],
-                              ),
-                            ),
-                            Column(
-                              spacing: 6,
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                AppButton(title: 'Quick mark', size: ButtonSize.sm, color: Palette.indigo[600], onPressed: () => context.push(Uri(path: '/tutor/attendance', queryParameters: {'batchId': b.batchId, 'preset': 'present'}).toString()), icon: const Icon(LucideIcons.zap, size: 14, color: Palette.white)),
-                                AppButton(title: 'Open', size: ButtonSize.sm, variant: ButtonVariant.outline, onPressed: () => context.push(Uri(path: '/tutor/attendance', queryParameters: {'batchId': b.batchId}).toString()), rightIcon: Icon(LucideIcons.arrowRight, size: 14, color: c.foreground)),
-                              ],
-                            ),
-                          ]),
-                      ],
-                    ),
-                  ],
-                ),
-              )
-            else
-              const AppCard(child: AppText('No classes are scheduled for today in your assigned batches.', variant: TextVariant.caption, tone: TextTone.muted, textAlign: TextAlign.center)),
             const AppText('Quick Actions', variant: TextVariant.heading),
             StatGrid(
               children: [
@@ -516,7 +564,203 @@ class TutorDashboardScreen extends HookConsumerWidget {
                 ],
               ),
             ),
+          ]),
+        ],
+      ),
+    );
+  }
+}
+
+/// Bento hero tile: larger than a StatTile so the two numbers a tutor acts on first read at a glance.
+class _HeroStat extends ConsumerWidget {
+  final String label, sub;
+  final int value;
+  final IconData icon;
+  final Color tint;
+  final VoidCallback onTap;
+  const _HeroStat({required this.label, required this.value, required this.icon, required this.tint, required this.sub, required this.onTap});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final isDark = ref.watch(isDarkProvider);
+    return Tap(
+      onTap: onTap,
+      scale: 0.98,
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 132),
+        padding: const EdgeInsets.all(Spacing.lg),
+        decoration: BoxDecoration(
+          color: tint.withValues(alpha: isDark ? 0.14 : 0.08),
+          border: Border.all(color: tint.withValues(alpha: isDark ? 0.4 : 0.25)),
+          borderRadius: BorderRadius.circular(Radii.xl),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Icon(icon, size: 20, color: tint),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft, child: AppText('$value', variant: TextVariant.display, maxLines: 1, style: _tabular)),
+                AppText(label, variant: TextVariant.label, maxLines: 2),
+                Padding(padding: const EdgeInsets.only(top: 2), child: AppText(sub, variant: TextVariant.small, color: tint, maxLines: 1)),
+              ],
+            ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+typedef _NodeBuilder = Widget Function({required Widget dot, required Widget child, double dotTop, bool last});
+
+/// T8: today's classes on a vertical rail in start-time order with Done / Now / Next / Later from IST now,
+/// then the two grading queues. Only this card ticks each minute, not the whole dashboard.
+class _TodayTimeline extends HookConsumerWidget {
+  final List<_TodayBatch> batches;
+  final int pendingReviews, openDoubts;
+  const _TodayTimeline({required this.batches, required this.pendingReviews, required this.openDoubts});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final c = ref.watch(colorsProvider);
+    final rows = useMemoized(() => orderBySchedule(batches, (b) => b.scheduleTime), [batches]);
+    final tick = useState(0);
+    useEffect(() {
+      if (rows.isEmpty) return null;
+      final t = Timer.periodic(const Duration(minutes: 1), (_) => tick.value++);
+      return t.cancel;
+    }, [rows.isEmpty]);
+    final now = getISTDateParts(DateTime.now());
+    final states = classStates([for (final r in rows) r.slot], now.hour * 60 + now.minute);
+
+    // Dots sit on a card-coloured disc so the rail line never shows through them.
+    Widget node({required Widget dot, required Widget child, double dotTop = 2, bool last = false}) => Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          spacing: Spacing.sm,
+          children: [
+            Padding(
+              padding: EdgeInsets.only(top: dotTop),
+              child: Container(width: 24, height: 24, decoration: BoxDecoration(color: c.card, shape: BoxShape.circle), child: Center(child: dot)),
+            ),
+            Expanded(child: Padding(padding: EdgeInsets.only(bottom: last ? 0 : Spacing.md), child: child)),
+          ],
+        );
+
+    Widget task({required IconData icon, required Color tint, required String text, required VoidCallback onTap, bool last = false}) => node(
+          dotTop: 12,
+          last: last,
+          dot: Icon(icon, size: 16, color: tint),
+          child: Tap(
+            onTap: onTap,
+            scale: 0.98,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: kTouchTarget),
+              child: Row(
+                spacing: Spacing.sm,
+                children: [
+                  Expanded(child: AppText(text, variant: TextVariant.label, maxLines: 2, style: _tabular)),
+                  Icon(LucideIcons.chevronRight, size: 16, color: c.mutedForeground),
+                ],
+              ),
+            ),
+          ),
+        );
+
+    String plural(int n, String one, String many) => '$n ${n == 1 ? one : many}';
+
+    return AppCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          CardHeader(
+            title: 'Today',
+            subtitle: formatDisplayDateIST(null, 'EEEE, d MMM'),
+            right: rows.isEmpty ? null : AppBadge(label: plural(rows.length, 'class', 'classes'), tone: BadgeTone.indigo),
+          ),
+          if (rows.isEmpty)
+            Padding(
+              padding: const EdgeInsets.only(bottom: Spacing.md),
+              child: EmptyState(
+                title: 'No classes today',
+                description: "None of your batches meet today. Set today's timings so students know when to come.",
+                icon: Icon(LucideIcons.calendarClock, size: 26, color: c.mutedForeground),
+                actionLabel: 'Plan timings',
+                action: () => context.push('/tutor/timings'),
+              ),
+            ),
+          Stack(
+            children: [
+              Positioned(left: 11, top: 14, bottom: 24, width: 2, child: ColoredBox(color: c.border)),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (var i = 0; i < rows.length; i++) _classNode(context, c, node, rows[i].item, rows[i].slot, states[i]),
+                  task(
+                    icon: LucideIcons.fileText,
+                    tint: pendingReviews > 0 ? Palette.rose[600]! : Palette.emerald[600]!,
+                    text: pendingReviews > 0 ? '${plural(pendingReviews, 'submission', 'submissions')} to grade' : 'No submissions to grade',
+                    onTap: () => context.go('/tutor/homework'),
+                  ),
+                  task(
+                    icon: LucideIcons.messageCircleQuestionMark,
+                    tint: openDoubts > 0 ? Palette.teal[600]! : Palette.emerald[600]!,
+                    text: openDoubts > 0 ? plural(openDoubts, 'open doubt', 'open doubts') : 'No open doubts',
+                    onTap: () => context.pushShared('doubts'),
+                    last: true,
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _classNode(BuildContext context, ThemeColors c, _NodeBuilder node, _TodayBatch b, ScheduleSlot? slot, ClassState state) {
+    final (label, tone, tint) = switch (state) {
+      ClassState.done => ('Done', BadgeTone.neutral, Palette.slate[400]!),
+      ClassState.now => ('Now', BadgeTone.success, Palette.emerald[500]!),
+      ClassState.next => ('Next', BadgeTone.indigo, Palette.indigo[500]!),
+      ClassState.later => ('Later', BadgeTone.neutral, c.border),
+      ClassState.tbd => ('Time TBD', BadgeTone.warning, Palette.amber[500]!),
+    };
+    final hollow = state == ClassState.later || state == ClassState.tbd;
+    final dot = Container(width: 12, height: 12, decoration: BoxDecoration(shape: BoxShape.circle, color: hollow ? null : tint, border: hollow ? Border.all(color: tint, width: 2) : null));
+    final done = state == ClassState.done;
+    // An unparseable time ('Evenings') is still worth showing next to the TBD badge; the placeholder is not.
+    final time = slot == null && b.scheduleTime == 'Time TBD' ? null : b.scheduleTime;
+    return node(
+      dot: state == ClassState.now ? Pulse(child: dot) : dot,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: 2,
+        children: [
+          Wrap(
+            spacing: Spacing.sm,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              if (time != null) AppText(time, variant: TextVariant.label, color: done ? c.mutedForeground : null, style: _tabular),
+              AppBadge(label: label, tone: tone),
+            ],
+          ),
+          AppText(b.name, variant: TextVariant.subheading, maxLines: 1, color: done ? c.mutedForeground : null),
+          if (b.subject.isNotEmpty) AppText(b.subject, variant: TextVariant.caption, tone: TextTone.muted, maxLines: 1),
+          Padding(
+            padding: const EdgeInsets.only(top: Spacing.sm),
+            child: Wrap(
+              spacing: Spacing.sm,
+              runSpacing: Spacing.sm,
+              children: [
+                AppButton(title: 'Quick mark', size: ButtonSize.sm, color: Palette.indigo[600], onPressed: () => context.push(Uri(path: '/tutor/attendance', queryParameters: {'batchId': b.batchId, 'preset': 'present'}).toString()), icon: const Icon(LucideIcons.zap, size: 14, color: Palette.white)),
+                AppButton(title: 'Open', size: ButtonSize.sm, variant: ButtonVariant.outline, onPressed: () => context.push(Uri(path: '/tutor/attendance', queryParameters: {'batchId': b.batchId}).toString()), rightIcon: Icon(LucideIcons.arrowRight, size: 14, color: c.foreground)),
+              ],
+            ),
+          ),
         ],
       ),
     );

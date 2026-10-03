@@ -28,7 +28,8 @@ Future<void> showLightboxSheet(BuildContext context, ChatMessage m, Map<String, 
           children: [
             if (src != null)
               Container(
-                height: 380,
+                // Landscape phone: the sheet is ~320 dp tall, so a fixed 380 would push the download button off screen.
+                height: MediaQuery.sizeOf(ctx).height < 500 ? MediaQuery.sizeOf(ctx).height * 0.4 : 380,
                 margin: const EdgeInsets.only(bottom: 12),
                 clipBehavior: Clip.antiAlias,
                 decoration: BoxDecoration(color: isDark ? c.surface : Palette.slate[100], borderRadius: BorderRadius.circular(Radii.lg)),

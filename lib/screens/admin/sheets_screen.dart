@@ -138,14 +138,14 @@ class AdminSheetsScreen extends HookConsumerWidget {
                     final done = exported.value.contains(item.type);
                     return RepaintBoundary(
                       key: ValueKey(item.type),
-                      child: Opacity(
-                      opacity: busy && !isExporting ? 0.6 : 1,
                       child: Tap(
                         onTap: busy ? null : () => runExport(item.type),
                         scale: 1,
                         child: Container(
                           constraints: const BoxConstraints(minWidth: 150),
                           padding: const EdgeInsets.all(Spacing.lg),
+                          // Idle tiles fade toward the card colour while another export runs: a tint, not an Opacity layer.
+                          foregroundDecoration: busy && !isExporting ? BoxDecoration(color: c.card.withValues(alpha: 0.4), borderRadius: BorderRadius.circular(Radii.xl)) : null,
                           decoration: BoxDecoration(
                             color: c.card,
                             borderRadius: BorderRadius.circular(Radii.xl),
@@ -199,7 +199,6 @@ class AdminSheetsScreen extends HookConsumerWidget {
                             ],
                           ),
                         ),
-                      ),
                       ),
                     );
                   }(),

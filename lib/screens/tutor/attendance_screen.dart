@@ -59,6 +59,26 @@ String _formatSavedAt(String? savedAt, bool isPending, bool isFailed) {
   return 'Last saved at $t';
 }
 
+/// Per-tutor "Auto-notify absentee families" toggle.
+String _autoNotifyKey(String userId) => 'tutor-attendance:auto-notify-absent:$userId';
+const _tabular = TextStyle(fontFeatures: [FontFeature.tabularFigures()]);
+
+String _absenceText(AttendanceStudent s, String date, String batchName) {
+  final day = DateFormat('d MMM y').format(DateTime.parse('${date}T12:00:00'));
+  return 'Dear Parent, ${(s.fullName ?? '').isNotEmpty ? s.fullName : 'your ward'} was marked absent today ($day) for $batchName at SVR Tuition. Please reach out if this is unexpected.';
+}
+
+Future<void> _pushAbsenceAlert(AttendanceStudent s, String date, String batchName) => api<Object?>(
+  '/api/notifications/send',
+  body: {'title': 'Absence alert', 'message': _absenceText(s, date, batchName), 'recipients': 'family:${s.id}', 'type': 'class', 'priority': 'high', 'link': '/student/attendance'},
+);
+
+/// Remembers alerted student ids under `absent-alerts:<batch>:<date>` so a family is alerted once per day.
+Future<void> _rememberAlerted(String alertKey, List<String> ids) async {
+  final done = (await Storage.getJSON<List<dynamic>>(alertKey, const [])).map((e) => e.toString());
+  await Storage.setJSON(alertKey, {...done, ...ids}.toList());
+}
+
 ({Color bg, Color fg, Color solid}) _statusTone(AttendanceStatus s) => switch (s) {
   AttendanceStatus.present => (bg: Palette.green[100]!, fg: Palette.green[700]!, solid: Palette.green[500]!),
   AttendanceStatus.late => (bg: Palette.amber[100]!, fg: Palette.amber[700]!, solid: Palette.amber[500]!),
@@ -96,6 +116,11 @@ class TutorAttendanceScreen extends HookConsumerWidget {
     final saving = useState(false);
     // Dashboard "Quick mark": pre-set everyone present once, tutor only unticks absentees.
     final presetApplied = useRef(false);
+    // batch+date key of the roster currently on screen: a failed refresh of the same sheet keeps it.
+    final rosterKey = useRef<String?>(null);
+    // Absentee ids whose auto alert is in flight: a quick re-save must not alert the same family twice.
+    final alertsInFlight = useRef(<String>{});
+    final autoNotify = useState(useMemoized(() => Storage.getJSONSync<bool>(_autoNotifyKey(userId), false), [userId]));
 
     final cacheKey = '${StorageKeys.cachePrefix}attendance:$userId:${selectedBatch.value}:${selectedDate.value}';
     bool mounted() => context.mounted;
@@ -158,6 +183,14 @@ class TutorAttendanceScreen extends HookConsumerWidget {
       final batch = selectedBatch.value;
       final date = selectedDate.value;
       final key = cacheKey;
+      // Dashboard "Quick mark": everyone present, applied to the roster the server confirms (a cache paint
+      // followed by the network reset must not silently fall back to all-absent).
+      final presetPending = preset == 'present' && !presetApplied.value && batch == batchId && date == today;
+      List<AttendanceStudent> allPresent(List<AttendanceStudent> l) => l.map((s) => s.withStatus(AttendanceStatus.present)).toList();
+      void presetDone() {
+        presetApplied.value = true;
+        toast.info('Everyone marked present. Tap absentees, then save.');
+      }
       loading.value = true;
       // Every flag below describes one batch+date. Clear them first or the previous sheet's state
       // (roster, server row count, "queued"/"failed") leaks onto this one.
@@ -179,9 +212,14 @@ class TutorAttendanceScreen extends HookConsumerWidget {
         final map = rawMap is Map ? {for (final e in rawMap.entries) e.key.toString(): AttendanceStatus.parse(e.value?.toString()) ?? AttendanceStatus.absent} : _buildStatusMap(list);
         resetRoster(list, map, cv['savedAt'] as String?);
         serverRows.value = (cv['serverRows'] as num?)?.toInt() ?? 0;
+        rosterKey.value = key;
+        if (presetPending && serverRows.value == 0) students.value = allPresent(list);
         rosterMatchesKey = true;
         loading.value = false;
-        if (!await isOnlineNow()) return;
+        if (!await isOnlineNow()) {
+          if (presetPending && serverRows.value == 0 && mounted()) presetDone();
+          return;
+        }
         if (!mounted()) return;
       }
       try {
@@ -189,6 +227,7 @@ class TutorAttendanceScreen extends HookConsumerWidget {
         if (!mounted()) return;
         if (enrollments.isEmpty) {
           resetRoster(const [], const {}, null);
+          rosterKey.value = key;
           loading.value = false;
           return;
         }
@@ -214,14 +253,28 @@ class TutorAttendanceScreen extends HookConsumerWidget {
               ..sort((a, b) => a.displayName.toLowerCase().compareTo(b.displayName.toLowerCase()));
         final map = _buildStatusMap(list);
         resetRoster(list, map, null);
+        rosterKey.value = key;
         await writeCache(key, list, map, null, attendanceMap.length);
+        if (presetPending && mounted()) {
+          if (attendanceMap.isEmpty) {
+            students.value = allPresent(list);
+            presetDone();
+          } else {
+            // Already saved today: never overwrite recorded absentees with the preset.
+            presetApplied.value = true;
+            toast.info('Attendance already saved today. Review and update if needed.');
+          }
+        }
       } catch (_) {
         // Never leave the previous batch's roster under the newly selected one: saving it posts students
-        // who are not enrolled here (API 400 "Some students are not actively enrolled"). A cache hit for
-        // this exact batch+date is the one roster we may keep.
-        if (mounted() && !rosterMatchesKey) {
+        // who are not enrolled here (API 400 "Some students are not actively enrolled"). The roster already
+        // on screen for this exact batch+date (cache hit or an earlier load) is the one we may keep.
+        if (mounted() && !rosterMatchesKey && rosterKey.value != key) {
           resetRoster(const [], const {}, null);
+          rosterKey.value = null;
           serverRows.value = 0;
+        } else if (mounted() && presetPending && serverRows.value == 0 && students.value.isNotEmpty) {
+          presetDone();
         }
       } finally {
         if (mounted()) loading.value = false;
@@ -241,13 +294,6 @@ class TutorAttendanceScreen extends HookConsumerWidget {
       if (selectedBatch.value.isNotEmpty && selectedDate.value.isNotEmpty) fetchStudentsAndAttendance();
       return null;
     }, [selectedBatch.value, selectedDate.value, fetchStudentsAndAttendance]);
-    useEffect(() {
-      if (preset != 'present' || presetApplied.value || students.value.isEmpty || selectedBatch.value != batchId) return null;
-      presetApplied.value = true;
-      students.value = students.value.map((s) => s.withStatus(AttendanceStatus.present)).toList();
-      toast.info('Everyone marked present. Tap absentees, then save.');
-      return null;
-    }, [students.value.length, preset, batchId, selectedBatch.value]);
 
     final filteredStudents = useMemoized(() {
       final q = searchQuery.value.trim().toLowerCase();
@@ -307,6 +353,12 @@ class TutorAttendanceScreen extends HookConsumerWidget {
       toast.success('Marked ${ids.length} $target student${ids.length == 1 ? '' : 's'} as ${status.name}');
     }
 
+    void setAutoNotify(bool v) {
+      haptics.selection();
+      autoNotify.value = v;
+      Storage.setJSON(_autoNotifyKey(userId), v);
+    }
+
     void discardChanges() {
       if (unsavedStudentIds.isEmpty) return;
       students.value = students.value.map((s) => s.withStatus(initialStatusByStudent.value[s.id] ?? s.status)).toList();
@@ -320,8 +372,34 @@ class TutorAttendanceScreen extends HookConsumerWidget {
     Future<void> promptAbsentees(List<AttendanceStudent> list) async {
       if (selectedDate.value != today) return;
       final done = (await Storage.getJSON<List<dynamic>>(alertKey, const [])).map((e) => e.toString()).toSet();
-      final absentees = list.where((s) => s.status == AttendanceStatus.absent && !done.contains(s.id)).toList();
+      final inFlight = alertsInFlight.value;
+      final absentees = list.where((s) => s.status == AttendanceStatus.absent && !done.contains(s.id) && !inFlight.contains(s.id)).toList();
       if (absentees.isEmpty || !mounted()) return;
+      if (autoNotify.value) {
+        inFlight.addAll(absentees.map((s) => s.id));
+        final date = selectedDate.value, name = batchName ?? 'class';
+        final sent = <String>[];
+        var lastError = '';
+        await Future.wait([
+          for (final s in absentees)
+            () async {
+              try {
+                await _pushAbsenceAlert(s, date, name);
+                sent.add(s.id);
+              } catch (e) {
+                lastError = errorMessage(e, 'Request failed');
+              }
+            }(),
+        ]);
+        if (sent.isNotEmpty) await _rememberAlerted(alertKey, sent);
+        inFlight.removeAll(absentees.map((s) => s.id));
+        if (sent.isNotEmpty) {
+          toast.success('Absence alert sent to ${sent.length} famil${sent.length == 1 ? 'y' : 'ies'}');
+        }
+        final failed = absentees.length - sent.length;
+        if (failed > 0) toast.error('Could not alert $failed famil${failed == 1 ? 'y' : 'ies'}', lastError);
+        return;
+      }
       await showAppSheet<void>(
         context,
         scroll: false,
@@ -404,7 +482,11 @@ class TutorAttendanceScreen extends HookConsumerWidget {
 
     final showRoster = selectedBatch.value.isNotEmpty && students.value.isNotEmpty;
     // The sticky bar grows with the user's text scale; keep the scroll inset in step so the last row stays reachable.
-    final saveBarHeight = 96.0 * MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 1.6);
+    // Phone landscape (~280 dp body): the bar collapses to one row so it covers less of the roster. Needs ~720 dp
+    // for tally + status + buttons side by side; narrower landscape windows keep the two-row bar.
+    final screen = MediaQuery.sizeOf(context);
+    final compactBar = screen.height < 500 && screen.width >= 720;
+    final saveBarHeight = (compactBar ? 84.0 : 124.0) * MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 1.6);
 
     Widget summaryCard(String label, int value, Color color) => AppCard(
       padding: const EdgeInsets.all(Spacing.md),
@@ -423,6 +505,8 @@ class TutorAttendanceScreen extends HookConsumerWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: Spacing.md,
         children: [
+          // Decorative intro; on a ~280 dp landscape body it would fill the screen before any control shows.
+          if (screen.height >= 500)
           Container(
             padding: const EdgeInsets.all(Spacing.xl),
             decoration: BoxDecoration(
@@ -535,6 +619,38 @@ class TutorAttendanceScreen extends HookConsumerWidget {
                         AppText('Students (${filteredStudents.length})', variant: TextVariant.heading),
                       ],
                     ),
+                    const Padding(
+                      padding: EdgeInsets.only(top: 4),
+                      child: AppText('Swipe a row right for Present, left for Absent.', variant: TextVariant.small, tone: TextTone.muted),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.only(top: Spacing.sm),
+                      child: MergeSemantics(
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () => setAutoNotify(!autoNotify.value),
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(minHeight: kTouchTarget),
+                            child: Row(
+                              spacing: Spacing.sm,
+                              children: [
+                                Icon(LucideIcons.bellRing, size: 18, color: c.mutedForeground),
+                                const Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      AppText('Auto-notify absentee families', variant: TextVariant.label),
+                                      AppText("After saving today's sheet, absent students' parents get a push alert automatically.", variant: TextVariant.small, tone: TextTone.muted),
+                                    ],
+                                  ),
+                                ),
+                                Switch.adaptive(value: autoNotify.value, onChanged: setAutoNotify, activeTrackColor: Palette.emerald[500]),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
                     Padding(
                       padding: const EdgeInsets.only(top: Spacing.md),
                       child: Wrap(
@@ -618,6 +734,78 @@ class TutorAttendanceScreen extends HookConsumerWidget {
         ),
       );
 
+      // Live tally so the tutor sees the sheet's shape without scrolling back to the summary cards.
+      final tally = Semantics(
+        label: '$presentCount present, $lateCount late, $absentCount absent',
+        excludeSemantics: true,
+        child: Wrap(
+          spacing: Spacing.md,
+          runSpacing: 2,
+          children: [
+            for (final (status, n) in [(AttendanceStatus.present, presentCount), (AttendanceStatus.late, lateCount), (AttendanceStatus.absent, absentCount)])
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                spacing: 4,
+                children: [
+                  Container(width: 8, height: 8, decoration: BoxDecoration(color: _statusTone(status).solid, shape: BoxShape.circle)),
+                  AppText('$n', variant: TextVariant.label, style: _tabular),
+                  AppText(status.name, variant: TextVariant.small, tone: TextTone.muted),
+                ],
+              ),
+          ],
+        ),
+      );
+      final saveStatus = Expanded(
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          spacing: Spacing.sm,
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Icon(LucideIcons.circleAlert, size: 16, color: hasUnsavedChanges ? Palette.amber[500] : Palette.emerald[500]),
+            ),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  AppText(
+                    syncFailure.value
+                        ? 'Sync failed - please review and retry'
+                        : hasUnsavedChanges
+                        ? '${unsavedStudentIds.length} unsaved change${unsavedStudentIds.length == 1 ? '' : 's'}'
+                        : 'All changes are saved',
+                    variant: TextVariant.label,
+                  ),
+                  AppText(_formatSavedAt(lastSavedAt.value, pendingSync.value, syncFailure.value), variant: TextVariant.small, tone: TextTone.muted),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+      final saveActions = Row(
+        spacing: Spacing.sm,
+        children: [
+          AppButton(title: 'Discard', variant: ButtonVariant.outline, size: ButtonSize.sm, onPressed: discardChanges, disabled: !hasUnsavedChanges || saving.value),
+          AppButton(
+            title: saving.value
+                ? 'Saving...'
+                : hasUnsavedChanges
+                ? 'Save ${unsavedStudentIds.length}'
+                : syncFailure.value
+                ? 'Retry Save'
+                : pendingSync.value
+                ? 'Queued'
+                : 'Saved',
+            size: ButtonSize.sm,
+            onPressed: saveAttendance,
+            disabled: !canSave || saving.value,
+            loading: saving.value,
+            icon: const Icon(LucideIcons.save, size: 16, color: Palette.white),
+          ),
+        ],
+      );
+
       return Scaffold(
         appBar: stackAppBar(context, ref, 'Attendance'),
         body: Stack(
@@ -634,61 +822,17 @@ class TutorAttendanceScreen extends HookConsumerWidget {
                     color: c.card,
                     border: Border(top: BorderSide(color: c.border)),
                   ),
-                  child: Row(
-                    spacing: Spacing.md,
-                    children: [
-                      Expanded(
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          spacing: Spacing.sm,
+                  child: compactBar
+                      ? Row(spacing: Spacing.md, children: [tally, saveStatus, saveActions])
+                      : Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          spacing: 6,
                           children: [
-                            Padding(
-                              padding: const EdgeInsets.only(top: 2),
-                              child: Icon(LucideIcons.circleAlert, size: 16, color: hasUnsavedChanges ? Palette.amber[500] : Palette.emerald[500]),
-                            ),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  AppText(
-                                    syncFailure.value
-                                        ? 'Sync failed - please review and retry'
-                                        : hasUnsavedChanges
-                                        ? '${unsavedStudentIds.length} unsaved change${unsavedStudentIds.length == 1 ? '' : 's'}'
-                                        : 'All changes are saved',
-                                    variant: TextVariant.label,
-                                  ),
-                                  AppText(_formatSavedAt(lastSavedAt.value, pendingSync.value, syncFailure.value), variant: TextVariant.small, tone: TextTone.muted),
-                                ],
-                              ),
-                            ),
+                            tally,
+                            Row(spacing: Spacing.md, children: [saveStatus, saveActions]),
                           ],
                         ),
-                      ),
-                      Row(
-                        spacing: Spacing.sm,
-                        children: [
-                          AppButton(title: 'Discard', variant: ButtonVariant.outline, size: ButtonSize.sm, onPressed: discardChanges, disabled: !hasUnsavedChanges || saving.value),
-                          AppButton(
-                            title: saving.value
-                                ? 'Saving...'
-                                : hasUnsavedChanges
-                                ? 'Save ${unsavedStudentIds.length}'
-                                : syncFailure.value
-                                ? 'Retry Save'
-                                : pendingSync.value
-                                ? 'Queued'
-                                : 'Saved',
-                            size: ButtonSize.sm,
-                            onPressed: saveAttendance,
-                            disabled: !canSave || saving.value,
-                            loading: saving.value,
-                            icon: const Icon(LucideIcons.save, size: 16, color: Palette.white),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
                 ),
               ),
           ],
@@ -740,11 +884,37 @@ class TutorAttendanceScreen extends HookConsumerWidget {
       );
     }
 
+    /// Colour hint revealed under the row while swiping.
+    Widget _swipeHint(AttendanceStatus status, IconData icon, Alignment align) => Container(
+      alignment: align,
+      padding: const EdgeInsets.symmetric(horizontal: Spacing.lg),
+      decoration: BoxDecoration(color: _statusTone(status).solid, borderRadius: BorderRadius.circular(Radii.lg)),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        spacing: 6,
+        children: [
+          Icon(icon, size: 18, color: Palette.white),
+          Text(status == AttendanceStatus.present ? 'Present' : 'Absent', style: const TextStyle(color: Palette.white, fontWeight: FontWeight.w700)),
+        ],
+      ),
+    );
+
     @override
     Widget build(BuildContext context) {
       final s = student;
       final tone = _statusTone(s.status);
-      return RepaintBoundary(
+      // Swipe right = Present, left = Absent. confirmDismiss returns false so the row springs back in place;
+      // the horizontal drag recognizer leaves vertical scrolling and the tap controls untouched.
+      return Dismissible(
+        key: ValueKey('swipe-${s.id}'),
+        dismissThresholds: const {DismissDirection.startToEnd: 0.25, DismissDirection.endToStart: 0.25},
+        background: _swipeHint(AttendanceStatus.present, LucideIcons.check, Alignment.centerLeft),
+        secondaryBackground: _swipeHint(AttendanceStatus.absent, LucideIcons.x, Alignment.centerRight),
+        confirmDismiss: (dir) async {
+          onStatus(dir == DismissDirection.startToEnd ? AttendanceStatus.present : AttendanceStatus.absent);
+          return false;
+        },
+        child: RepaintBoundary(
         child: Container(
           padding: const EdgeInsets.all(Spacing.sm),
           decoration: BoxDecoration(
@@ -815,6 +985,7 @@ class TutorAttendanceScreen extends HookConsumerWidget {
           ],
         ),
       ),
+        ),
     );
   }
 }
@@ -834,14 +1005,8 @@ class _AbsentAlertSheet extends HookConsumerWidget {
     final list = useState(absentees);
     final alerting = useState(false);
 
-    String absenceText(AttendanceStudent s) {
-      final day = DateFormat('d MMM y').format(DateTime.parse('${date}T12:00:00'));
-      return 'Dear Parent, ${(s.fullName ?? '').isNotEmpty ? s.fullName : 'your ward'} was marked absent today ($day) for $batchName at SVR Tuition. Please reach out if this is unexpected.';
-    }
-
     Future<void> markAlerted(List<String> ids) async {
-      final done = (await Storage.getJSON<List<dynamic>>(alertKey, const [])).map((e) => e.toString());
-      await Storage.setJSON(alertKey, {...done, ...ids}.toList());
+      await _rememberAlerted(alertKey, ids);
       if (!context.mounted) return;
       final next = list.value.where((s) => !ids.contains(s.id)).toList();
       if (next.isEmpty) {
@@ -852,7 +1017,7 @@ class _AbsentAlertSheet extends HookConsumerWidget {
     }
 
     Future<void> whatsappFamily(AttendanceStudent s) async {
-      if (await openWhatsApp(s.phone, absenceText(s))) {
+      if (await openWhatsApp(s.phone, _absenceText(s, date, batchName))) {
         await markAlerted([s.id]);
       } else {
         toast.error('No parent phone number on this profile');
@@ -866,7 +1031,7 @@ class _AbsentAlertSheet extends HookConsumerWidget {
       var lastError = '';
       for (final s in targets) {
         try {
-          await api<Object?>('/api/notifications/send', body: {'title': 'Absence alert', 'message': absenceText(s), 'recipients': 'family:${s.id}', 'type': 'class', 'priority': 'high', 'link': '/student/attendance'});
+          await _pushAbsenceAlert(s, date, batchName);
           sent.add(s.id);
         } catch (e) {
           lastError = errorMessage(e, 'Request failed');

@@ -2,12 +2,31 @@
 library;
 
 import 'package:flutter/material.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException, PostgrestList, PostgrestTransformBuilder;
 
 import '../../../lib/tuition_dues.dart';
 import '../../../models/payment.dart';
 import '../../../models/profile.dart';
 import '../../../theme/theme.dart';
 import '../../../ui/ui.dart';
+
+/// Payment columns the admin payment views read (web `ADMIN_PAYMENT_COLUMNS`: payments.* minus Stripe / overdue-job bookkeeping).
+const adminPaymentColumns =
+    'id, student_id, amount, currency, payment_method, transaction_id, status, description, month, year, due_date, paid_at, waived_by, waived_at, waived_reason, paid_by, reference_id, verified_by, verified_at, notes, proof_url, created_at';
+
+/// PostgREST caps a response at 1000 rows: page with range() so a growing centre is never silently truncated.
+/// [query] must be ordered by a unique key (e.g. `.order('id')`) so pages do not overlap.
+Future<List<Map<String, dynamic>>> fetchAllRows(PostgrestTransformBuilder<PostgrestList> Function() query, {int page = 1000}) async {
+  final out = <Map<String, dynamic>>[];
+  for (var from = 0;; from += page) {
+    final rows = await query().range(from, from + page - 1);
+    out.addAll(rows);
+    if (rows.length < page) return out;
+  }
+}
+
+/// A table / column / RPC that is not deployed yet (degrade to the previous behaviour instead of failing).
+bool isMissingSchema(Object e) => e is PostgrestException && const {'42P01', 'PGRST205', 'PGRST202', '42703', 'PGRST204'}.contains(e.code);
 
 bool nz(String? s) => s != null && s.isNotEmpty;
 

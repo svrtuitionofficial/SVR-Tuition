@@ -420,63 +420,84 @@ class ConversationView extends HookConsumerWidget {
         );
     final orbs = perf.level != PerfLevel.lite;
 
-    return ColoredBox(
-      color: c.background,
-      child: Column(
-        children: [
-          header,
-          Expanded(
-            child: ClipRect(
-              child: Stack(
-                children: [
-                  if (orbs) Positioned(top: -40, right: -30, child: orb(const Color(0xff6366F1), 0.05)),
-                  if (orbs) Positioned(bottom: -40, left: -30, child: orb(const Color(0xff10B981), 0.04)),
-                  Positioned.fill(child: canvas),
-                  Positioned(
-                    right: 14,
-                    bottom: 12,
-                    child: ValueListenableBuilder<bool>(
-                      valueListenable: awayFromLatest,
-                      builder: (_, away, child) => AnimatedScale(
-                        scale: away ? 1 : 0,
-                        duration: Duration(milliseconds: (180 * perf.motionScale).round()),
-                        curve: Curves.easeOutBack,
-                        child: child,
-                      ),
-                      child: Tap(
-                        onTap: jumpToLatest,
-                        semanticsLabel: 'Jump to latest message',
-                        child: Container(
-                          width: 40,
-                          height: 40,
-                          decoration: BoxDecoration(
-                            color: c.card,
-                            shape: BoxShape.circle,
-                            border: Border.all(color: c.cardBorder),
-                            boxShadow: perf.shadows ? const [BoxShadow(color: Color(0x1a0f172a), blurRadius: 8, offset: Offset(0, 2))] : null,
-                          ),
-                          child: Icon(LucideIcons.chevronsDown, size: 18, color: c.foreground),
-                        ),
-                      ),
+    // 2b. Thread pane. Keyed so it keeps its element (and scroll position) when the header / quick strip below
+    // come and go around it.
+    final thread = Expanded(
+      key: const ValueKey('thread'),
+      child: ClipRect(
+        child: Stack(
+          children: [
+            if (orbs) Positioned(top: -40, right: -30, child: orb(const Color(0xff6366F1), 0.05)),
+            if (orbs) Positioned(bottom: -40, left: -30, child: orb(const Color(0xff10B981), 0.04)),
+            Positioned.fill(child: canvas),
+            Positioned(
+              right: 14,
+              bottom: 12,
+              child: ValueListenableBuilder<bool>(
+                valueListenable: awayFromLatest,
+                builder: (_, away, child) => AnimatedScale(
+                  scale: away ? 1 : 0,
+                  duration: Duration(milliseconds: (180 * perf.motionScale).round()),
+                  curve: Curves.easeOutBack,
+                  child: child,
+                ),
+                child: Tap(
+                  onTap: jumpToLatest,
+                  semanticsLabel: 'Jump to latest message',
+                  child: Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      color: c.card,
+                      shape: BoxShape.circle,
+                      border: Border.all(color: c.cardBorder),
+                      boxShadow: perf.shadows ? const [BoxShadow(color: Color(0x1a0f172a), blurRadius: 8, offset: Offset(0, 2))] : null,
                     ),
+                    child: Icon(LucideIcons.chevronsDown, size: 18, color: c.foreground),
                   ),
-                ],
+                ),
               ),
             ),
-          ),
-          // 3. Quick doubts strip
-          if (canSend) QuickDoubtsBar(prompts: activePrompts, onPick: (p) => textController.text = p),
-          // 4. Composer
-          ChatComposer(
-            controller: textController,
-            peerFirstName: peer.name.split(' ')[0],
-            sending: sending,
-            onSend: () => send(textController.text),
-            onAttach: () => onPickAttachment(),
-            enabled: canSend,
-            disabledHint: restrictionReason,
-          ),
-        ],
+          ],
+        ),
+      ),
+    );
+    // 3. Quick doubts strip
+    final quick = canSend ? QuickDoubtsBar(prompts: activePrompts, onPick: (p) => textController.text = p) : null;
+    // 4. Composer
+    final composer = ChatComposer(
+      controller: textController,
+      peerFirstName: peer.name.split(' ')[0],
+      sending: sending,
+      onSend: () => send(textController.text),
+      onAttach: () => onPickAttachment(),
+      enabled: canSend,
+      disabledHint: restrictionReason,
+    );
+    final compact = MediaQuery.sizeOf(context).height < 500;
+
+    return ColoredBox(
+      color: c.background,
+      // Landscape: the notch / camera cut-out sits on the left or right edge (no-op in portrait).
+      child: SafeArea(
+        top: false,
+        bottom: false,
+        // Only this builder re-runs while the keyboard animates; it reuses the widgets built above.
+        child: LayoutBuilder(
+          builder: (_, box) {
+            // Landscape phone with the keyboard up leaves ~150 dp: keep the thread and composer and drop the header
+            // and quick strip until the keyboard closes. Portrait (height >= 500) always shows all four.
+            final tight = compact && box.maxHeight < 240;
+            return Column(
+              children: [
+                tight ? SizedBox(height: insetTop) : header,
+                thread,
+                if (!tight && quick != null) quick,
+                composer,
+              ],
+            );
+          },
+        ),
       ),
     );
   }

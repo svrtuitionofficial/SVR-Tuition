@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import '../auth/admin_scope.dart';
 import '../auth/auth_provider.dart';
 import '../components/auth/delete_account_dialog.dart';
 import '../core/api.dart';
@@ -44,6 +45,17 @@ const Map<String, ({Color bg, Color color, String desc})> _itemMeta = {
   'Quizzes': (bg: Color.fromRGBO(168, 85, 247, 0.12), color: Color(0xffa855f7), desc: 'Online tests & instant score'),
   'Doubt Desk': (bg: Color.fromRGBO(20, 184, 166, 0.12), color: Color(0xff14b8a6), desc: 'Ask doubts & tutor replies'),
   'Fee Collection': (bg: Color.fromRGBO(34, 197, 94, 0.12), color: Color(0xff22c55e), desc: 'Record & collect fees'),
+  'My Students': (bg: Color.fromRGBO(244, 63, 94, 0.12), color: Color(0xfff43f5e), desc: 'Who needs attention'),
+  'Report Cards': (bg: Color.fromRGBO(79, 70, 229, 0.12), color: Color(0xff4f46e5), desc: 'Monthly progress reports'),
+  'Broadcasts': (bg: Color.fromRGBO(219, 39, 119, 0.12), color: Color(0xffdb2777), desc: 'Batch messages & read receipts'),
+  'Parents': (bg: Color.fromRGBO(217, 119, 6, 0.12), color: Color(0xffd97706), desc: 'Parent accounts & links'),
+  'Import Students': (bg: Color.fromRGBO(14, 165, 233, 0.12), color: Color(0xff0ea5e9), desc: 'CSV upload with dry-run check'),
+  'Batch Capacity': (bg: Color.fromRGBO(16, 185, 129, 0.12), color: Color(0xff10b981), desc: 'Seats filled by slot'),
+  'Finance': (bg: Color.fromRGBO(22, 163, 74, 0.12), color: Color(0xff16a34a), desc: 'Collected, overdue & forecast'),
+  'Tutor Scorecard': (bg: Color.fromRGBO(234, 88, 12, 0.12), color: Color(0xffea580c), desc: 'Tutor compliance & results'),
+  'Activity Log': (bg: Color.fromRGBO(100, 116, 139, 0.12), color: Color(0xff64748b), desc: 'Who changed what'),
+  'Search': (bg: Color.fromRGBO(79, 70, 229, 0.12), color: Color(0xff4f46e5), desc: 'Find anyone or anything'),
+  'Admin Access': (bg: Color.fromRGBO(220, 38, 38, 0.12), color: Color(0xffdc2626), desc: 'Sub-admin workspaces'),
 };
 
 typedef _NavGroup = ({String title, List<RoleNavItem> items});
@@ -58,9 +70,9 @@ List<_NavGroup> _groupedNav(UserRole role) {
         (title: 'PERFORMANCE & SCHEDULE', items: pick(['View Results', 'Exam Timetable', 'Calendar', 'Fee Status'])),
       ],
     UserRole.tutor => [
-        (title: 'CORE', items: pick(['Dashboard', 'Messages', 'Doubt Desk'])),
-        (title: 'CLASSES & TIMINGS', items: pick(['Tuition Timings', 'My Batches', 'Calendar', 'Attendance', 'Fee Collection', 'Class Materials'])),
-        (title: 'EVALUATIONS', items: pick(['Test Papers', 'Quiz Builder', 'Marks Entry', 'Homework'])),
+        (title: 'CORE', items: pick(['Dashboard', 'Messages', 'Broadcasts', 'Doubt Desk'])),
+        (title: 'CLASSES & TIMINGS', items: pick(['Tuition Timings', 'My Batches', 'My Students', 'Calendar', 'Attendance', 'Fee Collection', 'Class Materials'])),
+        (title: 'EVALUATIONS', items: pick(['Test Papers', 'Quiz Builder', 'Marks Entry', 'Homework', 'Report Cards'])),
       ],
     UserRole.parent => [
         (title: 'ACADEMIC OVERVIEW', items: pick(['Dashboard', 'Results'])),
@@ -68,9 +80,10 @@ List<_NavGroup> _groupedNav(UserRole role) {
         (title: 'FEES & PAYMENTS', items: pick(['Payments'])),
       ],
     UserRole.admin => [
-        (title: 'MANAGEMENT', items: pick(['Dashboard', 'Students', 'Tutors', 'Batches', 'Link Audit'])),
-        (title: 'ACADEMICS', items: pick(['Tuition Timings', 'Exams', 'Question Papers', 'Doubt Desk'])),
-        (title: 'FINANCE & INSIGHTS', items: pick(['Payments', 'Analytics', 'Export Data'])),
+        (title: 'MANAGEMENT', items: pick(['Dashboard', 'Search', 'Students', 'Tutors', 'Parents', 'Batches', 'Batch Capacity', 'Link Audit', 'Import Students'])),
+        (title: 'ACADEMICS', items: pick(['Tuition Timings', 'Exams', 'Question Papers', 'Report Cards', 'Doubt Desk'])),
+        (title: 'FINANCE & INSIGHTS', items: pick(['Payments', 'Finance', 'Analytics', 'Tutor Scorecard', 'Activity Log', 'Export Data'])),
+        (title: 'SETTINGS', items: pick(['Admin Access'])),
       ],
   };
 }
@@ -180,7 +193,12 @@ class MenuSheet extends HookConsumerWidget {
     final toast = ref.read(toastProvider);
     final theme = roleTheme[role]!;
     final sendingReminders = useState(false);
-    final navGroups = useMemoized(() => _groupedNav(role), [role]);
+    // Sub-admins (admin_scopes) only see their workspace areas.
+    final adminScope = role == UserRole.admin ? ref.watch(adminScopeProvider) : null;
+    final navGroups = useMemoized(
+      () => [for (final g in _groupedNav(role)) (title: g.title, items: [for (final i in g.items) if (adminCanOpen(adminScope, i.path)) i])],
+      [role, adminScope],
+    );
     final hairline = 1 / MediaQuery.devicePixelRatioOf(context);
     final cardBg = isDark ? const Color.fromRGBO(15, 23, 42, 0.5) : const Color(0xffffffff);
 

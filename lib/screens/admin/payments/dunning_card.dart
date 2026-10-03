@@ -1,14 +1,19 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart' hide AsyncData;
+import 'package:intl/intl.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../../core/api.dart';
 import '../../../core/supabase.dart';
 import '../../../hooks/use_async_data.dart';
 import '../../../lib/confirm.dart';
+import '../../../lib/haptics.dart';
 import '../../../theme/theme.dart';
 import '../../../ui/ui.dart';
+import 'finance_math.dart';
+import 'finance_widgets.dart';
+import 'payments_common.dart';
 
 const dunningKey = 'fee_dunning';
 
@@ -52,48 +57,147 @@ AsyncData<Dunning> useDunning() => useAsyncData<Dunning>(
   encode: (v) => v.toJson(),
 );
 
-/// "Automatic Fee Reminders" card (RN dunning card in the All Transactions view).
+int _n(Object? v) => v is num ? v.toInt() : 0;
+
+/// One-line summary of a `runFeeDunning` response (POST /api/admin/engagement {job:'dunning'}).
+String dunningSummary(Map<String, dynamic> r) {
+  if (r['skipped'] == true) return (r['reason'] as String?) ?? 'Nothing to send';
+  final st = r['stages'] is Map ? r['stages'] as Map : const {};
+  final parts = [
+    'Reminded ${_n(r['studentsReminded'])} student(s)',
+    '${_n(st['upcoming'])} upcoming · ${_n(st['due'])} due today · ${_n(st['overdue'])} overdue',
+    '${_n(r['notifications'])} alerts, ${_n(r['pushSent'])} push delivered',
+    if (r['stoppedEarly'] == true) '${_n(r['remaining'])} left (time limit) — run again',
+  ];
+  return parts.join('\n');
+}
+
+/// Summary + whether it worked, for a `runPaymentReminderDispatch` response (POST /api/admin/payments/reminders).
+({String text, bool ok}) reminderSummary(Map<String, dynamic> r) {
+  if (r['skipped'] == true) return (text: (r['reason'] as String?)?.isNotEmpty == true ? r['reason'] as String : 'No unpaid students found for reminders', ok: true);
+  final sent = _n(r['sentEmails']), marked = _n(r['remindersMarked']), failed = _n(r['failedEmails']);
+  if (sent <= 0) {
+    final failures = r['failures'];
+    final reason = failures is List && failures.isNotEmpty && failures.first is Map ? (failures.first as Map)['reason'] as String? : null;
+    return (text: 'No reminder emails were accepted by the mail server.${nz(reason) ? ' $reason' : ''}', ok: false);
+  }
+  final more = r['stoppedForLimit'] == true ? '\n${_n(r['remaining'])} left (mail limit) — the 11th/12th runs resume them' : '';
+  if (failed > 0) return (text: 'Partial: $sent accepted, $failed failed, $marked record(s) covered.$more', ok: true);
+  return (text: '$sent email(s) sent for $marked unpaid record(s).$more', ok: true);
+}
+
+/// Confirm, then POST /api/admin/payments/reminders. Returns the summary shown (null when cancelled / failed).
+Future<String?> sendReminderEmails(BuildContext context, ToastApi toast) async {
+  if (!await confirm(
+    context,
+    'Email a fee reminder now to every student (and linked parent) with an unpaid fee this month, even if they were already reminded?',
+    title: 'Send reminder emails',
+    confirmLabel: 'Send now',
+  )) {
+    return null;
+  }
+  try {
+    final r = await api<Map<String, dynamic>?>('/api/admin/payments/reminders', method: 'POST') ?? const {};
+    final s = reminderSummary(r);
+    if (s.ok) {
+      haptics.successPattern();
+      toast.success('Reminder emails', s.text);
+    } else {
+      toast.error(s.text);
+    }
+    return s.text;
+  } catch (err) {
+    toast.error(err is ApiError && err.message.isNotEmpty ? err.message : 'Failed to send payment reminders');
+    return null;
+  }
+}
+
+/// "Automatic Fee Reminders": schedule, stage toggles, run-now actions and who is overdue right now.
 class DunningCard extends HookConsumerWidget {
   final AsyncData<Dunning> dun;
-  const DunningCard({super.key, required this.dun});
+  /// Overdue ageing from the payments the screen already holds (finance_math `ageOverdue`); null hides the preview.
+  final List<AgeBucket>? ageing;
+  final String Function(String studentId)? nameOf;
+  /// Opens the transactions list filtered to one ageing bucket.
+  final void Function(int bucket)? onOpenBucket;
+  const DunningCard({super.key, required this.dun, this.ageing, this.nameOf, this.onOpenBucket});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final c = ref.watch(colorsProvider);
     final toast = ref.read(toastProvider);
-    final running = useState(false);
+    final running = useState<String?>(null); // 'dunning' | 'emails'
+    final result = useState<({String title, String text})?>(null);
+    final openBucket = useState<int?>(null);
     final d = dun.data;
+    final next = nextReminderRuns(DateTime.now(), dunningLastRunDate: d?.lastRunDate);
+    String when(DateTime ist) => DateFormat('EEE d MMM, h:mm a').format(ist).replaceAll('AM', 'am').replaceAll('PM', 'pm');
 
     Future<void> save(Map<String, bool> patch) async {
+      final prev = d;
       final next = (d ?? const Dunning()).patch(patch);
       dun.setData((_) => next);
+      haptics.selection();
       try {
         await supabase.from('chat_settings').upsert({'setting_key': dunningKey, 'setting_value': next.toJson(), 'updated_at': DateTime.now().toUtc().toIso8601String()}, onConflict: 'setting_key');
       } catch (e) {
+        dun.setData((_) => prev);
         toast.error('Could not save reminder settings', errorMessage(e));
-        await dun.refetch();
       }
     }
 
-    Future<void> runNow() async {
+    Future<void> runDunning() async {
       if (!await confirm(
         context,
         'Send fee reminders now to every student whose fee is due within 3 days or overdue? Linked parents are included.',
-        title: 'Send fee reminders',
+        title: 'Run dunning now',
         confirmLabel: 'Send now',
       )) {
         return;
       }
-      running.value = true;
+      running.value = 'dunning';
       try {
-        final r = await api<Map<String, dynamic>?>('/api/admin/engagement', body: {'job': 'dunning'});
-        toast.success('Reminded ${r?['studentsReminded'] ?? 0} student(s): ${r?['notifications'] ?? 0} alerts, ${r?['pushSent'] ?? 0} push delivered');
+        final r = await api<Map<String, dynamic>?>('/api/admin/engagement', body: {'job': 'dunning'}) ?? const {};
+        if (r['success'] == false) throw ApiError(500, (r['error'] as String?) ?? 'Failed to send fee reminders');
+        final text = dunningSummary(r);
+        if (context.mounted) result.value = (title: 'Dunning run', text: text);
+        haptics.successPattern();
+        toast.success('Fee reminders sent', text.split('\n').first);
       } catch (err) {
         toast.error(err is ApiError && err.message.isNotEmpty ? err.message : 'Failed to send fee reminders');
       } finally {
-        running.value = false;
+        if (context.mounted) running.value = null;
       }
     }
+
+    Future<void> runEmails() async {
+      running.value = 'emails';
+      final text = await sendReminderEmails(context, toast);
+      if (!context.mounted) return;
+      running.value = null;
+      if (text != null) result.value = (title: 'Reminder emails', text: text);
+    }
+
+    Widget scheduleLine(IconData icon, String title, String detail, String nextText) => Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: Spacing.sm,
+      children: [
+        Padding(padding: const EdgeInsets.only(top: 2), child: Icon(icon, size: 16, color: c.mutedForeground)),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              AppText(title, variant: TextVariant.label, fontWeight: FontWeight.w700),
+              AppText(detail, variant: TextVariant.caption, tone: TextTone.muted),
+              AppText(nextText, variant: TextVariant.caption, color: c.primary, style: tabularStyle),
+            ],
+          ),
+        ),
+      ],
+    );
+
+    final buckets = ageing;
+    final shown = openBucket.value == null || buckets == null ? null : buckets[openBucket.value!];
 
     return AppCard(
       child: Column(
@@ -102,20 +206,29 @@ class DunningCard extends HookConsumerWidget {
         children: [
           CardHeader(
             title: 'Automatic Fee Reminders',
-            subtitle: 'Push + in-app alert with a 1-tap UPI pay link, daily 9 AM',
+            subtitle: 'Push + in-app alert with a 1-tap UPI pay link',
             right: Semantics(
               label: 'Automatic fee reminders',
               child: Switch.adaptive(value: d?.enabled ?? false, onChanged: d == null ? null : (v) => save({'enabled': v})),
             ),
           ),
+          scheduleLine(
+            LucideIcons.bellRing,
+            'Fee dunning · daily 9:00 am IST',
+            'Push + in-app alert to students and linked parents at each enabled stage below',
+            d?.enabled == false ? 'Paused — turn on to resume' : 'Next: ${when(next.dunning)}',
+          ),
+          scheduleLine(
+            LucideIcons.mail,
+            'Reminder emails · 10th–12th, 8:30 am IST',
+            'Monthly email for unpaid fees; the 11th and 12th only resume what the 10th could not send',
+            'Next: ${when(next.emails)}',
+          ),
           for (final st in _stages)
             Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               spacing: Spacing.sm,
               children: [
-                Expanded(
-                  child: AppText(st.label, variant: TextVariant.caption, tone: d?.enabled == true ? TextTone.defaultTone : TextTone.muted),
-                ),
+                Expanded(child: AppText(st.label, variant: TextVariant.caption, tone: d?.enabled == true ? TextTone.defaultTone : TextTone.muted)),
                 Semantics(
                   label: st.label,
                   child: Switch.adaptive(value: d?.stage(st.key) ?? false, onChanged: d?.enabled != true ? null : (v) => save({st.key: v})),
@@ -123,24 +236,71 @@ class DunningCard extends HookConsumerWidget {
               ],
             ),
           if (dun.error != null && d == null) const AppText('Could not load reminder settings.', variant: TextVariant.small, tone: TextTone.destructive),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          AppText(d?.lastRunDate != null ? 'Last automatic dunning run: ${d!.lastRunDate}' : 'Automatic dunning has not run yet', variant: TextVariant.small, tone: TextTone.muted),
+          Wrap(
             spacing: Spacing.sm,
+            runSpacing: Spacing.sm,
             children: [
-              Expanded(
-                child: AppText(d?.lastRunDate != null ? 'Last automatic run: ${d!.lastRunDate}' : 'Automatic run has not happened yet', variant: TextVariant.small, tone: TextTone.muted),
-              ),
               AppButton(
-                title: running.value ? 'Sending...' : 'Send now',
+                title: running.value == 'dunning' ? 'Sending...' : 'Run dunning now',
                 size: ButtonSize.sm,
                 variant: ButtonVariant.outline,
-                onPressed: runNow,
-                loading: running.value,
-                disabled: running.value,
+                onPressed: running.value != null ? null : runDunning,
+                loading: running.value == 'dunning',
                 icon: Icon(LucideIcons.bellRing, size: 14, color: c.foreground),
+              ),
+              AppButton(
+                title: running.value == 'emails' ? 'Sending...' : 'Send reminders now',
+                size: ButtonSize.sm,
+                variant: ButtonVariant.outline,
+                onPressed: running.value != null ? null : runEmails,
+                loading: running.value == 'emails',
+                icon: Icon(LucideIcons.sendHorizontal, size: 14, color: c.foreground),
               ),
             ],
           ),
+          if (result.value != null)
+            SummaryBox(
+              color: c.muted,
+              borderColor: c.border,
+              children: [
+                AppText(result.value!.title, variant: TextVariant.small, fontWeight: FontWeight.w700),
+                AppText(result.value!.text, variant: TextVariant.caption, style: tabularStyle),
+              ],
+            ),
+          if (buckets != null) ...[
+            const AppText('Overdue right now', variant: TextVariant.label, fontWeight: FontWeight.w700),
+            if (buckets.every((b) => b.count == 0))
+              const AppText('No pending fee is past its due date.', variant: TextVariant.small, tone: TextTone.muted)
+            else ...[
+              AgeingBuckets(buckets: buckets, selected: openBucket.value, onTap: (i) => openBucket.value = openBucket.value == i ? null : i),
+              if (shown != null) ...[
+                for (final s in shown.students.take(8))
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(minHeight: 36),
+                    child: Row(
+                      spacing: Spacing.sm,
+                      children: [
+                        Expanded(child: AppText(nameOf?.call(s.studentId) ?? 'Student', variant: TextVariant.small, maxLines: 1)),
+                        AppText('${s.maxDays}d', variant: TextVariant.caption, tone: TextTone.muted, style: tabularStyle),
+                        AppText(rupees(s.amount), variant: TextVariant.small, fontWeight: FontWeight.w700, style: tabularStyle),
+                      ],
+                    ),
+                  ),
+                if (shown.students.isEmpty) const AppText('Nobody in this bucket.', variant: TextVariant.small, tone: TextTone.muted),
+                if (onOpenBucket != null && shown.count > 0)
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: AppButton(
+                      title: shown.students.length > 8 ? 'View all ${shown.students.length} in transactions' : 'View in transactions',
+                      size: ButtonSize.sm,
+                      variant: ButtonVariant.ghost,
+                      onPressed: () => onOpenBucket!(openBucket.value!),
+                    ),
+                  ),
+              ],
+            ],
+          ],
         ],
       ),
     );

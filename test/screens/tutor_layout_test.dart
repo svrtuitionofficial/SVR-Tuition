@@ -25,7 +25,7 @@ import 'package:svr_tuition/ui/ui.dart' show AppButton;
 const _long = 'Venkatasubramaniam Krishnamoorthy Iyengar';
 const _email = 'venkatasubramaniam.krishnamoorthy@example.com';
 
-const _sizes = [(size: Size(320, 568), scale: 1.6), (size: Size(360, 780), scale: 1.0), (size: Size(800, 1280), scale: 1.0)];
+const _sizes = [(size: Size(320, 568), scale: 1.6), (size: Size(360, 780), scale: 1.0), (size: Size(800, 1280), scale: 1.0), (size: Size(780, 360), scale: 1.0), (size: Size(1280, 800), scale: 1.0)];
 
 Future<void> _pump(WidgetTester tester, Widget child, ({Size size, double scale}) v) async {
   tester.view.physicalSize = v.size;

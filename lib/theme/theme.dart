@@ -1,4 +1,5 @@
 import 'package:flutter/cupertino.dart' show CupertinoPageTransitionsBuilder;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -97,7 +98,9 @@ ThemeData buildMaterialTheme(ThemeColors c, bool isDark, {bool liteMotion = fals
     canvasColor: c.card,
     cardColor: c.card,
     dividerColor: c.border,
-    splashFactory: InkSparkle.splashFactory,
+    // iOS: no Material ink (press feedback comes from Tap's scale + haptics, as native iOS controls do).
+    // Android lite: InkRipple — InkSparkle runs a fragment shader per splash, costly on Android Go GPUs.
+    splashFactory: defaultTargetPlatform == TargetPlatform.iOS ? NoSplash.splashFactory : liteMotion ? InkRipple.splashFactory : InkSparkle.splashFactory,
     appBarTheme: AppBarTheme(
       backgroundColor: c.card,
       foregroundColor: c.foreground,
