@@ -2,6 +2,8 @@ import { createClient as createServerClient } from '@/lib/supabase/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { NextRequest, NextResponse } from 'next/server'
 import { addPrivateCacheHeaders } from '@/lib/api-cache'
+import { ilikeTerm, profileSearchOr } from '@/lib/admin-search'
+import { usersPageSize as USERS_PAGE_SIZE } from '@/lib/admin-users-paging'
 
 const PHONE_PATTERN = /^\+?[0-9]{10,15}$/
 
@@ -53,6 +55,29 @@ export async function GET(request: NextRequest) {
   const adminClient = createAdminClient()
   if (!adminClient) {
     return NextResponse.json({ error: 'Admin client unavailable' }, { status: 503 })
+  }
+
+  // Server-side search + paging (`?q=&page=&pageSize=`, the Flutter UserManager and /admin/parents): one page of
+  // rows plus the exact total as `count`. Without `page` the full roster is returned as before (no `count`), which
+  // older clients and the students/tutors pages rely on.
+  const pageParam = request.nextUrl.searchParams.get('page')
+  if (pageParam !== null) {
+    const page = Math.max(0, parseInt(pageParam, 10) || 0)
+    const pageSize = Math.min(100, Math.max(1, parseInt(request.nextUrl.searchParams.get('pageSize') || '', 10) || USERS_PAGE_SIZE))
+    const term = ilikeTerm(request.nextUrl.searchParams.get('q') || '')
+    let query = adminClient
+      .from('profiles')
+      .select('*', { count: 'exact' })
+      .eq('role', role as 'student' | 'tutor' | 'parent')
+    if (term) query = query.or(profileSearchOr(role as 'student' | 'tutor' | 'parent', term))
+    const { data, count, error } = await query
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: true })
+      .range(page * pageSize, page * pageSize + pageSize - 1)
+    if (error) {
+      return NextResponse.json({ error: error.message }, { status: 400 })
+    }
+    return addPrivateCacheHeaders(NextResponse.json({ data: data || [], count: count ?? (data || []).length }))
   }
 
   // PostgREST returns at most 1000 rows per request: page through so a large centre's roster is never truncated

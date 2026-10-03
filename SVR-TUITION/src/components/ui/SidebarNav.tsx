@@ -27,7 +27,22 @@ import {
   Folder,
   Layers,
   Clock,
-  X
+  X,
+  FolderDown,
+  FolderUp,
+  MessageCircleQuestionMark,
+  UsersRound,
+  IndianRupee,
+  FileChartColumn,
+  Megaphone,
+  UserRound,
+  FileUp,
+  Grid3x3,
+  Wallet,
+  Gauge,
+  History,
+  Search,
+  ShieldCheck
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Profile } from '@/types/database'
@@ -41,9 +56,11 @@ import { ThemeToggle } from '@/components/ui/ThemeToggle'
 import { toast } from 'sonner'
 import { m } from '@/lib/motion'
 import { useVibration } from '@/hooks/use-vibration'
+import { useAdminScope } from '@/hooks/use-admin-scope'
+import { adminCanOpen } from '@/lib/admin-scope'
 
-// Icon map for serializability
-const IconMap = {
+// Icon map for serializability (shared with BottomNav)
+export const IconMap = {
   LayoutDashboard,
   Users,
   UserCog,
@@ -64,13 +81,30 @@ const IconMap = {
   FolderOpen,
   Folder,
   Layers,
-  Clock
+  Clock,
+  FolderDown,
+  FolderUp,
+  MessageCircleQuestionMark,
+  UsersRound,
+  IndianRupee,
+  FileChartColumn,
+  Megaphone,
+  UserRound,
+  FileUp,
+  Grid3x3,
+  Wallet,
+  Gauge,
+  History,
+  Search,
+  ShieldCheck
 }
 
 export interface NavItem {
   href: string
   label: string
   icon: keyof typeof IconMap
+  /** Optional menu group heading (mirrors the mobile app's grouped menu sheet). */
+  section?: string
 }
 
 interface SidebarNavProps {
@@ -84,13 +118,19 @@ interface SidebarNavProps {
 
 export function SidebarNav({ 
   user, 
-  items, 
+  items: allItems, 
   role = 'student',
   onItemClick,
   extra,
   onClose
 }: SidebarNavProps) {
   const pathname = usePathname()
+  const adminScope = useAdminScope()
+  // Sub-admins only see the workspaces they were granted (Flutter `adminCanOpen`).
+  const items = React.useMemo(
+    () => (role === 'admin' ? allItems.filter((item) => adminCanOpen(adminScope, item.href)) : allItems),
+    [allItems, role, adminScope]
+  )
   const [currentUser, setCurrentUser] = React.useState(user)
   const [isProfileOpen, setIsProfileOpen] = React.useState(false)
   const [isSendingReminders, setIsSendingReminders] = React.useState(false)
@@ -194,10 +234,16 @@ export function SidebarNav({
             (item.href !== `/${role}` && pathname.startsWith(item.href))
           
           const Icon = IconMap[item.icon] || LayoutDashboard
+          const showSection = !!item.section && (index === 0 || items[index - 1].section !== item.section)
           
           return (
+            <React.Fragment key={item.href}>
+            {showSection && (
+              <p className={cn("px-4 pb-1 text-[11px] font-semibold tracking-wider text-sidebar-foreground/50", index > 0 && "pt-4")}>
+                {item.section}
+              </p>
+            )}
             <Link
-              key={item.href}
               href={item.href}
               onClick={() => {
                 lightClick()
@@ -229,6 +275,7 @@ export function SidebarNav({
                 />
               )}
             </Link>
+            </React.Fragment>
           )
         })}
       </nav>

@@ -3,57 +3,14 @@
 import React from 'react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
-import { 
-  LayoutDashboard,
-  Users,
-  UserCog,
-  Calendar,
-  Link2,
-  BookOpen,
-  CreditCard,
-  BarChart3,
-  FileSpreadsheet,
-  CalendarDays,
-  ClipboardCheck,
-  FileText,
-  ListChecks,
-  Award,
-  MessageSquare,
-  ClipboardList,
-  GraduationCap,
-  FolderOpen,
-  Folder,
-  Layers,
-  Clock
-} from 'lucide-react'
+import { LayoutDashboard } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import { NavItem } from '@/components/ui/SidebarNav'
+import { NavItem, IconMap } from '@/components/ui/SidebarNav'
 import { m } from '@/lib/motion'
 import { useVibration } from '@/hooks/use-vibration'
+import { useAdminScope } from '@/hooks/use-admin-scope'
+import { adminCanOpen } from '@/lib/admin-scope'
 
-const IconMap = {
-  LayoutDashboard,
-  Users,
-  UserCog,
-  Calendar,
-  Link2,
-  BookOpen,
-  CreditCard,
-  BarChart3,
-  FileSpreadsheet,
-  CalendarDays,
-  ClipboardCheck,
-  FileText,
-  ListChecks,
-  Award,
-  MessageSquare,
-  ClipboardList,
-  GraduationCap,
-  FolderOpen,
-  Folder,
-  Layers,
-  Clock
-}
 
 interface BottomNavProps {
   items: NavItem[]
@@ -102,8 +59,13 @@ const ROLE_MOBILE_TAB_RULES: Record<RoleKey, MobileTabRule[]> = {
 
 const normalizeText = (value: string) => value.toLowerCase().replace(/[-_]/g, ' ').trim()
 
-export function BottomNav({ items, role = 'student' }: BottomNavProps) {
+export function BottomNav({ items: allItems, role = 'student' }: BottomNavProps) {
   const pathname = usePathname()
+  const adminScope = useAdminScope()
+  const items = React.useMemo(
+    () => (role === 'admin' ? allItems.filter((item) => adminCanOpen(adminScope, item.href)) : allItems),
+    [allItems, role, adminScope]
+  )
   const { lightClick } = useVibration()
 
   // Role-specific theme colors (matching SidebarNav)
