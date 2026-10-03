@@ -1,10 +1,14 @@
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
-import { Calendar, Check, Clock, X } from 'lucide-react'
+import { BellRing, Calendar, Check, Clock, X } from 'lucide-react'
+import { Switch } from '@/components/ui/switch'
 import { AttendanceStatus } from '@/types/database'
 import { StudentAttendance } from '@/hooks/use-offline-attendance'
 
 interface StudentAttendanceListProps {
+  /** Per-tutor "Auto-notify absentee families" toggle (undefined hides the row). */
+  autoNotify?: boolean
+  onAutoNotifyChange?: (on: boolean) => void
   loading: boolean
   students: StudentAttendance[]
   filteredStudents: StudentAttendance[]
@@ -21,6 +25,8 @@ interface StudentAttendanceListProps {
 }
 
 export function StudentAttendanceList({
+  autoNotify,
+  onAutoNotifyChange,
   loading,
   students,
   filteredStudents,
@@ -42,6 +48,17 @@ export function StudentAttendanceList({
           <Calendar className="h-4 w-4 lg:h-5 lg:w-5" />
           Students ({filteredStudents.length})
         </CardTitle>
+
+        {autoNotify !== undefined && onAutoNotifyChange ? (
+          <label className="flex min-h-11 cursor-pointer items-center gap-3">
+            <BellRing className="h-[18px] w-[18px] shrink-0 text-muted-foreground" />
+            <span className="min-w-0 flex-1">
+              <span className="block text-sm font-medium">Auto-notify absentee families</span>
+              <span className="block text-xs text-muted-foreground">After saving today&apos;s sheet, absent students&apos; parents get a push alert automatically.</span>
+            </span>
+            <Switch checked={autoNotify} onCheckedChange={onAutoNotifyChange} aria-label="Auto-notify absentee families" />
+          </label>
+        ) : null}
 
         <div className="flex flex-wrap gap-2">
           <Button

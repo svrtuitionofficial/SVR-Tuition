@@ -1,18 +1,23 @@
 'use client'
 
-import { useState, useEffect, useMemo } from 'react'
+import { useState, useEffect, useMemo, useRef } from 'react'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { Textarea } from '@/components/ui/textarea'
+import { DialogBase } from '@/components/ui/DialogBase'
 import { createClient } from '@/lib/supabase/client'
 import { readOfflineCache, writeOfflineCache } from '@/lib/offline-store'
 import { sendOrQueueRequest } from '@/lib/offline-queue'
 import { uploadFile } from '@/lib/upload-file'
 import { toast } from 'sonner'
-import { ClipboardCheck, Save, Users, Calendar, Award, Upload, FileImage, Trash2 } from 'lucide-react'
+import { ClipboardCheck, ClipboardPaste, Save, Users, Calendar, Award, Upload, FileImage, FileSpreadsheet, Trash2, Camera, Pencil } from 'lucide-react'
 import { Batch, Exam, Profile } from '@/types/database'
-import { parseScoreExpression } from '@/lib/utils/marks'
 import { getTodayIST } from '@/lib/date-utils'
+import { marksInputError, parseMarksCsv, parsePastedMarksColumn, parseTypedMarks, readTextFile, type CsvMarkRow } from '@/lib/marks-csv'
+import { CsvReviewDialog } from '@/components/tutor/marks/CsvReviewDialog'
+import { TotalMarksDialog } from '@/components/tutor/marks/TotalMarksDialog'
+import { useConfirm } from '@/components/tutor/confirm/use-confirm'
 
 interface StudentMark {
   student_id: string
@@ -61,6 +66,10 @@ function toSafeSegment(value: string): string {
   return sanitized || 'general'
 }
 
+const fmtScore = (v: number) => (Number.isInteger(v) ? String(v) : String(v))
+
+type CsvReview = { title: string; subtitle: string; rows: CsvMarkRow[] }
+
 export default function TutorMarksPage() {
   const supabase = createClient()
   const [batches, setBatches] = useState<Batch[]>([])
@@ -78,6 +87,14 @@ export default function TutorMarksPage() {
   const [pendingSync, setPendingSync] = useState(false)
   const [syncFailure, setSyncFailure] = useState(false)
   const [lastSavedAt, setLastSavedAt] = useState<string | null>(null)
+  // Students whose typed marks are out of range / unparseable; Save stays disabled while any remain.
+  const [invalidIds, setInvalidIds] = useState<Set<string>>(new Set())
+  const [csvReview, setCsvReview] = useState<CsvReview | null>(null)
+  const [pasteOpen, setPasteOpen] = useState(false)
+  const [pasteText, setPasteText] = useState('')
+  const [totalOpen, setTotalOpen] = useState(false)
+  const csvInputRef = useRef<HTMLInputElement | null>(null)
+  const { confirm, dialog: confirmDialog } = useConfirm()
 
   const batchMap = useMemo(() => {
     return new Map(batches.map((batch) => [batch.id, batch]))
@@ -448,7 +465,11 @@ export default function TutorMarksPage() {
       marksheet_photos: marksMap.get(p.id)?.marksheet_photos || [],
     }))
 
+    // Stable alphabetical order (as attendance): "Paste column" fills rows by position.
+    studentList.sort((a, b) => (a.full_name || a.email).toLowerCase().localeCompare((b.full_name || b.email).toLowerCase()))
     setStudents(studentList)
+    setEditingScores({})
+    setInvalidIds(new Set())
     if (exam) {
       (exam as any).initialMarks = existingMarks || []
       setCurrentExam(exam)
@@ -519,6 +540,109 @@ export default function TutorMarksPage() {
     }
   }
 
+  const totalMarksOf = (exam: Exam | null) => (!exam || exam.total_marks === 0 ? 100 : exam.total_marks)
+
+  function applyCsv(csvRows: CsvMarkRow[]) {
+    const rows = csvRows.filter((r) => r.studentId && r.include && r.score !== null)
+    const byId = new Map(rows.map((r) => [r.studentId as string, r.score as number]))
+    setStudents((prev) => prev.map((s) => (byId.has(s.student_id) ? { ...s, score: byId.get(s.student_id) as number } : s)))
+    setEditingScores({})
+    setInvalidIds(new Set())
+    setCsvReview(null)
+    toast.success(`${rows.length} mark${rows.length === 1 ? '' : 's'} filled in. Review and tap Save Marks.`)
+  }
+
+  async function importCsvFile(file: File) {
+    if (!currentExam) {
+      toast.error('Select an exam first')
+      return
+    }
+    let rows: CsvMarkRow[]
+    try {
+      const text = await readTextFile(file)
+      rows = parseMarksCsv(text, students.map((s) => ({ id: s.student_id, full_name: s.full_name, email: s.email })), totalMarksOf(currentExam))
+      if (!rows.length) {
+        toast.error('No rows found. Expected columns: name or email, marks')
+        return
+      }
+    } catch (error) {
+      toast.error(error instanceof Error && error.message ? error.message : 'Could not read CSV file')
+      return
+    }
+    setCsvReview({ title: 'Review imported marks', subtitle: 'Tap a row to exclude it. Unmatched names are skipped.', rows })
+  }
+
+  /** "Paste column": a column of marks copied from a spreadsheet fills the roster top to bottom, after a preview. */
+  function applyPastedColumn(text: string) {
+    if (!currentExam || !students.length) return
+    const cells = parsePastedMarksColumn(text, totalMarksOf(currentExam))
+    // Marks have no "absent" state (the API takes a score or nothing), so blank / A / AB cells leave that
+    // student untouched; they still consume a row so later values stay aligned.
+    const rows: CsvMarkRow[] = []
+    for (let i = 0; i < cells.length && i < students.length; i++) {
+      if (cells[i].absent) continue
+      rows.push({ raw: cells[i].raw, studentId: students[i].student_id, studentName: students[i].full_name || students[i].email, score: cells[i].score, include: cells[i].score !== null })
+    }
+    const fill = rows.filter((r) => r.include).length
+    if (!fill) {
+      toast.error('No marks found on the clipboard', { description: 'Copy a column of marks from your spreadsheet, then tap Paste column.' })
+      return
+    }
+    const skipped = cells.slice(0, students.length).filter((c) => c.absent).length
+    const extra = cells.length - students.length
+    setPasteOpen(false)
+    setPasteText('')
+    setCsvReview({
+      title: `Fill ${fill} student${fill === 1 ? '' : 's'}?`,
+      subtitle: ['Filled in roster order. Tap a row to exclude it.', skipped > 0 ? `${skipped} blank/AB cell${skipped === 1 ? '' : 's'} skipped.` : '', extra > 0 ? `${extra} extra value${extra === 1 ? '' : 's'} ignored.` : '']
+        .filter(Boolean)
+        .join(' '),
+      rows,
+    })
+  }
+
+  async function pasteColumn() {
+    if (!currentExam || !students.length) return
+    // Browsers that allow reading the clipboard skip the paste box; the rest (and a denied prompt) get a textarea.
+    try {
+      const text = await navigator.clipboard.readText()
+      if (text.trim()) {
+        applyPastedColumn(text)
+        return
+      }
+    } catch {
+      // fall through to the manual paste box
+    }
+    setPasteText('')
+    setPasteOpen(true)
+  }
+
+  /**
+   * Exams auto-created from a test paper default to 100 marks (the paper carries no total), which makes
+   * every percentage on a 20-mark paper wrong. Let the tutor fix the exam total in place.
+   */
+  async function saveTotalMarks(next: number) {
+    const exam = currentExam
+    setTotalOpen(false)
+    if (!exam || next <= 0 || next === exam.total_marks) return
+    const { error } = await supabase.from('exams').update({ total_marks: next }).eq('id', exam.id)
+    if (error) {
+      toast.error(error.message || 'Could not update total marks')
+      return
+    }
+    const updated = { ...exam, total_marks: next } as Exam
+    setExams((prev) => prev.map((e) => (e.id === exam.id ? { ...e, total_marks: next } : e)))
+    setCurrentExam(updated)
+    setInvalidIds(new Set(students.filter((s) => marksInputError(editingScores[s.student_id] ?? '', next) !== null).map((s) => s.student_id)))
+    toast.success(`Total marks updated to ${next}`)
+    // Keep the caches in step, or the next cache paint (Save refetch, reopen) snaps back to the old total.
+    if (userId) {
+      const studentsKey = `offline:tutor-marks:students:${userId}:${exam.id}`
+      const sc = await readOfflineCache<{ students: StudentMark[]; exam: Exam | null }>(studentsKey)
+      if (sc) await writeOfflineCache(studentsKey, { ...sc, exam: updated }, 15 * 60 * 1000)
+    }
+  }
+
   function removePhoto(studentId: string, url: string) {
     setStudents((prev) =>
       prev.map((entry) =>
@@ -549,6 +673,11 @@ export default function TutorMarksPage() {
   async function saveMarks() {
     if (!selectedExam) {
       toast.error('Please select an exam')
+      return
+    }
+
+    if (invalidIds.size > 0) {
+      toast.error(`Fix ${invalidIds.size} invalid mark${invalidIds.size === 1 ? '' : 's'} to save`)
       return
     }
 
@@ -634,12 +763,14 @@ export default function TutorMarksPage() {
       message += `\n\nNote: This result is linked to a test paper. If you keep the test paper, this result entry will be automatically recreated next time you view this batch.`
     }
 
-    if (!confirm(message)) return
+    if (!(await confirm(message, { destructive: true, confirmLabel: 'Delete' }))) return
 
     setDeleting(true)
     try {
       // If it's a linked test, ask if they want to delete the paper too
-      const deleteTestPaper = isLinkedTest ? confirm('Delete the source test paper as well to prevent auto-recreation?') : false
+      const deleteTestPaper = isLinkedTest
+        ? await confirm('Delete the source test paper as well to prevent auto-recreation?', { destructive: true, confirmLabel: 'Delete paper too', cancelLabel: 'Keep paper' })
+        : false
       
       const response = await fetch(`/api/tutor/marks?examId=${selectedExam}&deleteTestPaper=${deleteTestPaper}`, {
         method: 'DELETE',
@@ -801,7 +932,11 @@ export default function TutorMarksPage() {
                       <Calendar className="h-4 w-4" />
                       {currentExam && new Date(currentExam.exam_date).toLocaleDateString()}
                     </span>
-                    <span>Total Marks: {currentExam?.total_marks}</span>
+                    <button type="button" onClick={() => setTotalOpen(true)} className="inline-flex items-center gap-1 rounded-md underline-offset-2 hover:text-foreground hover:underline" aria-label="Edit total marks">
+                      <Award className="h-4 w-4" />
+                      Total Marks: {currentExam?.total_marks} (edit)
+                      <Pencil className="h-3 w-3" />
+                    </button>
                     <span className="flex items-center gap-1">
                       <Users className="h-4 w-4" />
                       {students.length} students
@@ -809,10 +944,46 @@ export default function TutorMarksPage() {
                   </div>
                 </div>
                 <div className="flex flex-col items-end gap-1">
-                  <Button onClick={saveMarks} disabled={saving || loading || (pendingSync && !syncFailure)}>
-                    <Save className="h-4 w-4 mr-2" />
-                    {saving ? 'Saving...' : syncFailure ? 'Retry Save' : pendingSync ? 'Queued' : 'Save Marks'}
-                  </Button>
+                  <div className="flex flex-wrap justify-end gap-2">
+                    <Button variant="outline" onClick={() => csvInputRef.current?.click()} disabled={saving || students.length === 0}>
+                      <FileSpreadsheet className="h-4 w-4" />
+                      Import CSV
+                    </Button>
+                    <input
+                      ref={csvInputRef}
+                      type="file"
+                      accept=".csv,.txt,.tsv,text/csv,text/plain"
+                      className="hidden"
+                      aria-label="Import marks CSV"
+                      onChange={(event) => {
+                        const file = event.target.files?.[0]
+                        if (file) void importCsvFile(file)
+                        event.target.value = ''
+                      }}
+                    />
+                    <Button variant="outline" onClick={pasteColumn} disabled={saving || students.length === 0}>
+                      <ClipboardPaste className="h-4 w-4" />
+                      Paste column
+                    </Button>
+                    <Button onClick={saveMarks} disabled={saving || loading || students.length === 0 || invalidIds.size > 0 || (pendingSync && !syncFailure)}>
+                      <Save className="h-4 w-4" />
+                      {saving ? 'Saving...' : syncFailure ? 'Retry Save' : pendingSync ? 'Queued' : 'Save Marks'}
+                    </Button>
+                  </div>
+                  {students.length > 0 && (() => {
+                    const entered = students.filter((s) => s.score !== null && s.score !== undefined).length
+                    return (
+                      <div className="flex w-full max-w-xs items-center gap-2">
+                        <div className="h-1 flex-1 overflow-hidden rounded-full bg-muted">
+                          <div className={`h-full rounded-full ${entered === students.length ? 'bg-green-500' : 'bg-primary'}`} style={{ width: `${(entered / students.length) * 100}%` }} />
+                        </div>
+                        <span className="text-xs text-muted-foreground tabular-nums">{entered} / {students.length} entered</span>
+                      </div>
+                    )
+                  })()}
+                  {invalidIds.size > 0 && (
+                    <span className="text-xs text-red-600 dark:text-red-400">Fix {invalidIds.size} invalid mark{invalidIds.size === 1 ? '' : 's'} to save</span>
+                  )}
                   {pendingSync && !syncFailure && (
                     <span className="text-xs text-amber-600 dark:text-amber-400">Queued for sync</span>
                   )}
@@ -854,8 +1025,9 @@ export default function TutorMarksPage() {
                       </thead>
                       <tbody>
                         {students.map(student => {
+                          const total = totalMarksOf(currentExam)
                           const percentage = student.score !== null && currentExam
-                            ? ((student.score / currentExam.total_marks) * 100).toFixed(1)
+                            ? ((student.score / total) * 100).toFixed(1)
                             : null
                           const isPassing = percentage !== null && parseFloat(percentage) >= 40
                           const isUploading = uploadingStudentId === student.student_id
@@ -874,41 +1046,45 @@ export default function TutorMarksPage() {
                                 <div className="flex items-center gap-2">
                                   <Input
                                     type="text"
+                                    inputMode="numeric"
+                                    aria-label={`Marks for ${student.full_name || student.email}`}
+                                    aria-invalid={invalidIds.has(student.student_id) || undefined}
                                     value={editingScores[student.student_id] ?? (student.score ?? '')}
                                     onChange={(e) => {
                                       const val = e.target.value
                                       setEditingScores(prev => ({ ...prev, [student.student_id]: val }))
-                                      
-                                      // If it's a simple number, update immediately for live percentage display
-                                      if (/^\d+$/.test(val)) {
-                                        updateMark(student.student_id, 'score', parseInt(val, 10))
-                                      } else if (!val) {
-                                        updateMark(student.student_id, 'score', null)
-                                      }
+                                      const bad = marksInputError(val, total) !== null
+                                      setInvalidIds((prev) => {
+                                        if (bad === prev.has(student.student_id)) return prev
+                                        const next = new Set(prev)
+                                        if (bad) next.add(student.student_id)
+                                        else next.delete(student.student_id)
+                                        return next
+                                      })
+                                      // Live percentage for a valid value; invalid text keeps the old score until fixed.
+                                      if (!bad) updateMark(student.student_id, 'score', parseTypedMarks(val, total))
                                     }}
                                     onBlur={() => {
                                       const raw = editingScores[student.student_id]
                                       if (raw === undefined) return
-                                      const parsed = parseScoreExpression(raw)
+                                      const parsed = parseTypedMarks(raw, total)
+                                      // Invalid: keep the text and its inline error; Save stays disabled until the tutor fixes it.
+                                      if (parsed === null && raw.trim()) return
                                       updateMark(student.student_id, 'score', parsed)
-                                      // Optional: update the text field with the calculated result
-                                      if (parsed !== null) {
-                                        setEditingScores(prev => ({ ...prev, [student.student_id]: parsed.toString() }))
-                                      }
+                                      // Normalise to the raw mark ("46/60" on a 60-mark exam → "46") so the field shows what is stored.
+                                      setEditingScores(prev => ({ ...prev, [student.student_id]: parsed === null ? '' : fmtScore(parsed) }))
                                     }}
                                     onKeyDown={(e) => {
                                       if (e.key === 'Enter') {
-                                        const raw = editingScores[student.student_id]
-                                        if (raw === undefined) return
-                                        const parsed = parseScoreExpression(raw)
-                                        updateMark(student.student_id, 'score', parsed)
-                                        if (parsed !== null) {
-                                          setEditingScores(prev => ({ ...prev, [student.student_id]: parsed.toString() }))
-                                        }
-                                        // Blur to show it's "entered"
-                                        ;(e.target as HTMLInputElement).blur()
+                                        e.preventDefault()
+                                        // Keyboard "next": jump to the next student's marks field.
+                                        const inputs = Array.from(document.querySelectorAll<HTMLInputElement>('input[data-marks-field]'))
+                                        const i = inputs.indexOf(e.currentTarget)
+                                        if (i >= 0 && i + 1 < inputs.length) inputs[i + 1].focus()
+                                        else e.currentTarget.blur()
                                       }
                                     }}
+                                    data-marks-field=""
                                     className="w-24"
                                     placeholder="-"
                                   />
@@ -920,6 +1096,10 @@ export default function TutorMarksPage() {
                                     </span>
                                   )}
                                 </div>
+                                {(() => {
+                                  const err = marksInputError(editingScores[student.student_id] ?? '', total)
+                                  return err ? <p className="mt-1 text-xs text-red-600 dark:text-red-400">{err}</p> : null
+                                })()}
                               </td>
                               <td className="py-3 px-4">
                                 <Input
@@ -984,6 +1164,24 @@ export default function TutorMarksPage() {
                                         }}
                                       />
                                     </label>
+                                    <label className="inline-flex items-center gap-2 rounded-md border border-slate-300 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800 transition-colors">
+                                      <Camera className="h-3.5 w-3.5" />
+                                      Camera
+                                      <input
+                                        type="file"
+                                        accept="image/*"
+                                        capture="environment"
+                                        className="hidden"
+                                        disabled={isUploading || saving}
+                                        onChange={(event) => {
+                                          const file = event.target.files?.[0]
+                                          if (file) {
+                                            void uploadMarksheet(student, file)
+                                          }
+                                          event.target.value = ''
+                                        }}
+                                      />
+                                    </label>
                                   </div>
                                 </div>
                               </td>
@@ -999,6 +1197,26 @@ export default function TutorMarksPage() {
           )}
         </div>
       )}
+
+      <CsvReviewDialog
+        open={!!csvReview}
+        title={csvReview?.title ?? ''}
+        subtitle={csvReview?.subtitle ?? ''}
+        rows={csvReview?.rows ?? []}
+        onCancel={() => setCsvReview(null)}
+        onApply={applyCsv}
+      />
+      <DialogBase open={pasteOpen} onOpenChange={(o) => { if (!o) setPasteOpen(false) }} title="Paste column" description="Paste a column of marks copied from your spreadsheet (one per line, in roster order)." size="sm">
+        <div className="space-y-3">
+          <Textarea value={pasteText} onChange={(e) => setPasteText(e.target.value)} placeholder={'45\n38\nAB\n46'} className="min-h-[160px] font-mono" autoFocus />
+          <Button type="button" className="w-full" disabled={!pasteText.trim()} onClick={() => applyPastedColumn(pasteText)}>
+            <ClipboardPaste className="h-4 w-4" />
+            Preview
+          </Button>
+        </div>
+      </DialogBase>
+      <TotalMarksDialog open={totalOpen} examName={currentExam?.name ?? ''} initial={currentExam?.total_marks ?? 100} onCancel={() => setTotalOpen(false)} onSave={saveTotalMarks} />
+      {confirmDialog}
     </div>
   )
 }

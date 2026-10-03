@@ -1,9 +1,9 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { AttendanceStatus, Batch, Profile } from '@/types/database'
-import { readOfflineCache, writeOfflineCache } from '@/lib/offline-store'
+import { listOfflineQueue, readOfflineCache, writeOfflineCache } from '@/lib/offline-store'
 import { sendOrQueueRequest } from '@/lib/offline-queue'
 import { getTodayIST } from '@/lib/date-utils'
 import { toast } from 'sonner'
@@ -13,6 +13,8 @@ export interface StudentAttendance {
   full_name: string | null
   email: string
   status: AttendanceStatus
+  /** Parent phone (father → mother → own) for WhatsApp absentee nudges. */
+  phone?: string | null
 }
 
 export type AttendanceFilter = 'all' | AttendanceStatus
@@ -20,7 +22,20 @@ export type AttendanceFilter = 'all' | AttendanceStatus
 interface UseOfflineAttendanceOptions {
   initialBatchId?: string | null
   initialDate?: string
+  /** Dashboard "Quick mark" (`?preset=present`): pre-set everyone present once, tutor only unticks absentees. */
+  preset?: string | null
+  /** Runs after a successful online save (not a queued one) with the saved roster, e.g. to offer absentee alerts. */
+  onSaved?: (students: StudentAttendance[], batchId: string, date: string) => void
 }
+
+type AttendanceCache = {
+  students: StudentAttendance[]
+  initialStatusByStudent: Record<string, AttendanceStatus>
+  savedAt: string | null
+  serverRows?: number
+}
+
+const str = (v: unknown) => (typeof v === 'string' && v ? v : null)
 
 function buildStatusMap(students: StudentAttendance[]): Record<string, AttendanceStatus> {
   const statusMap: Record<string, AttendanceStatus> = {}
@@ -50,8 +65,13 @@ export function formatSavedAt(savedAt: string | null, isPending: boolean, isFail
 }
 
 export function useOfflineAttendance(options: UseOfflineAttendanceOptions = {}) {
-  const { initialBatchId, initialDate } = options
+  const { initialBatchId, initialDate, preset, onSaved } = options
   const today = useMemo(() => getTodayIST(), [])
+  const onSavedRef = useRef(onSaved)
+  useEffect(() => {
+    onSavedRef.current = onSaved
+  }, [onSaved])
+  const presetApplied = useRef(false)
 
   const [batches, setBatches] = useState<Batch[]>([])
   const [selectedBatch, setSelectedBatch] = useState<string>(initialBatchId || '')
@@ -67,6 +87,8 @@ export function useOfflineAttendance(options: UseOfflineAttendanceOptions = {}) 
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [userId, setUserId] = useState<string | null>(null)
+  // Rows already on the server for this batch+date. Zero rows + untouched roster = an all-absent day that was never saved.
+  const [serverRows, setServerRows] = useState(0)
 
   const supabase = useMemo(() => createClient(), [])
 
@@ -134,27 +156,39 @@ export function useOfflineAttendance(options: UseOfflineAttendanceOptions = {}) 
 
   const fetchStudentsAndAttendance = useCallback(async () => {
     setLoading(true)
+    // Every flag below describes one batch+date. Clear them first or the previous sheet's state leaks onto this one.
+    setServerRows(0)
+    setSyncFailure(false)
+    const presetPending = preset === 'present' && !presetApplied.current && selectedBatch === initialBatchId && selectedDate === today
+    const allPresent = (list: StudentAttendance[]) => list.map((s) => ({ ...s, status: 'present' as AttendanceStatus }))
+    const presetDone = () => {
+      presetApplied.current = true
+      toast.message('Everyone marked present. Tap absentees, then save.')
+    }
+    // The queue itself is the truth after leaving and coming back.
+    try {
+      const queued = await listOfflineQueue()
+      setPendingSync(queued.some((e) => e.meta?.kind === 'attendance-save' && e.meta?.clientId === `${selectedBatch}:${selectedDate}`))
+    } catch {
+      setPendingSync(false)
+    }
 
     const cacheKey = userId
       ? `offline:attendance:${userId}:${selectedBatch}:${selectedDate}`
       : null
-    const cached = cacheKey
-      ? await readOfflineCache<{
-          students: StudentAttendance[]
-          initialStatusByStudent: Record<string, AttendanceStatus>
-          savedAt: string | null
-        }>(cacheKey)
-      : null
+    const cached = cacheKey ? await readOfflineCache<AttendanceCache>(cacheKey) : null
 
     if (cached?.students?.length) {
-      setStudents(cached.students)
+      setStudents(presetPending && !(cached.serverRows ?? 0) ? allPresent(cached.students) : cached.students)
       setInitialStatusByStudent(cached.initialStatusByStudent)
       setLastSavedAt(cached.savedAt || null)
+      setServerRows(cached.serverRows ?? 0)
       setSelectedStudentIds([])
       setSearchQuery('')
       setStatusFilter('all')
       setLoading(false)
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        if (presetPending && !(cached.serverRows ?? 0)) presetDone()
         return
       }
     }
@@ -205,6 +239,7 @@ export function useOfflineAttendance(options: UseOfflineAttendanceOptions = {}) 
         full_name: p.full_name,
         email: p.email,
         status: attendanceMap.get(p.id) || 'absent',
+        phone: str(p.father_phone) ?? str(p.mother_phone) ?? str(p.phone),
       }))
       .sort((a: StudentAttendance, b: StudentAttendance) => {
         const aName = (a.full_name || a.email).toLowerCase()
@@ -215,6 +250,7 @@ export function useOfflineAttendance(options: UseOfflineAttendanceOptions = {}) 
     const nextStatusMap = buildStatusMap(studentList)
     setStudents(studentList)
     setInitialStatusByStudent(nextStatusMap)
+    setServerRows(attendanceMap.size)
     setSelectedStudentIds([])
     setSearchQuery('')
     setStatusFilter('all')
@@ -226,12 +262,23 @@ export function useOfflineAttendance(options: UseOfflineAttendanceOptions = {}) 
           students: studentList,
           initialStatusByStudent: nextStatusMap,
           savedAt: null,
+          serverRows: attendanceMap.size,
         },
         20 * 60 * 1000
       )
     }
+    if (presetPending) {
+      if (attendanceMap.size === 0) {
+        setStudents(allPresent(studentList))
+        presetDone()
+      } else {
+        // Already saved today: never overwrite recorded absentees with the preset.
+        presetApplied.current = true
+        toast.message('Attendance already saved today. Review and update if needed.')
+      }
+    }
     setLoading(false)
-  }, [supabase, userId, selectedBatch, selectedDate])
+  }, [supabase, userId, selectedBatch, selectedDate, preset, initialBatchId, today])
 
   useEffect(() => {
     void fetchTutorBatches()
@@ -410,6 +457,7 @@ export function useOfflineAttendance(options: UseOfflineAttendanceOptions = {}) 
               students,
               initialStatusByStudent: nextStatusMap,
               savedAt: now,
+              serverRows,
             },
             20 * 60 * 1000
           )
@@ -436,6 +484,7 @@ export function useOfflineAttendance(options: UseOfflineAttendanceOptions = {}) 
       setLastSavedAt(savedAt)
       setPendingSync(false)
       setSyncFailure(false)
+      setServerRows(students.length)
 
       if (cacheKey) {
         await writeOfflineCache(
@@ -444,6 +493,7 @@ export function useOfflineAttendance(options: UseOfflineAttendanceOptions = {}) 
             students,
             initialStatusByStudent: nextStatusMap,
             savedAt,
+            serverRows: students.length,
           },
           20 * 60 * 1000
         )
@@ -453,6 +503,7 @@ export function useOfflineAttendance(options: UseOfflineAttendanceOptions = {}) 
       const unchangedRows = result?.summary?.unchangedRows ?? 0
 
       toast.success(`Attendance saved (${changedRows} updated, ${unchangedRows} unchanged)`)
+      onSavedRef.current?.(students, selectedBatch, selectedDate)
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Failed to save attendance')
       console.error(error)
@@ -460,7 +511,7 @@ export function useOfflineAttendance(options: UseOfflineAttendanceOptions = {}) 
     } finally {
       setSaving(false)
     }
-  }, [selectedBatch, selectedDate, students, userId])
+  }, [selectedBatch, selectedDate, students, userId, serverRows])
 
   useEffect(() => {
     if (typeof window === 'undefined') return
@@ -514,7 +565,13 @@ export function useOfflineAttendance(options: UseOfflineAttendanceOptions = {}) 
     [filteredStudentIds, selectedStudentSet]
   )
   const hasUnsavedChanges = unsavedStudentIds.length > 0
-  const canSave = hasUnsavedChanges || syncFailure
+  // An all-absent roster that was never saved is still worth saving.
+  const canSave = hasUnsavedChanges || syncFailure || (students.length > 0 && serverRows === 0 && !pendingSync)
+
+  const refresh = useCallback(async () => {
+    await fetchTutorBatches()
+    if (selectedBatch && selectedDate) await fetchStudentsAndAttendance()
+  }, [fetchTutorBatches, fetchStudentsAndAttendance, selectedBatch, selectedDate])
 
   return {
     today,
@@ -553,5 +610,7 @@ export function useOfflineAttendance(options: UseOfflineAttendanceOptions = {}) 
     applyBulkStatus,
     discardChanges,
     saveAttendance,
+    serverRows,
+    refresh,
   }
 }
