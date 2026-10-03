@@ -98,6 +98,7 @@ class DoubtThreadScreen extends HookConsumerWidget {
         final upload = file.value != null ? await uploadFile(file.value!, UploadEntityType.chatAttachment, subPath: 'doubts/${doubt.studentId}') : null;
         final row = await supabase.from('doubt_replies').insert({
           'doubt_id': doubt.id,
+          'sender_id': uid,
           'text': text.value.trim().isEmpty ? null : text.value.trim(),
           'attachment_url': upload?.url,
           'attachment_name': upload?.fileName,
