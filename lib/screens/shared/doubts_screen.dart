@@ -320,6 +320,7 @@ class _AskDoubtSheet extends HookConsumerWidget {
       try {
         final upload = file.value != null ? await uploadFile(file.value!, UploadEntityType.chatAttachment, subPath: 'doubts/$uid') : null;
         await supabase.from('doubts').insert({
+          'student_id': uid,
           'batch_id': batchId.value,
           'subject': subject.value.trim().isEmpty ? null : subject.value.trim(),
           'chapter': chapter.value.trim().isEmpty ? null : chapter.value.trim(),
