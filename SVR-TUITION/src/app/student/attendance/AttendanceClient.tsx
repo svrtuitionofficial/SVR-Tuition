@@ -24,6 +24,7 @@ import { useOnlineSync } from '@/hooks/useOnlineSync'
 import { m, AnimatePresence } from '@/lib/motion'
 import { useVibration } from '@/hooks/use-vibration'
 import { Button } from '@/components/ui/button'
+import { attendanceRate as computeAttendanceRate } from '@/lib/exam-countdown'
 import type { Attendance, Batch } from '@/types/database'
 
 interface AttendanceWithBatch extends Attendance {
@@ -44,6 +45,7 @@ export default function AttendanceClient() {
   const [attendance, setAttendance] = useState<AttendanceWithBatch[]>([])
   const [stats, setStats] = useState<AttendanceStats>({ total: 0, present: 0, absent: 0, late: 0 })
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
   const [selectedBatch, setSelectedBatch] = useState<string>('all')
   const [statusFilter, setStatusFilter] = useState<'all' | 'present' | 'late' | 'absent'>('all')
   const [searchQuery, setSearchQuery] = useState('')
@@ -81,13 +83,14 @@ export default function AttendanceClient() {
     }
 
     try {
-      // Fetch attendance records
-      const { data: attendanceData } = await supabase
-        .from('attendance')
-        .select('*')
-        .eq('student_id', userId)
-        .order('date', { ascending: false })
-        .limit(60)
+      // Rows for the list are capped at 60; the rate is computed over every row so this screen and the
+      // dashboard tile ("Attendance Rate") always show the same number.
+      const [{ data: attendanceData, error: rowsError }, { data: allRows, error: allError }] = await Promise.all([
+        supabase.from('attendance').select('*').eq('student_id', userId).order('date', { ascending: false }).limit(60),
+        supabase.from('attendance').select('status').eq('student_id', userId),
+      ])
+      if (rowsError) throw rowsError
+      if (allError) throw allError
 
       // Fetch batch names
       const batchIds = [...new Set((attendanceData || []).map((a: Attendance) => a.batch_id))]
@@ -106,19 +109,22 @@ export default function AttendanceClient() {
         batch_name: batchMap.get(a.batch_id)?.name || 'General Batch',
       }))
 
+      const all = (allRows || []) as Array<{ status: string }>
       const nextStats: AttendanceStats = {
-        total: enriched.length,
-        present: enriched.filter((a) => a.status === 'present').length,
-        absent: enriched.filter((a) => a.status === 'absent').length,
-        late: enriched.filter((a) => a.status === 'late').length,
+        total: all.length,
+        present: all.filter((a) => a.status === 'present').length,
+        absent: all.filter((a) => a.status === 'absent').length,
+        late: all.filter((a) => a.status === 'late').length,
       }
 
       setAttendance(enriched)
       setStats(nextStats)
+      setError(null)
       await writeOfflineCache(cacheKey, { attendance: enriched, stats: nextStats }, 7 * 24 * 60 * 60 * 1000)
-    } catch (error) {
+    } catch (err) {
       if (!cached) {
-        console.error('Failed to load attendance:', error)
+        console.error('Failed to load attendance:', err)
+        setError(err instanceof Error ? err.message : 'Could not load attendance')
       }
     } finally {
       setLoading(false)
@@ -131,9 +137,9 @@ export default function AttendanceClient() {
     fetchAttendance()
   }, [fetchAttendance])
 
-  const attendanceRate = stats.total > 0
-    ? Math.round(((stats.present + stats.late) / stats.total) * 100)
-    : 100
+  // No sessions yet = 0 (not 100), same as the dashboard tile.
+  const noSessions = stats.total === 0
+  const attendanceRate = computeAttendanceRate(stats)
 
   // Batches for filter pills
   const uniqueBatches = useMemo(() => {
@@ -169,6 +175,19 @@ export default function AttendanceClient() {
     }, {} as Record<string, AttendanceWithBatch[]>)
   }, [filteredAttendance])
 
+  if (error && attendance.length === 0 && !loading) {
+    return (
+      <div className="flex flex-col items-center justify-center min-h-[50vh] p-6 text-center space-y-3">
+        <AlertCircle className="w-8 h-8 text-rose-500" />
+        <h3 className="text-lg font-bold text-slate-900 dark:text-white">Could not load attendance</h3>
+        <p className="text-xs text-slate-500 max-w-sm">{error}</p>
+        <Button onClick={() => void fetchAttendance()} variant="outline" className="rounded-2xl">
+          Try again
+        </Button>
+      </div>
+    )
+  }
+
   if (loading && attendance.length === 0) {
     return (
       <div className="flex flex-col items-center justify-center min-h-[60vh] space-y-4">
@@ -199,9 +218,20 @@ export default function AttendanceClient() {
                 Academic Attendance
               </span>
             </div>
-            <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white">
-              Attendance Records
-            </h1>
+            <div className="flex items-center gap-2">
+              <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white">
+                Attendance Records
+              </h1>
+              <button
+                type="button"
+                onClick={() => void fetchAttendance()}
+                aria-label="Refresh attendance"
+                title="Refresh"
+                className="inline-flex items-center justify-center w-7 h-7 rounded-full bg-slate-100 dark:bg-slate-800 border border-slate-200/70 dark:border-slate-700 text-slate-500 cursor-pointer"
+              >
+                <Loader2 className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+              </button>
+            </div>
           </div>
 
           {/* Attendance Gauge Circle Metric */}
@@ -218,7 +248,7 @@ export default function AttendanceClient() {
                 />
                 {/* Progress Ring */}
                 <path
-                  className={attendanceRate >= 75 ? "text-emerald-500" : "text-amber-500"}
+                  className={noSessions ? 'text-slate-400' : attendanceRate >= 75 ? 'text-emerald-500' : 'text-amber-500'}
                   strokeDasharray={`${Math.min(attendanceRate, 100)}, 100`}
                   strokeWidth="3.5"
                   strokeLinecap="round"
@@ -233,11 +263,11 @@ export default function AttendanceClient() {
             </div>
 
             <div className="space-y-0.5">
-              <p className="text-xs font-bold text-slate-900 dark:text-white">
-                {attendanceRate >= 75 ? 'Good Standing' : 'Needs Attention'}
+              <p className={`text-xs font-bold ${noSessions ? 'text-slate-500' : attendanceRate >= 75 ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}`}>
+                {noSessions ? 'No sessions yet' : attendanceRate >= 75 ? 'Good Standing' : 'Needs Attention'}
               </p>
               <p className="text-[11px] text-slate-400 dark:text-slate-500 font-medium">
-                {stats.present} of {stats.total} sessions
+                {noSessions ? 'Attendance appears once your first class is marked' : `${stats.present} of ${stats.total} sessions recorded`}
               </p>
             </div>
           </div>
@@ -301,7 +331,7 @@ export default function AttendanceClient() {
                 : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 border border-slate-200/80 dark:border-slate-800 hover:bg-slate-50'
             }`}
           >
-            All ({attendance.length})
+            All ({stats.total})
           </button>
 
           <button

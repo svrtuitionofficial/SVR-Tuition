@@ -406,7 +406,7 @@ export default function TutorFeesPageClient() {
           const full = studentMap.get(qs.id)
           if (full) openFor(full)
         }}
-        onChat={(qs) => router.push(`/tutor/chat?student=${encodeURIComponent(qs.id)}`)}
+        onChat={(qs) => router.push(`/tutor/chat/${encodeURIComponent(qs.id)}`)}
       />
       <ProofPreviewDialog
         open={proofOpen}

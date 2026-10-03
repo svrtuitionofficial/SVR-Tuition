@@ -80,7 +80,8 @@ export async function POST(req: NextRequest) {
         await sendPushToUsers([receiver_id], {
           title: sender?.full_name || 'New message',
           body: preview,
-          url: sender?.role === 'student' ? '/tutor/chat' : '/student/chat',
+          // Per-peer deep link: `/tutor/chat/<studentId>` / `/student/chat/<tutorId>` opens that thread directly.
+          url: sender?.role === 'student' ? `/tutor/chat/${user.id}` : `/student/chat/${user.id}`,
           tag: `chat-${user.id}`,
         })
       } catch (pushErr) {

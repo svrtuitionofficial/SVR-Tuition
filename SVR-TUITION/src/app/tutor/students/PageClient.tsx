@@ -376,7 +376,7 @@ export default function TutorStudentsPageClient() {
         student={quick}
         open={quickOpen}
         onOpenChange={setQuickOpen}
-        onChat={(qs) => router.push(`/tutor/chat?student=${encodeURIComponent(qs.id)}`)}
+        onChat={(qs) => router.push(`/tutor/chat/${encodeURIComponent(qs.id)}`)}
         onRecordFee={(qs) => router.push(`/tutor/fees?studentId=${encodeURIComponent(qs.id)}`)}
       />
     </div>

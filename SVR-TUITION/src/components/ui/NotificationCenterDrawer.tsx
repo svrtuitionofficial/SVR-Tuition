@@ -36,6 +36,7 @@ import {
   getCurrentSubscription,
   saveSubscriptionToServer,
 } from '@/lib/push-notifications'
+import { isUnread, messageItem, rowIdOf, sourceOf, storedItem } from '@/lib/notification-feed'
 
 export interface DrawerNotificationItem {
   id: string
@@ -131,39 +132,22 @@ export function NotificationCenterDrawer({
         })
 
         messagesData.forEach((m: any) => {
-          const senderName = profileMap.get(m.sender_id) || 'Tutor / Faculty'
-          items.push({
-            id: `msg-${m.id}`,
-            title: `Message from ${senderName}`,
-            message: m.text || (m.attachment_name ? `Sent an attachment: ${m.attachment_name}` : 'New message'),
-            created_at: m.created_at,
-            link: `/${role}/chat`,
-            kind: 'message',
-            is_read: Boolean(m.is_read),
-            sender_name: senderName,
-          })
+          // Per-peer deep link (`/<role>/chat/<senderId>`) + role-based sender fallback, same as the Flutter app.
+          items.push(messageItem(m, role, profileMap.get(m.sender_id)))
         })
       }
 
       // 2. Fetch notifications table items
       const { data: notifData } = await supabase
         .from('notifications')
-        .select('id, title, message, link, read, created_at')
+        .select('id, title, message, link, read, created_at, sender_name')
         .eq('user_id', user.id)
         .order('created_at', { ascending: false })
         .limit(15)
 
       if (notifData && notifData.length > 0) {
         notifData.forEach((n: any) => {
-          items.push({
-            id: `notif-${n.id}`,
-            title: n.title || 'Tuition Announcement',
-            message: n.message || 'You have a new update.',
-            created_at: n.created_at,
-            link: n.link || null,
-            kind: 'announcement',
-            is_read: Boolean(n.read),
-          })
+          items.push(storedItem(n))
         })
       }
 
@@ -216,43 +200,42 @@ export function NotificationCenterDrawer({
     }
   }, [supabase, role])
 
-  // Initial load and Realtime listener
+  // Initial load
   useEffect(() => {
     fetchNotifications()
+  }, [fetchNotifications])
 
-    // Realtime changes listener
+  // Realtime: only this user's rows (an unfiltered subscription re-fetched on every message in the centre).
+  // Bulk "mark all read" replicates one UPDATE per row, so refetches are coalesced.
+  useEffect(() => {
+    if (!userId) return
+    let flush: ReturnType<typeof setTimeout> | null = null
+    const refresh = () => {
+      if (flush) clearTimeout(flush)
+      flush = setTimeout(() => fetchNotifications(), 300)
+    }
     const channel = supabase
-      .channel('user-notifications-drawer')
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'messages' },
-        () => {
-          fetchNotifications()
-        }
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'notifications' },
-        () => {
-          fetchNotifications()
-        }
-      )
+      .channel(`user-notifications-drawer-${userId}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'messages', filter: `receiver_id=eq.${userId}` }, refresh)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'notifications', filter: `user_id=eq.${userId}` }, refresh)
       .subscribe()
 
     return () => {
+      if (flush) clearTimeout(flush)
       supabase.removeChannel(channel)
     }
-  }, [fetchNotifications, supabase])
+  }, [fetchNotifications, supabase, userId])
 
   // Unread count calculation
+  // Schedule reminders have no stored read state, so they never count as unread (Flutter rule).
   const unreadCount = useMemo(() => {
-    return notifications.filter((n) => !n.is_read).length
+    return notifications.filter(isUnread).length
   }, [notifications])
 
   // Filtered list by tab
   const filteredList = useMemo(() => {
     if (activeTab === 'unread') {
-      return notifications.filter((n) => !n.is_read)
+      return notifications.filter(isUnread)
     }
     if (activeTab === 'messages') {
       return notifications.filter((n) => n.kind === 'message')
@@ -292,10 +275,18 @@ export function NotificationCenterDrawer({
     lightClick()
     setIsOpen(false)
 
-    // Mark as read locally
+    // Mark as read locally and in the table that owns the flag (so the header badge drops too).
     setNotifications((prev) =>
       prev.map((n) => (n.id === item.id ? { ...n, is_read: true } : n))
     )
+    if (userId && isUnread(item)) {
+      const source = sourceOf(item)
+      if (source === 'message') {
+        void supabase.from('messages').update({ is_read: true }).eq('id', rowIdOf(item)).eq('receiver_id', userId).then(() => undefined, () => undefined)
+      } else if (source === 'stored') {
+        void supabase.from('notifications').update({ read: true }).eq('id', rowIdOf(item)).eq('user_id', userId).then(() => undefined, () => undefined)
+      }
+    }
 
     if (item.link) {
       router.push(item.link)
@@ -577,7 +568,7 @@ export function NotificationCenterDrawer({
                               <ChevronRight className="w-3 h-3 group-hover:translate-x-0.5 transition-transform" />
                             </span>
 
-                            {!item.is_read && (
+                            {isUnread(item) && (
                               <span className="w-2 h-2 rounded-full bg-indigo-600 shrink-0 animate-pulse" />
                             )}
                           </div>

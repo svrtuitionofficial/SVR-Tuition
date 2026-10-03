@@ -2,7 +2,7 @@
 
 import { useState, useMemo, useEffect } from 'react'
 import Link from 'next/link'
-import { Sun, Moon, Palmtree, BookOpen, FileText, ChevronRight, Calendar } from 'lucide-react'
+import { Sun, Moon, Palmtree, BookOpen, FileText, ChevronRight, Calendar, Zap, Bell } from 'lucide-react'
 import { NotificationBell } from '@/components/ui/NotificationToggle'
 import { UserAvatar } from '@/components/ui/UserAvatar'
 import { UserProfileDialog } from '@/components/profile/UserProfileDialog'
@@ -27,6 +27,8 @@ interface StudentWelcomeHeroProps {
   todayTiming?: TuitionTiming | null
   pendingHomeworkCount: number
   upcomingTask?: UpcomingTaskInfo | null
+  /** Unread notifications + messages for the live alerts pill (Flutter hero). */
+  unreadCount?: number
 }
 
 export function StudentWelcomeHero({
@@ -34,6 +36,7 @@ export function StudentWelcomeHero({
   todayTiming,
   pendingHomeworkCount,
   upcomingTask,
+  unreadCount = 0,
 }: StudentWelcomeHeroProps) {
   const [currentUser, setCurrentUser] = useState(user)
   const [isProfileOpen, setIsProfileOpen] = useState(false)
@@ -163,12 +166,33 @@ export function StudentWelcomeHero({
       <div className="relative z-10 space-y-3.5 sm:space-y-4">
         {/* Top bar: Date pill + Live Notification Status */}
         <div className="flex items-center justify-between gap-2 border-b border-slate-200/70 pb-3 dark:border-slate-800/70">
-          <div className="inline-flex items-center gap-1.5 rounded-full border border-slate-200/90 bg-white/90 px-3 py-1 text-xs font-semibold text-slate-700 shadow-2xs backdrop-blur-sm dark:border-slate-800 dark:bg-slate-900/90 dark:text-slate-300">
-            <Calendar className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
-            <span>{formattedDate}</span>
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <div className="inline-flex items-center gap-1.5 rounded-full border border-slate-200/90 bg-white/90 px-3 py-1 text-xs font-semibold text-slate-700 shadow-2xs backdrop-blur-sm dark:border-slate-800 dark:bg-slate-900/90 dark:text-slate-300">
+              <Calendar className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
+              <span>{formattedDate}</span>
+            </div>
+            {/* Streak / activity badge */}
+            <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-extrabold text-amber-800 dark:border-amber-500/35 dark:bg-amber-500/15 dark:text-amber-300">
+              <Zap className="h-3 w-3 text-amber-500" />
+              Active Learner
+            </span>
           </div>
 
           <div className="flex items-center gap-2">
+            <Link
+              href="/student/notifications"
+              prefetch
+              aria-label={unreadCount > 0 ? `${unreadCount} new alerts` : 'Notifications'}
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-bold transition-colors ${
+                unreadCount > 0
+                  ? 'border-indigo-200 bg-indigo-50 text-indigo-700 dark:border-indigo-500/40 dark:bg-indigo-500/15 dark:text-indigo-300'
+                  : 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/35 dark:bg-emerald-500/15 dark:text-emerald-300'
+              }`}
+            >
+              <span className={`h-1.5 w-1.5 rounded-full ${unreadCount > 0 ? 'bg-indigo-500' : 'bg-emerald-500'}`} />
+              <Bell className="h-3 w-3" />
+              {unreadCount > 0 ? `${unreadCount} New Alerts` : 'Alerts Active'}
+            </Link>
             <NotificationBell userId={currentUser.id} variant="hero" />
           </div>
         </div>

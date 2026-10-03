@@ -1,6 +1,10 @@
+import { Suspense } from 'react'
 import PageClient from './PageClient'
 
 export default function TutorChatPage() {
-  return <PageClient />
+  return (
+    <Suspense fallback={null}>
+      <PageClient />
+    </Suspense>
+  )
 }
-

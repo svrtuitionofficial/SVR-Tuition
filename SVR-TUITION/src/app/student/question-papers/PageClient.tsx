@@ -15,7 +15,10 @@ import {
   Sparkles,
   Search,
   X,
-  Loader2
+  Loader2,
+  CornerLeftUp,
+  Archive,
+  AlertCircle,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { createClient } from '@/lib/supabase/client'
@@ -62,7 +65,12 @@ export default function StudentQuestionPapersPage() {
   const [subfolders, setSubfolders] = useState<DriveSubfolder[]>([])
   const [files, setFiles] = useState<DriveFile[]>([])
   const [loadingContents, setLoadingContents] = useState(false)
+  const [contentsError, setContentsError] = useState<string | null>(null)
+  const [rootError, setRootError] = useState<string | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
+  // Long Drive folders page with "Show more" rather than mounting every card at once.
+  const FILE_PAGE = 20
+  const [visibleFiles, setVisibleFiles] = useState(FILE_PAGE)
   const {
     isDownloading,
     activeFolderId,
@@ -127,9 +135,11 @@ export default function StudentQuestionPapersPage() {
       const data = await res.json()
       if (data.error) throw new Error(data.error)
       setRootFolders(data.folders || [])
+      setRootError(null)
       await writeOfflineCache(cacheKey, data.folders || [], 7 * 24 * 60 * 60 * 1000)
     } catch (error: any) {
       if (!rootFolders.length) {
+        setRootError(error.message || 'Failed to fetch question papers')
         toast.error(error.message || 'Failed to fetch question papers')
       }
     } finally {
@@ -161,10 +171,11 @@ export default function StudentQuestionPapersPage() {
       const nextFiles = data.files || []
       setSubfolders(nextSubfolders)
       setFiles(nextFiles)
+      setContentsError(null)
       await writeOfflineCache(cacheKey, { folders: nextSubfolders, files: nextFiles }, 7 * 24 * 60 * 60 * 1000)
     } catch (error: any) {
       if (!subfolders.length && !files.length) {
-        toast.error(error.message || 'Failed to fetch folder contents')
+        setContentsError(error.message || 'Failed to fetch folder contents')
       }
     } finally {
       setLoadingContents(false)
@@ -177,23 +188,58 @@ export default function StudentQuestionPapersPage() {
     fetchRootFolders()
   }, [fetchRootFolders])
 
+  const currentFolderId = breadcrumbs.length > 0 ? breadcrumbs[breadcrumbs.length - 1].id : null
+
+  // Entering a folder clears the search and the file window (Flutter resets both per directory).
+  useEffect(() => {
+    setSearchQuery('')
+    setVisibleFiles(FILE_PAGE)
+    setContentsError(null)
+  }, [currentFolderId])
+
+  // Browser back navigates up one folder level before leaving the page (Flutter hardware back).
+  useEffect(() => {
+    const onPop = (e: PopStateEvent) => {
+      const trail = (e.state && Array.isArray(e.state.svrQpTrail) ? e.state.svrQpTrail : []) as BreadcrumbItem[]
+      setBreadcrumbs(trail)
+      if (trail.length === 0) {
+        setSubfolders([])
+        setFiles([])
+      } else {
+        fetchContents(trail[trail.length - 1].id)
+      }
+    }
+    window.addEventListener('popstate', onPop)
+    return () => window.removeEventListener('popstate', onPop)
+  }, [fetchContents])
+
+  const pushTrail = (trail: BreadcrumbItem[]) => {
+    if (typeof window === 'undefined') return
+    window.history.pushState({ ...(window.history.state || {}), svrQpTrail: trail }, '')
+  }
+
   const { lightClick, successPattern } = useVibration()
 
   const handleRootFolderClick = (folder: DriveFolder) => {
     lightClick()
-    setBreadcrumbs([{ id: folder.drive_folder_id, name: folder.name }])
+    const trail = [{ id: folder.drive_folder_id, name: folder.name }]
+    setBreadcrumbs(trail)
+    pushTrail(trail)
     fetchContents(folder.drive_folder_id)
   }
 
   const handleSubfolderClick = (subfolder: DriveSubfolder) => {
     lightClick()
-    setBreadcrumbs(prev => [...prev, { id: subfolder.id, name: subfolder.name }])
+    const trail = [...breadcrumbs, { id: subfolder.id, name: subfolder.name }]
+    setBreadcrumbs(trail)
+    pushTrail(trail)
     fetchContents(subfolder.id)
   }
 
   const handleBackToRoot = () => {
     lightClick()
     setBreadcrumbs([])
+    pushTrail([])
     setSubfolders([])
     setFiles([])
   }
@@ -205,7 +251,9 @@ export default function StudentQuestionPapersPage() {
       return
     }
     const target = breadcrumbs[index]
-    setBreadcrumbs(prev => prev.slice(0, index + 1))
+    const trail = breadcrumbs.slice(0, index + 1)
+    setBreadcrumbs(trail)
+    pushTrail(trail)
     fetchContents(target.id)
   }
 
@@ -216,9 +264,13 @@ export default function StudentQuestionPapersPage() {
     } else {
       const newBreadcrumbs = breadcrumbs.slice(0, -1)
       setBreadcrumbs(newBreadcrumbs)
+      pushTrail(newBreadcrumbs)
       fetchContents(newBreadcrumbs[newBreadcrumbs.length - 1].id)
     }
   }
+
+  const isSubfolder = breadcrumbs.length > 1
+  const parentCrumb = isSubfolder ? breadcrumbs[breadcrumbs.length - 2] : null
 
   const handleDownloadAll = () => {
     if (!isInsideFolder || breadcrumbs.length === 0 || filteredFiles.length === 0) return
@@ -345,13 +397,42 @@ export default function StudentQuestionPapersPage() {
               </svg>
             </div>
 
-            <div className="min-w-0">
-              <h1 className="text-xl sm:text-2xl font-black tracking-tight text-slate-900 dark:text-white truncate">
-                {currentFolderName}
-              </h1>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                {isInsideFolder ? 'Folder documents & sub-collections' : 'Assigned question paper collections'}
-              </p>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center justify-between gap-2">
+                <h1 className="text-xl sm:text-2xl font-black tracking-tight text-slate-900 dark:text-white truncate">
+                  {currentFolderName}
+                </h1>
+                <span
+                  className={`shrink-0 rounded-full border px-2 py-0.5 text-[9px] font-extrabold tracking-[0.08em] ${
+                    isSubfolder
+                      ? 'bg-amber-50 border-amber-200 text-amber-700 dark:bg-amber-500/20 dark:border-amber-500/35 dark:text-amber-300'
+                      : isInsideFolder
+                        ? 'bg-blue-50 border-blue-200 text-blue-700 dark:bg-blue-500/20 dark:border-blue-500/35 dark:text-blue-300'
+                        : 'bg-indigo-50 border-indigo-200 text-indigo-700 dark:bg-indigo-500/20 dark:border-indigo-500/35 dark:text-indigo-300'
+                  }`}
+                >
+                  {isSubfolder ? `SUBFOLDER • LVL ${breadcrumbs.length}` : isInsideFolder ? 'COLLECTION' : 'QUESTION BANK'}
+                </span>
+              </div>
+              {isSubfolder && parentCrumb ? (
+                <button type="button" onClick={handleBack} className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-700 dark:text-amber-400 cursor-pointer" aria-label={`Up to ${parentCrumb.name}`}>
+                  <CornerLeftUp className="w-3 h-3" /> Inside: {parentCrumb.name}
+                </button>
+              ) : (
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {isInsideFolder ? 'Folder documents & academic sub-collections' : `${filteredRootFolders.length} assigned question paper collections`}
+                </p>
+              )}
+              {isInsideFolder && (
+                <div className="flex flex-wrap gap-1.5 pt-1.5">
+                  <span className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-700 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-200">
+                    <Folder className="w-3 h-3 text-amber-600" /> {filteredSubfolders.length} {filteredSubfolders.length === 1 ? 'Subfolder' : 'Subfolders'}
+                  </span>
+                  <span className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-700 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-200">
+                    <FileText className="w-3 h-3 text-blue-600" /> {filteredFiles.length} {filteredFiles.length === 1 ? 'Document' : 'Documents'}
+                  </span>
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -385,6 +466,16 @@ export default function StudentQuestionPapersPage() {
             ))}
           </nav>
         )}
+        {isSubfolder && parentCrumb && (
+          <button
+            type="button"
+            onClick={handleBack}
+            className="inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-bold text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300 cursor-pointer"
+            aria-label={`Up to ${parentCrumb.name}`}
+          >
+            <CornerLeftUp className="w-3 h-3" /> Up to &ldquo;{parentCrumb.name}&rdquo;
+          </button>
+        )}
 
         {/* Search inside folders */}
         <div className="relative flex items-center bg-white dark:bg-slate-950 rounded-2xl border border-slate-200/80 dark:border-slate-800 px-3 py-0.5 focus-within:border-blue-500 transition-all">
@@ -393,7 +484,7 @@ export default function StudentQuestionPapersPage() {
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder={isInsideFolder ? "Search files & folders..." : "Search question folders..."}
+            placeholder={isInsideFolder ? 'Search files & subfolders in this directory...' : 'Search question paper folders...'}
             className="w-full bg-transparent px-2 py-2 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none"
           />
           {searchQuery && (
@@ -420,14 +511,23 @@ export default function StudentQuestionPapersPage() {
             transition={{ duration: 0.25 }}
             className="space-y-3"
           >
-            {filteredRootFolders.length === 0 ? (
+            {rootError && rootFolders.length === 0 ? (
+              <div className="rounded-3xl border border-rose-200/70 dark:border-rose-900/50 p-8 text-center bg-white/60 dark:bg-slate-900/60 space-y-2">
+                <AlertCircle className="w-6 h-6 text-rose-500 mx-auto" />
+                <h3 className="text-sm font-bold text-slate-800 dark:text-white">Could not load question folders</h3>
+                <p className="text-xs text-slate-400 max-w-xs mx-auto">{rootError}</p>
+                <button type="button" onClick={() => void fetchRootFolders()} className="text-xs font-bold text-blue-600 underline cursor-pointer">
+                  Try again
+                </button>
+              </div>
+            ) : filteredRootFolders.length === 0 ? (
               <div className="rounded-3xl border border-dashed border-slate-200 dark:border-slate-800 p-8 text-center bg-white/60 dark:bg-slate-900/60 space-y-2">
                 <div className="w-12 h-12 rounded-2xl bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400 flex items-center justify-center mx-auto">
                   <Folder className="w-6 h-6" />
                 </div>
-                <h3 className="text-sm font-bold text-slate-800 dark:text-white">No folders found</h3>
+                <h3 className="text-sm font-bold text-slate-800 dark:text-white">No question folders found</h3>
                 <p className="text-xs text-slate-400 max-w-xs mx-auto">
-                  {searchQuery ? 'No question paper folders match your search.' : 'No question paper folders have been assigned to your batch yet.'}
+                  {searchQuery ? 'No folders match your search query.' : 'No question paper folders have been assigned to your batch yet.'}
                 </p>
               </div>
             ) : (
@@ -491,15 +591,31 @@ export default function StudentQuestionPapersPage() {
                 />
                 <p className="text-xs text-slate-400 font-semibold animate-pulse">Loading folder items...</p>
               </div>
+            ) : contentsError && subfolders.length === 0 && files.length === 0 ? (
+              <div className="rounded-3xl border border-rose-200/70 dark:border-rose-900/50 p-8 text-center bg-white/60 dark:bg-slate-900/60 space-y-2">
+                <AlertCircle className="w-6 h-6 text-rose-500 mx-auto" />
+                <h3 className="text-sm font-bold text-slate-800 dark:text-white">Could not load this folder</h3>
+                <p className="text-xs text-slate-400 max-w-xs mx-auto">{contentsError}</p>
+                <button type="button" onClick={() => currentFolderId && fetchContents(currentFolderId)} className="text-xs font-bold text-blue-600 underline cursor-pointer">
+                  Try again
+                </button>
+              </div>
             ) : filteredSubfolders.length === 0 && filteredFiles.length === 0 ? (
               <div className="rounded-3xl border border-dashed border-slate-200 dark:border-slate-800 p-8 text-center bg-white/60 dark:bg-slate-900/60 space-y-2">
-                <div className="w-12 h-12 rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-400 flex items-center justify-center mx-auto">
-                  <Folder className="w-6 h-6" />
+                <div className="w-14 h-14 rounded-2xl bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-500/30 text-amber-600 flex items-center justify-center mx-auto">
+                  <Folder className="w-7 h-7" />
                 </div>
-                <h3 className="text-sm font-bold text-slate-800 dark:text-white">This folder is empty</h3>
+                <h3 className="text-sm font-bold text-slate-800 dark:text-white">{isSubfolder ? 'Subfolder is Empty' : 'Folder is Empty'}</h3>
                 <p className="text-xs text-slate-400 max-w-xs mx-auto">
-                  No files or subfolders found inside this directory.
+                  {searchQuery ? `No documents or subfolders match "${searchQuery}".` : `No question papers or subfolders found inside "${currentFolderName}".`}
                 </p>
+                <button
+                  type="button"
+                  onClick={() => (isSubfolder ? handleBack() : handleBackToRoot())}
+                  className="mt-1 inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-extrabold text-white hover:bg-blue-700 cursor-pointer"
+                >
+                  <CornerLeftUp className="w-3.5 h-3.5" /> {isSubfolder && parentCrumb ? `Up to "${parentCrumb.name}"` : 'Back to All Collections'}
+                </button>
               </div>
             ) : (
               <>
@@ -564,7 +680,7 @@ export default function StudentQuestionPapersPage() {
                           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:hover:bg-indigo-900/60 text-indigo-600 dark:text-indigo-400 border border-indigo-200/80 dark:border-indigo-800/80 active:scale-95 disabled:opacity-75 text-xs font-bold shadow-2xs transition-all cursor-pointer shrink-0"
                           title="Download all files bundled together as a single ZIP"
                         >
-                          <Download className="w-3.5 h-3.5" />
+                          <Archive className="w-3.5 h-3.5" />
                           <span>ZIP</span>
                         </button>
 
@@ -590,8 +706,21 @@ export default function StudentQuestionPapersPage() {
                       </div>
                     </div>
 
+                    {isDownloading && downloadProgress && activeFolderId === currentFolderId && (
+                      <div className="rounded-2xl border border-blue-400 dark:border-blue-500 bg-white dark:bg-slate-900 p-3.5 space-y-2 shadow-xs">
+                        <div className="flex items-center gap-2 text-xs font-extrabold text-slate-900 dark:text-white">
+                          <Download className="w-3.5 h-3.5 text-blue-600" />
+                          <span className="flex-1">Saving {downloadProgress.current} of {downloadProgress.total} documents...</span>
+                          <span className="text-blue-600 dark:text-blue-400">{Math.round((downloadProgress.current / Math.max(1, downloadProgress.total)) * 100)}%</span>
+                        </div>
+                        <div className="h-1.5 rounded-full bg-slate-200 dark:bg-white/10 overflow-hidden">
+                          <div className="h-full rounded-full bg-blue-600 transition-all" style={{ width: `${Math.min(100, (downloadProgress.current / Math.max(1, downloadProgress.total)) * 100)}%` }} />
+                        </div>
+                      </div>
+                    )}
+
                     <div className="space-y-2">
-                      {filteredFiles.map((file, idx) => {
+                      {filteredFiles.slice(0, visibleFiles).map((file, idx) => {
                         const info = getFileInfo(file.mimeType)
                         const cleanFileName = file.name?.trim() ? (
                           /\.[a-zA-Z0-9]+$/.test(file.name.trim()) ? file.name.trim() : `${file.name.trim()}.pdf`
@@ -645,6 +774,15 @@ export default function StudentQuestionPapersPage() {
                           </m.div>
                         )
                       })}
+                      {filteredFiles.length > visibleFiles && (
+                        <button
+                          type="button"
+                          onClick={() => setVisibleFiles((v) => v + FILE_PAGE)}
+                          className="w-full rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 py-2.5 text-xs font-bold text-slate-700 dark:text-slate-200 hover:border-blue-400 cursor-pointer"
+                        >
+                          Show more ({Math.min(FILE_PAGE, filteredFiles.length - visibleFiles)} of {filteredFiles.length - visibleFiles} remaining)
+                        </button>
+                      )}
                     </div>
                   </div>
                 )}
