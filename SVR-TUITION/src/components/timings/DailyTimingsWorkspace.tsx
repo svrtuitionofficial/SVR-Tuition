@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useState, useEffect, useMemo, useCallback } from 'react'
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -39,6 +39,11 @@ interface DailyTimingsWorkspaceProps {
   role: 'admin' | 'tutor'
   batches: BatchOption[]
   initialBatchId?: string | null
+  /**
+   * Tutors: start on their own batch and warn before writing the centre-wide schedule, which is the admin's.
+   * Admin leaves this off and keeps landing on Center-Wide.
+   */
+  preferBatchScope?: boolean
 }
 
 const MONTH_NAMES = [
@@ -52,6 +57,7 @@ export function DailyTimingsWorkspace({
   role,
   batches,
   initialBatchId = null,
+  preferBatchScope = false,
 }: DailyTimingsWorkspaceProps) {
   const supabase = useMemo(() => createClient(), [])
 
@@ -59,6 +65,14 @@ export function DailyTimingsWorkspace({
   const [currentDate, setCurrentDate] = useState(() => new Date())
   const [selectedBatchId, setSelectedBatchId] = useState<string | null>(initialBatchId)
   const [viewMode, setViewMode] = useState<'calendar' | 'list'>('calendar')
+  // Set once the user deliberately picks Center-Wide, so the preferBatchScope default does not snap back.
+  const centerChosen = useRef(false)
+
+  useEffect(() => {
+    if (preferBatchScope && !centerChosen.current && selectedBatchId === null && batches.length > 0) {
+      setSelectedBatchId(batches[0].id)
+    }
+  }, [batches, preferBatchScope])
 
   // Timings data from Supabase
   const [timings, setTimings] = useState<TuitionTiming[]>([])
@@ -300,6 +314,15 @@ export function DailyTimingsWorkspace({
         : `Applied tuition timings to ${datesToUpdate.length} days in ${MONTH_NAMES[selectedMonth]}`
     )
 
+    // The dialog can save under a different scope than the calendar is showing. Follow it, or the day still
+    // reads "+ Set time" and "Remove Entry" would delete the other scope's row.
+    const savedScope = payload.batch_id ?? null
+    if (savedScope !== selectedBatchId) {
+      centerChosen.current = savedScope === null
+      setSelectedBatchId(savedScope) // the scope change refetches
+      return
+    }
+
     await fetchMonthlyTimings()
   }
 
@@ -320,7 +343,10 @@ export function DailyTimingsWorkspace({
 
   // Bulk Apply Standard Timings to Entire Month
   const handleApplyDefaultMonthTimings = async () => {
-    if (!confirm(`Apply standard SVR tuition timings (Morning 06:00-08:00, Evening 17:30-20:30, Sunday Holidays) to all of ${MONTH_NAMES[selectedMonth]} ${selectedYear}?`)) {
+    const centerWideWarning =
+      '\n\nThis writes the CENTRE-WIDE schedule every batch falls back to, not just your batch. Pick your batch above first if you only meant your own.'
+    const scopeWarning = selectedBatchId === null && preferBatchScope ? centerWideWarning : ''
+    if (!confirm(`Apply standard SVR tuition timings (Morning 06:00-08:00, Evening 17:30-20:30, Sunday Holidays) to all of ${MONTH_NAMES[selectedMonth]} ${selectedYear}?${scopeWarning}`)) {
       return
     }
 
@@ -492,7 +518,11 @@ export function DailyTimingsWorkspace({
             <Filter className="w-4 h-4 text-slate-500 dark:text-slate-400" />
             <select
               value={selectedBatchId || ''}
-              onChange={(e) => setSelectedBatchId(e.target.value || null)}
+              aria-label="Schedule scope"
+              onChange={(e) => {
+                centerChosen.current = e.target.value === ''
+                setSelectedBatchId(e.target.value || null)
+              }}
               className="h-9 rounded-xl border border-slate-300 bg-slate-50 px-3 py-1 text-xs font-medium text-slate-900 shadow-sm focus:border-emerald-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
             >
               <option value="">🏫 Center-Wide (General Daily Schedule)</option>
