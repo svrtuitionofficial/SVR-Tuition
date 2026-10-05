@@ -149,7 +149,7 @@ class ResultCard extends ConsumerWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     spacing: Spacing.md,
                     children: [
-                      Padding(padding: const EdgeInsets.only(top: 2), child: SubjectSquircle(subj: subj, shadow: shadows)),
+                      Padding(padding: const EdgeInsets.only(top: 2), child: SubjectSquircle(subj: subj)),
                       // Center Details
                       Expanded(
                         child: Column(
@@ -200,7 +200,7 @@ class ResultCard extends ConsumerWidget {
                       Container(
                         constraints: const BoxConstraints(minWidth: 95),
                         padding: const EdgeInsets.all(Spacing.sm),
-                        decoration: BoxDecoration(color: scoreBg, borderRadius: BorderRadius.circular(Radii.xl), border: Border.all(color: scoreBorder), boxShadow: shadows ? Shadows.card : null),
+                        decoration: BoxDecoration(color: scoreBg, borderRadius: BorderRadius.circular(Radii.xl), border: Border.all(color: scoreBorder), boxShadow: Shadows.card),
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: pct != null

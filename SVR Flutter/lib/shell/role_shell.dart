@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+import '../auth/admin_scope.dart';
 import '../lib/device_profile.dart';
 import '../lib/haptics.dart';
 import '../models/profile.dart';
@@ -12,6 +13,7 @@ import '../navigation/role_nav.dart';
 import '../theme/theme.dart';
 import '../ui/motion.dart';
 import 'app_header.dart';
+import 'shell_lifecycle.dart';
 
 /// Bottom-tab shell for one role (RN `createBottomTabNavigator` + AppHeader). Tab bodies are kept alive
 /// (IndexedStack) so switching tabs never refetches or loses scroll position.
@@ -21,15 +23,81 @@ class RoleShell extends ConsumerWidget {
   const RoleShell({super.key, required this.role, required this.navigationShell});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context, WidgetRef ref) => ShellLifecycle(role: role, child: _shell(context, ref));
+
+  Widget _shell(BuildContext context, WidgetRef ref) {
     final c = ref.watch(colorsProvider);
     final isDark = ref.watch(isDarkProvider);
     final theme = roleTheme[role]!;
-    final tabs = roleTabs[role]!;
+    final allTabs = roleTabs[role]!;
+    // Sub-admins (admin_scopes) only get the tabs of their workspace areas; branch indices stay the router's.
+    final scope = role == UserRole.admin ? ref.watch(adminScopeProvider) : null;
+    final branches = [for (var i = 0; i < allTabs.length; i++) if (adminCanOpen(scope, allTabs[i].path)) i];
+    final tabs = [for (final i in branches) allTabs[i]];
+    final current = branches.indexOf(navigationShell.currentIndex);
     final bottomInset = MediaQuery.paddingOf(context).bottom;
     final inset = bottomInset > (Platform.isAndroid ? 6 : 20) ? bottomInset : (Platform.isAndroid ? 6.0 : 20.0);
     final shadows = ref.watch(perfProvider.select((p) => p.shadows));
     final instant = prefersReducedMotion || perfBudget.motionScale == 0;
+
+    void selectTab(int i) {
+      haptics.lightClick();
+      final branch = branches[i];
+      navigationShell.goBranch(branch, initialLocation: branch == navigationShell.currentIndex);
+    }
+
+    // Material adaptive pattern: a landscape window >= 600dp wide (phone on its side, tablet landscape,
+    // split-screen) gets a side rail. A bottom bar there would eat ~70dp of a ~360dp-tall window.
+    // Portrait (every phone, tablet portrait) keeps the bottom bar unchanged.
+    final size = MediaQuery.sizeOf(context);
+    if (size.width >= 600 && size.width > size.height) {
+      return Scaffold(
+        backgroundColor: c.background,
+        appBar: AppHeader(role: role),
+        body: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            RepaintBoundary(
+              child: Container(
+                width: 88,
+                decoration: BoxDecoration(
+                  color: c.tabBar,
+                  border: Border(right: BorderSide(color: isDark ? c.border.withValues(alpha: 0.5) : c.border.withValues(alpha: 0.8), width: 0.75)),
+                ),
+                // Left inset only: the notch / camera cut-out sits on this side in landscape.
+                child: SafeArea(
+                  right: false,
+                  top: false,
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.symmetric(vertical: Spacing.sm),
+                    child: Column(
+                      children: [
+                        for (var i = 0; i < tabs.length; i++)
+                          SizedBox(
+                            height: 64,
+                            child: _AnimatedTabButton(
+                              tab: tabs[i],
+                              selected: current == i,
+                              theme: theme,
+                              isDark: isDark,
+                              shadows: shadows,
+                              active: theme.primary,
+                              inactive: c.mutedForeground,
+                              onTap: () => selectTab(i),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            // The rail already sits clear of the left cut-out; don't inset the page a second time.
+            Expanded(child: MediaQuery.removePadding(context: context, removeLeft: true, child: navigationShell)),
+          ],
+        ),
+      );
+    }
 
     return Scaffold(
       backgroundColor: c.background,
@@ -75,9 +143,9 @@ class RoleShell extends ConsumerWidget {
                     child: AnimatedAlign(
                       duration: Duration(milliseconds: instant ? 0 : ms(300)),
                       curve: fluidCurve,
-                      alignment: Alignment(tabs.length <= 1 ? 0.0 : -1.0 + (navigationShell.currentIndex / (tabs.length - 1)) * 2.0, -1.0),
+                      alignment: Alignment(tabs.length <= 1 || current < 0 ? 0.0 : -1.0 + (current / (tabs.length - 1)) * 2.0, -1.0),
                       child: FractionallySizedBox(
-                        widthFactor: 1.0 / tabs.length,
+                        widthFactor: 1.0 / (tabs.isEmpty ? 1 : tabs.length),
                         child: Center(
                           child: Container(
                             width: 34,
@@ -111,16 +179,13 @@ class RoleShell extends ConsumerWidget {
                         Expanded(
                           child: _AnimatedTabButton(
                             tab: tabs[i],
-                            selected: navigationShell.currentIndex == i,
+                            selected: current == i,
                             theme: theme,
                             isDark: isDark,
                             shadows: shadows,
                             active: theme.primary,
                             inactive: c.mutedForeground,
-                            onTap: () {
-                              haptics.lightClick();
-                              navigationShell.goBranch(i, initialLocation: i == navigationShell.currentIndex);
-                            },
+                            onTap: () => selectTab(i),
                           ),
                         ),
                     ],

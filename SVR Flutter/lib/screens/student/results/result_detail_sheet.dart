@@ -7,7 +7,6 @@ import 'package:intl/intl.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../../lib/files.dart';
-import '../../../lib/device_profile.dart';
 import '../../../theme/theme.dart';
 import '../../../ui/ui.dart';
 import 'result_card.dart';
@@ -25,7 +24,6 @@ class ResultDetailSheet extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final shadows = ref.watch(perfProvider.select((p) => p.shadows));
     final c = ref.watch(colorsProvider);
     final isDark = ref.watch(isDarkProvider);
     final subj = getSubjectMeta(detail.title.isNotEmpty ? detail.title : detail.batchName, isDark);
@@ -107,7 +105,7 @@ class ResultDetailSheet extends ConsumerWidget {
             color: isDark ? const Color.fromRGBO(255, 255, 255, 0.03) : Palette.slate[50],
             borderRadius: BorderRadius.circular(Radii.xl),
             border: Border.all(color: isDark ? c.cardBorder : Palette.slate[200]!),
-            boxShadow: shadows ? Shadows.card : null,
+            boxShadow: Shadows.card,
           ),
           child: Row(
             spacing: Spacing.sm,
@@ -202,7 +200,7 @@ class ResultDetailSheet extends ConsumerWidget {
                         color: isDark ? const Color.fromRGBO(255, 255, 255, 0.04) : c.card,
                         borderRadius: BorderRadius.circular(Radii.xl),
                         border: Border.all(color: isDark ? c.cardBorder : Palette.slate[200]!),
-                        boxShadow: shadows ? Shadows.card : null,
+                        boxShadow: Shadows.card,
                       ),
                       child: Row(
                         spacing: Spacing.sm,

@@ -104,7 +104,7 @@ class TutorTestPaperUploadScreen extends HookConsumerWidget {
           if (batchIds.isNotEmpty) {
             final enrolled = await supabase.from('enrollments').select('student_id').inFilter('batch_id', batchIds).eq('is_active', true);
             final ids = enrolled.map((e) => (e['student_id'] ?? '').toString()).where((id) => id.isNotEmpty).toSet().toList();
-            if (ids.isNotEmpty) students = await supabase.from('profiles').select('id, full_name, email, role').inFilter('id', ids).eq('role', 'student').order('full_name', ascending: true);
+            if (ids.isNotEmpty) students = await supabase.from('profiles').select('*').inFilter('id', ids).eq('role', 'student').order('full_name', ascending: true);
           }
         } catch (e) {
           toast.error('Failed to load students');

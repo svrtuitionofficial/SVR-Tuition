@@ -12,7 +12,7 @@ import 'package:go_router/go_router.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:svr_tuition/screens/auth/landing_screen.dart';
 
-const _sizes = [(Size(320, 568), 1.6), (Size(360, 780), 1.0), (Size(412, 915), 1.0), (Size(800, 1280), 1.0)];
+const _sizes = [(Size(320, 568), 1.6), (Size(360, 780), 1.0), (Size(412, 915), 1.0), (Size(800, 1280), 1.0), (Size(780, 360), 1.0), (Size(1280, 800), 1.0)];
 
 /// The test font renders every glyph 1 em wide, which reports overflows no phone shows.
 Future<void> _loadRoboto() async {

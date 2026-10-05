@@ -1,14 +1,20 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import '../auth/admin_scope.dart';
 import '../auth/auth_provider.dart';
 import '../components/auth/delete_account_dialog.dart';
 import '../core/api.dart';
 import '../core/supabase.dart';
+import '../lib/confirm.dart';
+import '../lib/date_utils.dart' show getISTDateParts, monthNames;
 import '../lib/haptics.dart';
+import '../lib/offline_queue.dart';
 import '../models/profile.dart';
 import '../navigation/role_nav.dart';
 import '../navigation/router.dart';
@@ -44,45 +50,49 @@ const Map<String, ({Color bg, Color color, String desc})> _itemMeta = {
   'Quizzes': (bg: Color.fromRGBO(168, 85, 247, 0.12), color: Color(0xffa855f7), desc: 'Online tests & instant score'),
   'Doubt Desk': (bg: Color.fromRGBO(20, 184, 166, 0.12), color: Color(0xff14b8a6), desc: 'Ask doubts & tutor replies'),
   'Fee Collection': (bg: Color.fromRGBO(34, 197, 94, 0.12), color: Color(0xff22c55e), desc: 'Record & collect fees'),
+  'My Students': (bg: Color.fromRGBO(244, 63, 94, 0.12), color: Color(0xfff43f5e), desc: 'Who needs attention'),
+  'Report Cards': (bg: Color.fromRGBO(79, 70, 229, 0.12), color: Color(0xff4f46e5), desc: 'Monthly progress reports'),
+  'Broadcasts': (bg: Color.fromRGBO(219, 39, 119, 0.12), color: Color(0xffdb2777), desc: 'Batch messages & read receipts'),
+  'Parents': (bg: Color.fromRGBO(217, 119, 6, 0.12), color: Color(0xffd97706), desc: 'Parent accounts & links'),
+  'Import Students': (bg: Color.fromRGBO(14, 165, 233, 0.12), color: Color(0xff0ea5e9), desc: 'CSV upload with dry-run check'),
+  'Batch Capacity': (bg: Color.fromRGBO(16, 185, 129, 0.12), color: Color(0xff10b981), desc: 'Seats filled by slot'),
+  'Finance': (bg: Color.fromRGBO(22, 163, 74, 0.12), color: Color(0xff16a34a), desc: 'Collected, overdue & forecast'),
+  'Tutor Scorecard': (bg: Color.fromRGBO(234, 88, 12, 0.12), color: Color(0xffea580c), desc: 'Tutor compliance & results'),
+  'Activity Log': (bg: Color.fromRGBO(100, 116, 139, 0.12), color: Color(0xff64748b), desc: 'Who changed what'),
+  'Search': (bg: Color.fromRGBO(79, 70, 229, 0.12), color: Color(0xff4f46e5), desc: 'Find anyone or anything'),
+  'Admin Access': (bg: Color.fromRGBO(220, 38, 38, 0.12), color: Color(0xffdc2626), desc: 'Sub-admin workspaces'),
+  'System Health': (bg: Color.fromRGBO(225, 29, 72, 0.12), color: Color(0xffe11d48), desc: 'Data fixes & app errors'),
 };
 
-typedef _NavGroup = ({String title, List<RoleNavItem> items});
+/// Shown in the admin SETTINGS group even before role_nav lists it (deduplicated by path once it does).
+const _systemHealth = RoleNavItem(label: 'System Health', icon: LucideIcons.activity, path: '/admin/health');
 
-/// The role's destinations in their menu groups. Whatever `roleNav` lists that no group names lands in a
-/// final MORE group, so a screen added to the nav is reachable from the menu without touching this file.
-List<({String title, List<RoleNavItem> items})> groupedNav(UserRole role) {
-  final groups = _groupedNav(role);
-  final placed = {for (final g in groups) ...g.items};
-  final rest = [for (final i in roleNav[role] ?? const <RoleNavItem>[]) if (!placed.contains(i)) i];
-  final more = groups.indexWhere((g) => g.title == 'MORE');
-  if (more >= 0 && rest.isNotEmpty) return [for (var i = 0; i < groups.length; i++) i == more ? (title: 'MORE', items: [...groups[i].items, ...rest]) : groups[i]];
-  return [...groups, if (rest.isNotEmpty) (title: 'MORE', items: rest)];
-}
+typedef _NavGroup = ({String title, List<RoleNavItem> items});
 
 List<_NavGroup> _groupedNav(UserRole role) {
   final all = roleNav[role] ?? const [];
   List<RoleNavItem> pick(List<String> labels) => all.where((i) => labels.contains(i.label)).toList();
   return switch (role) {
-    // Three short groups instead of a long list: what to study, how it is going, everything else.
     UserRole.student => [
-        (title: 'STUDY', items: pick(['Homework', 'Quizzes', 'Mistake Notebook', 'Class Materials', 'Academic Papers', 'Test Papers', 'Question Papers', 'Doubt Desk', 'Offline Downloads'])),
-        (title: 'PROGRESS', items: pick(['View Results', 'My Progress', 'Attendance', 'Exam Timetable', 'Leaderboard'])),
-        (title: 'MORE', items: pick(['Dashboard', 'Search', 'Messages', 'Calendar', 'Fee Status', 'Leave Requests'])),
+        (title: 'CORE HUB', items: pick(['Dashboard', 'Messages', 'Attendance', 'Live Classes'])),
+        (title: 'ACADEMICS & STUDY', items: pick(['Academic Papers', 'Homework', 'Quizzes', 'Mock Tests', 'AI Answer Check', 'Doubt Desk', 'Test Papers', 'Question Papers', 'Class Materials'])),
+        (title: 'PERFORMANCE & SCHEDULE', items: pick(['View Results', 'Progress Insights', 'Streaks & Rewards', 'Exam Timetable', 'Calendar', 'Fee Status'])),
       ],
     UserRole.tutor => [
-        (title: 'CORE', items: pick(['Dashboard', 'Messages', 'Doubt Desk'])),
-        (title: 'CLASSES & TIMINGS', items: pick(['Tuition Timings', 'My Batches', 'Calendar', 'Attendance', 'Fee Collection', 'Class Materials'])),
-        (title: 'EVALUATIONS', items: pick(['Test Papers', 'Quiz Builder', 'Marks Entry', 'Homework'])),
+        (title: 'CORE', items: pick(['Dashboard', 'Messages', 'Broadcasts', 'Messaging Hub', 'Live Classes', 'Doubt Desk'])),
+        (title: 'CLASSES & TIMINGS', items: pick(['Tuition Timings', 'My Batches', 'My Students', 'Calendar', 'Attendance', 'Syllabus Tracker', 'Fee Collection', 'Class Materials', 'My Payslips'])),
+        (title: 'EVALUATIONS', items: pick(['Test Papers', 'Quiz Builder', 'Mock Tests', 'AI Paper Generator', 'AI Grading', 'Marks Entry', 'Topic Mastery', 'Homework', 'Report Cards'])),
       ],
     UserRole.parent => [
-        (title: 'ACADEMIC OVERVIEW', items: pick(['Dashboard', 'Results'])),
+        (title: 'ACADEMIC OVERVIEW', items: pick(['Dashboard', 'Results', 'Progress Insights', 'Streaks & Rewards'])),
         (title: 'SCHEDULE & ATTENDANCE', items: pick(['Calendar', 'Attendance'])),
         (title: 'FEES & PAYMENTS', items: pick(['Payments'])),
       ],
     UserRole.admin => [
-        (title: 'MANAGEMENT', items: pick(['Dashboard', 'Students', 'Tutors', 'Batches', 'Link Audit'])),
-        (title: 'ACADEMICS', items: pick(['Tuition Timings', 'Exams', 'Question Papers', 'Doubt Desk'])),
-        (title: 'FINANCE & INSIGHTS', items: pick(['Payments', 'Analytics', 'Export Data'])),
+        (title: 'MANAGEMENT', items: pick(['Dashboard', 'Search', 'Admissions', 'Students', 'Tutors', 'Parents', 'Batches', 'Batch Capacity', 'Timetable', 'Link Audit', 'Import Students', 'ID Cards & Certificates'])),
+        (title: 'ACADEMICS', items: pick(['Tuition Timings', 'Exams', 'Syllabus Tracker', 'AI Paper Generator', 'Question Papers', 'Report Cards', 'Messaging Hub', 'Rewards Store', 'Doubt Desk'])),
+        (title: 'FINANCE & INSIGHTS', items: pick(['Payments', 'Fee Plans', 'Bank Reconciliation', 'Finance', 'Tutor Payroll', 'Ask Your Data', 'Growth Analytics', 'Analytics', 'Marketing Kit', 'Tutor Scorecard', 'Activity Log', 'Export Data'])),
+        (title: 'SETTINGS', items: [...pick(['Admin Access', 'Approvals', 'Audit Log', 'Security & Backups', 'System Health']), if (!all.any((i) => i.path == _systemHealth.path)) _systemHealth]),
       ],
   };
 }
@@ -131,44 +141,34 @@ class _MenuHeader extends ConsumerWidget {
               ),
             ),
           ),
-          // Flexible + scale-down: at 320 dp with 1.6x text the brand shrinks; Back and Close keep their size.
-          Flexible(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: Spacing.sm),
-              child: FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  spacing: 8,
-                  children: [
-                    Container(
-                      width: 24,
-                      height: 24,
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(6),
-                        border: Border.all(color: isDark ? const Color.fromRGBO(255, 255, 255, 0.12) : const Color.fromRGBO(0, 0, 0, 0.08)),
-                      ),
-                      clipBehavior: Clip.antiAlias,
-                      child: Image.asset('assets/svr-logo.jpeg', fit: BoxFit.contain, cacheWidth: cacheWidthFor(context, 24)),
-                    ),
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text.rich(TextSpan(
-                          style: TextStyle(fontSize: 15, color: c.foreground),
-                          children: [
-                            const TextSpan(text: 'SVR ', style: TextStyle(fontWeight: FontWeight.w900, letterSpacing: -0.3)),
-                            TextSpan(text: 'Tuition', style: TextStyle(color: theme.primary, fontWeight: FontWeight.w700)),
-                          ],
-                        )),
-                        Text('${role.name.toUpperCase()} PORTAL', style: TextStyle(fontSize: 9, fontWeight: FontWeight.w700, letterSpacing: 1, color: c.mutedForeground)),
-                      ],
-                    ),
-                  ],
+          Row(
+            spacing: 8,
+            children: [
+              Container(
+                width: 24,
+                height: 24,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(color: isDark ? const Color.fromRGBO(255, 255, 255, 0.12) : const Color.fromRGBO(0, 0, 0, 0.08)),
                 ),
+                clipBehavior: Clip.antiAlias,
+                child: Image.asset('assets/svr-logo.jpeg', fit: BoxFit.contain, cacheWidth: cacheWidthFor(context, 24)),
               ),
-            ),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text.rich(TextSpan(
+                    style: TextStyle(fontSize: 15, color: c.foreground),
+                    children: [
+                      const TextSpan(text: 'SVR ', style: TextStyle(fontWeight: FontWeight.w900, letterSpacing: -0.3)),
+                      TextSpan(text: 'Tuition', style: TextStyle(color: theme.primary, fontWeight: FontWeight.w700)),
+                    ],
+                  )),
+                  Text('${role.name.toUpperCase()} PORTAL', style: TextStyle(fontSize: 9, fontWeight: FontWeight.w700, letterSpacing: 1, color: c.mutedForeground)),
+                ],
+              ),
+            ],
           ),
           Tap(
             semanticsLabel: 'Close navigation menu',
@@ -202,7 +202,13 @@ class MenuSheet extends HookConsumerWidget {
     final toast = ref.read(toastProvider);
     final theme = roleTheme[role]!;
     final sendingReminders = useState(false);
-    final navGroups = useMemoized(() => groupedNav(role), [role]);
+    final signingOut = useState(false);
+    // Sub-admins (admin_scopes) only see their workspace areas.
+    final adminScope = role == UserRole.admin ? ref.watch(adminScopeProvider) : null;
+    final navGroups = useMemoized(
+      () => [for (final g in _groupedNav(role)) (title: g.title, items: [for (final i in g.items) if (adminCanOpen(adminScope, i.path)) i])],
+      [role, adminScope],
+    );
     final hairline = 1 / MediaQuery.devicePixelRatioOf(context);
     final cardBg = isDark ? const Color.fromRGBO(15, 23, 42, 0.5) : const Color(0xffffffff);
 
@@ -217,9 +223,22 @@ class MenuSheet extends HookConsumerWidget {
     }
 
     Future<void> sendReminders() async {
+      if (sendingReminders.value) return;
+      final now = getISTDateParts(DateTime.now());
+      final period = '${monthNames[now.month - 1]} ${now.year}';
+      final ok = await confirm(
+        context,
+        'This emails a fee reminder now to every active student with an unpaid fee for $period, and to their linked parents '
+        '— including anyone who was already reminded this month.\n\n'
+        'It can take up to a minute. Do not send again while it runs.',
+        title: 'Send fee reminders?',
+        confirmLabel: 'Send emails',
+      );
+      if (!ok || !context.mounted) return;
       sendingReminders.value = true;
       try {
-        final data = await api<Map<String, dynamic>>('/api/admin/payments/reminders', method: 'POST');
+        // The server runs up to 60 s: wait longer than that so a slow run is not reported as a failure (and re-sent).
+        final data = await api<Map<String, dynamic>>('/api/admin/payments/reminders', method: 'POST', timeout: const Duration(seconds: 75));
         final sent = (data['sentEmails'] as num?)?.toInt() ?? 0;
         final failed = (data['failedEmails'] as num?)?.toInt() ?? 0;
         final marked = (data['remindersMarked'] as num?)?.toInt() ?? 0;
@@ -227,6 +246,8 @@ class MenuSheet extends HookConsumerWidget {
         final firstReason = failures is List && failures.isNotEmpty && failures.first is Map ? (failures.first as Map)['reason']?.toString() : null;
         if (data['skipped'] == true) {
           toast.info(data['reason']?.toString() ?? 'No reminders were sent.');
+        } else if (sent <= 0 && failed <= 0) {
+          toast.info('No reminders needed', 'No active student with an email on file has an unpaid fee for $period.');
         } else if (sent <= 0) {
           toast.error('No reminder emails were accepted by the mail server.', firstReason);
         } else if (failed > 0) {
@@ -234,10 +255,39 @@ class MenuSheet extends HookConsumerWidget {
         } else {
           toast.success('Fee reminders sent: $sent email(s), $marked payment record(s) updated.');
         }
+      } on TimeoutException {
+        toast.info('Reminders are still sending', 'The server is still working. Check Payments in a few minutes instead of sending again.');
       } catch (e) {
         toast.error(errorMessage(e, 'Failed to send payment reminders'));
       } finally {
-        sendingReminders.value = false;
+        if (context.mounted) sendingReminders.value = false;
+      }
+    }
+
+    Future<void> signOut() async {
+      if (signingOut.value) return;
+      signingOut.value = true;
+      try {
+        // Sign-out wipes the offline write queue: try to deliver it first, and never drop it silently.
+        var pending = (await getQueuedEntries()).length;
+        if (pending > 0) pending = (await flushOfflineQueue()).remaining;
+        if (pending > 0 && context.mounted) {
+          final go = await confirm(
+            context,
+            '$pending change${pending == 1 ? '' : 's'} saved while offline ${pending == 1 ? 'has' : 'have'} not reached the server yet and will be lost if you sign out now.\n\n'
+            'Connect to the internet and wait for them to sync, or sign out anyway.',
+            title: 'Unsynced changes',
+            confirmLabel: 'Sign out anyway',
+            cancelLabel: 'Stay signed in',
+            destructive: true,
+          );
+          if (!go) return;
+        }
+        if (!context.mounted) return;
+        close();
+        await ref.read(authProvider.notifier).signOut();
+      } finally {
+        if (context.mounted) signingOut.value = false;
       }
     }
 
@@ -298,7 +348,7 @@ class MenuSheet extends HookConsumerWidget {
                           Container(
                             padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                             decoration: BoxDecoration(color: theme.soft, borderRadius: BorderRadius.circular(Radii.full)),
-                            child: Text(role.name.toUpperCase(), maxLines: 1, style: TextStyle(fontSize: 10, fontWeight: FontWeight.w800, letterSpacing: 0.5, color: theme.primary)),
+                            child: Text(role.name.toUpperCase(), style: TextStyle(fontSize: 10, fontWeight: FontWeight.w800, letterSpacing: 0.5, color: theme.primary)),
                           ),
                         ],
                       ),
@@ -345,8 +395,8 @@ class MenuSheet extends HookConsumerWidget {
                           final item = group.items[idx];
                           final meta = _itemMeta[item.label] ?? (bg: theme.soft, color: theme.primary, desc: item.description ?? '');
                           final isLast = idx == group.items.length - 1;
-                          // No semanticsLabel: the row's own text is the label (both made TalkBack say it twice).
                           return Tap(
+                            semanticsLabel: item.label,
                             onTap: () => go((h) => item.tab ? h.go(item.path) : h.push(item.path)),
                             child: Container(
                               padding: const EdgeInsets.symmetric(horizontal: Spacing.md, vertical: 12),
@@ -408,13 +458,24 @@ class MenuSheet extends HookConsumerWidget {
           ],
         ),
 
-        if (role == UserRole.admin)
-          AppButton(
-            title: sendingReminders.value ? 'Sending reminders…' : 'Send fee reminders now',
-            variant: ButtonVariant.outline,
-            loading: sendingReminders.value,
-            onPressed: sendReminders,
-            icon: Icon(sendingReminders.value ? LucideIcons.loaderCircle : LucideIcons.sendHorizontal, size: 16, color: c.foreground),
+        if (role == UserRole.admin && adminCanOpen(adminScope, '/admin/payments'))
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: 6,
+            children: [
+              sectionHeading('FEE REMINDERS'),
+              AppButton(
+                title: sendingReminders.value ? 'Sending reminders…' : 'Send fee reminders now',
+                variant: ButtonVariant.outline,
+                loading: sendingReminders.value,
+                onPressed: sendReminders,
+                icon: Icon(sendingReminders.value ? LucideIcons.loaderCircle : LucideIcons.sendHorizontal, size: 16, color: c.foreground),
+              ),
+              const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 4),
+                child: AppText('Emails every family with an unpaid fee this month. You confirm before anything is sent.', variant: TextVariant.small, tone: TextTone.muted),
+              ),
+            ],
           ),
 
         // Sign Out & Account Management
@@ -425,13 +486,11 @@ class MenuSheet extends HookConsumerWidget {
             spacing: Spacing.md,
             children: [
               AppButton(
-                title: 'Sign Out',
+                title: signingOut.value ? 'Syncing before sign out…' : 'Sign Out',
                 variant: ButtonVariant.secondary,
+                loading: signingOut.value,
                 icon: Icon(LucideIcons.logOut, size: 16, color: c.secondaryForeground),
-                onPressed: () async {
-                  close();
-                  await ref.read(authProvider.notifier).signOut();
-                },
+                onPressed: signOut,
               ),
               if (role != UserRole.admin)
                 Tap(
@@ -524,7 +583,7 @@ class _ParentExtras extends HookConsumerWidget {
                     spacing: Spacing.md,
                     children: [
                       _IconChip(bg: const Color.fromRGBO(217, 119, 6, 0.14), child: Icon(LucideIcons.graduationCap, size: 18, color: Palette.amber[600])),
-                      Expanded(child: AppText((students.value[idx]['full_name'] as String?) ?? '', variant: TextVariant.subheading, fontWeight: FontWeight.w600, fontSize: 14, maxLines: 2)),
+                      AppText((students.value[idx]['full_name'] as String?) ?? '', variant: TextVariant.subheading, fontWeight: FontWeight.w600, fontSize: 14),
                     ],
                   ),
                 ),

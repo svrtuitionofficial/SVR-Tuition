@@ -60,28 +60,17 @@ class ToastHost extends ConsumerWidget {
     final items = ref.watch(toastItemsProvider);
     if (items.isEmpty) return const SizedBox.shrink();
     // Own layer: the entry animation never invalidates the screen behind it.
-    final insets = MediaQuery.paddingOf(context);
     return RepaintBoundary(
       child: Align(
         alignment: Alignment.topCenter,
         child: Padding(
-          // Side insets: a landscape cutout. Width cap: a toast is a sentence, not a 1280 dp banner.
-          padding: EdgeInsets.only(top: insets.top + Spacing.sm, left: insets.left + Spacing.lg, right: insets.right + Spacing.lg),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 560),
-            // Short windows (split screen, landscape phone, keyboard up): the stack is clipped to the window with
-            // the newest toast in view, instead of overflowing it. Never scrolls, so drags still reach the page.
-            child: SingleChildScrollView(
-              reverse: true,
-              physics: const NeverScrollableScrollPhysics(),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                spacing: Spacing.sm,
-                children: [
-                  for (final t in items) _ToastCard(key: ValueKey(t.id), item: t, onDismiss: () => ref.read(toastItemsProvider.notifier).dismiss(t.id)),
-                ],
-              ),
-            ),
+          padding: EdgeInsets.only(top: MediaQuery.paddingOf(context).top + Spacing.sm, left: Spacing.lg, right: Spacing.lg),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            spacing: Spacing.sm,
+            children: [
+              for (final t in items) _ToastCard(key: ValueKey(t.id), item: t, onDismiss: () => ref.read(toastItemsProvider.notifier).dismiss(t.id)),
+            ],
           ),
         ),
       ),
@@ -97,7 +86,7 @@ class _ToastCard extends HookConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final isDark = ref.watch(isDarkProvider);
-    final perf = ref.watch(perfProvider.select((p) => (motionScale: p.motionScale, shadows: p.shadows, lite: p.level == PerfLevel.lite)));
+    final perf = ref.watch(perfProvider.select((p) => (motionScale: p.motionScale, shadows: p.shadows)));
     final instant = useReducedMotion() || perf.motionScale == 0;
     final controller = useAnimationController(duration: Duration(milliseconds: (420 * perf.motionScale).round()), initialValue: instant ? 1 : 0);
     useEffect(() {
@@ -117,47 +106,47 @@ class _ToastCard extends HookConsumerWidget {
       ToastKind.info => LucideIcons.info,
     };
 
-    final card = Transform.translate(
-      offset: Offset(0, -20 * (1 - t)),
-      child: Container(
-        padding: const EdgeInsets.only(left: Spacing.md, top: Spacing.xs, bottom: Spacing.xs),
-        decoration: BoxDecoration(
-          color: bg,
-          border: Border.all(color: border),
-          borderRadius: BorderRadius.circular(Radii.lg),
-          boxShadow: perf.shadows ? Shadows.raised : null,
-        ),
-        child: Row(
-          spacing: Spacing.md,
-          children: [
-            Icon(icon, size: 20, color: fg),
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: Spacing.sm),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    // Capped: an error passed straight through (a stack trace, an HTML page) must not cover the screen.
-                    AppText(item.title, variant: TextVariant.label, color: fg, maxLines: 3),
-                    if (item.description != null) AppText(item.description!, variant: TextVariant.small, color: fg.withValues(alpha: 0.85), maxLines: 4),
-                  ],
+    return Semantics(
+      liveRegion: true,
+      child: Opacity(
+        opacity: t.clamp(0, 1),
+        child: Transform.translate(
+          offset: Offset(0, -20 * (1 - t)),
+          child: Container(
+            padding: const EdgeInsets.all(Spacing.md),
+            decoration: BoxDecoration(
+              color: bg,
+              border: Border.all(color: border),
+              borderRadius: BorderRadius.circular(Radii.lg),
+              boxShadow: perf.shadows ? Shadows.raised : null,
+            ),
+            child: Row(
+              spacing: Spacing.md,
+              children: [
+                Icon(icon, size: 20, color: fg),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      AppText(item.title, variant: TextVariant.label, color: fg),
+                      if (item.description != null) AppText(item.description!, variant: TextVariant.small, color: fg.withValues(alpha: 0.85)),
+                    ],
+                  ),
                 ),
-              ),
+                Semantics(
+                  button: true,
+                  label: 'Dismiss',
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: onDismiss,
+                    child: Padding(padding: const EdgeInsets.all(6), child: Icon(LucideIcons.x, size: 16, color: fg)),
+                  ),
+                ),
+              ],
             ),
-            Semantics(
-              button: true,
-              label: 'Dismiss',
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: onDismiss,
-                child: SizedBox(width: 44, height: 44, child: Center(child: Icon(LucideIcons.x, size: 16, color: fg))),
-              ),
-            ),
-          ],
+          ),
         ),
       ),
     );
-    // Lite: slide only. The fade is an offscreen layer for the whole card on every frame of the entrance.
-    return Semantics(liveRegion: true, child: perf.lite || t >= 1 ? card : Opacity(opacity: t.clamp(0, 1), child: card));
   }
 }

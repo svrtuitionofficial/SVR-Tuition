@@ -1,7 +1,6 @@
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
@@ -70,12 +69,6 @@ class MessageBubble extends ConsumerWidget {
   /// When set (tutor chat), long-pressing any message offers "Delete for everyone".
   final void Function(ChatMessage)? onDeleteForEveryone;
 
-  /// Swipe right or long-press → reply. Null when the user may not send.
-  final void Function(ChatMessage)? onReply;
-
-  /// The quoted message resolved from the loaded thread; null with a [ChatMessage.replyToId] = not loaded.
-  final ChatMessage? replyTo;
-
   const MessageBubble({
     super.key,
     required this.message,
@@ -88,8 +81,6 @@ class MessageBubble extends ConsumerWidget {
     required this.onRetry,
     required this.onDiscard,
     this.onDeleteForEveryone,
-    this.onReply,
-    this.replyTo,
   });
 
   @override
@@ -109,9 +100,7 @@ class MessageBubble extends ConsumerWidget {
         ? LucideIcons.checkCheck
         : LucideIcons.check;
     final deleted = m.deletedAt != null && m.deletedAt!.isNotEmpty;
-    final settled = !deleted && !m.isPending && !m.isFailed;
-    final canDelete = onDeleteForEveryone != null && settled;
-    final canReply = onReply != null && settled;
+    final canDelete = onDeleteForEveryone != null && !deleted && !m.isPending && !m.isFailed;
 
     Future<void> askDelete() async {
       final ok = await confirm(
@@ -122,31 +111,6 @@ class MessageBubble extends ConsumerWidget {
         destructive: true,
       );
       if (ok) onDeleteForEveryone?.call(m);
-    }
-
-    // Reply only → act straight away; with delete too (tutor) → a small action sheet.
-    Future<void> longPress() async {
-      haptics.mediumClick();
-      if (!canDelete) {
-        onReply!(m);
-        return;
-      }
-      final action = await showAppSheet<String>(
-        context,
-        scroll: false,
-        builder: (ctx) => Column(
-          mainAxisSize: MainAxisSize.min,
-          spacing: Spacing.sm,
-          children: [
-            if (canReply)
-              ListRow(title: 'Reply', chevron: false, left: const Icon(LucideIcons.reply, size: 18, color: kChatAccent), onTap: () => Navigator.of(ctx).pop('reply')),
-            ListRow(title: 'Delete for everyone', chevron: false, left: Icon(LucideIcons.trash2, size: 18, color: c.destructive), onTap: () => Navigator.of(ctx).pop('delete')),
-          ],
-        ),
-      );
-      if (!context.mounted) return;
-      if (action == 'reply') onReply?.call(m);
-      if (action == 'delete') await askDelete();
     }
 
     final bubbleText = TextStyle(fontSize: 13.5, height: 19 / 13.5, fontWeight: FontWeight.w400, color: mine ? Palette.white : c.foreground);
@@ -179,22 +143,25 @@ class MessageBubble extends ConsumerWidget {
     Widget withMeta(Widget content) => Wrap(alignment: WrapAlignment.end, crossAxisAlignment: WrapCrossAlignment.end, spacing: 8, runSpacing: 2, children: [content, meta]);
 
     final bubble = Semantics(
-      hint: canDelete ? 'Long press for message actions' : (canReply ? 'Swipe right or long press to reply' : null),
-      customSemanticsActions: canReply ? {const CustomSemanticsAction(label: 'Reply'): () => onReply!(m)} : null,
+      hint: canDelete ? 'Long press to delete for everyone' : null,
       child: RawGestureDetector(
         // RN `delayLongPress={350}`.
-        gestures: canDelete || canReply
+        gestures: canDelete
             ? {
                 LongPressGestureRecognizer: GestureRecognizerFactoryWithHandlers<LongPressGestureRecognizer>(
                   () => LongPressGestureRecognizer(duration: const Duration(milliseconds: 350)),
-                  (r) => r.onLongPress = longPress,
+                  (r) => r.onLongPress = () {
+                    haptics.mediumClick();
+                    askDelete();
+                  },
                 ),
               }
             : const {},
         child: Opacity(
           opacity: m.isPending ? 0.78 : 1,
           child: Container(
-            constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * 0.78),
+            // Capped so a bubble on a landscape tablet stays a readable line length (phones never reach the cap).
+            constraints: BoxConstraints(maxWidth: (MediaQuery.sizeOf(context).width * 0.78).clamp(0.0, 620.0)),
             padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
             decoration: mine
                 ? BoxDecoration(
@@ -225,8 +192,6 @@ class MessageBubble extends ConsumerWidget {
                       style: const TextStyle(fontSize: 9.5, fontWeight: FontWeight.w800, letterSpacing: 0.2, color: kChatAccent),
                     ),
                   ),
-
-                if (m.replyToId != null && !deleted) _quote(c, isDark),
 
                 if (deleted)
                   withMeta(
@@ -297,69 +262,26 @@ class MessageBubble extends ConsumerWidget {
       ),
     );
 
-    return _SwipeToReply(
-      onReply: canReply ? () => onReply!(m) : null,
-      iconBg: isDark ? const Color.fromRGBO(255, 255, 255, 0.08) : Palette.slate[100]!,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 3.5),
-        child: Row(
-          mainAxisAlignment: mine ? MainAxisAlignment.end : MainAxisAlignment.start,
-          crossAxisAlignment: CrossAxisAlignment.end,
-          spacing: 6,
-          children: [
-            // Peer avatar on incoming messages
-            if (!mine)
-              Semantics(
-                button: true,
-                child: GestureDetector(
-                  onTap: onOpenProfile,
-                  child: Padding(
-                    padding: const EdgeInsets.only(bottom: 2),
-                    child: Avatar(name: peer.name, email: peer.email, size: 30),
-                  ),
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 3.5),
+      child: Row(
+        mainAxisAlignment: mine ? MainAxisAlignment.end : MainAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.end,
+        spacing: 6,
+        children: [
+          // Peer avatar on incoming messages
+          if (!mine)
+            Semantics(
+              button: true,
+              child: GestureDetector(
+                onTap: onOpenProfile,
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 2),
+                  child: Avatar(name: peer.name, email: peer.email, size: 30),
                 ),
               ),
-            Flexible(child: bubble),
-          ],
-        ),
-      ),
-    );
-  }
-
-  /// Compact quote of the replied-to message (no tap action).
-  Widget _quote(ThemeColors c, bool isDark) {
-    final r = replyTo;
-    final gone = r != null && (r.deletedAt ?? '').isNotEmpty;
-    return Container(
-      margin: const EdgeInsets.only(bottom: 2),
-      padding: const EdgeInsets.fromLTRB(8, 4, 8, 5),
-      decoration: BoxDecoration(
-        color: mine
-            ? const Color.fromRGBO(255, 255, 255, 0.16)
-            : isDark
-            ? const Color.fromRGBO(99, 102, 241, 0.14)
-            : const Color(0xffeef2ff),
-        border: Border(left: BorderSide(color: mine ? Palette.white : kChatAccent, width: 3)),
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        spacing: 1,
-        children: [
-          if (r != null)
-            Text(
-              chatSenderLabel(r, peer),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800, color: mine ? Palette.white : kChatAccent),
             ),
-          Text(
-            r == null ? 'Original message not loaded' : (gone ? 'Deleted message' : chatSnippet(r)),
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: 12, height: 16 / 12, fontStyle: r == null || gone ? FontStyle.italic : null, color: mine ? _white75 : c.mutedForeground),
-          ),
+          Flexible(child: bubble),
         ],
       ),
     );
@@ -370,12 +292,10 @@ class MessageBubble extends ConsumerWidget {
     child: GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
-      // Retry is what a parent on a weak signal reaches for: a full-height tap area, not an 11 dp line of text.
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(minHeight: kTouchTarget - 8, minWidth: kTouchTarget),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 2),
         child: Row(
           mainAxisSize: MainAxisSize.min,
-          mainAxisAlignment: MainAxisAlignment.center,
           spacing: 4,
           children: [
             Icon(icon, size: 11, color: color),
@@ -521,93 +441,6 @@ class MessageBubble extends ConsumerWidget {
             ],
           ),
         ),
-      ),
-    );
-  }
-}
-
-/// Swipe a bubble right to reply: the row follows the finger (capped), a reply icon fades in behind it,
-/// one selection haptic at the threshold, and it snaps back on release. Only this row repaints; the
-/// controller is created on the first drag, so idle rows hold no ticker.
-class _SwipeToReply extends StatefulWidget {
-  final Widget child;
-  final VoidCallback? onReply;
-  final Color iconBg;
-  const _SwipeToReply({required this.child, required this.onReply, required this.iconBg});
-
-  @override
-  State<_SwipeToReply> createState() => _SwipeToReplyState();
-}
-
-class _SwipeToReplyState extends State<_SwipeToReply> with SingleTickerProviderStateMixin {
-  static const _max = 72.0;
-  static const _trigger = 52.0;
-  AnimationController? _ctrl;
-  var _armed = false;
-
-  void _start(DragStartDetails _) {
-    if (_ctrl == null) setState(() => _ctrl = AnimationController(vsync: this, upperBound: _max));
-    _ctrl!.stop();
-  }
-
-  void _update(DragUpdateDetails d) {
-    final c = _ctrl!;
-    c.value += d.primaryDelta ?? 0;
-    final armed = c.value >= _trigger;
-    if (armed && !_armed) haptics.selection();
-    _armed = armed;
-  }
-
-  void _end([Object? _]) {
-    final c = _ctrl;
-    if (c == null) return;
-    if (_armed) widget.onReply?.call();
-    _armed = false;
-    c.animateBack(0, duration: Duration(milliseconds: (180 * perfBudget.motionScale).round()), curve: Curves.easeOutCubic);
-  }
-
-  @override
-  void dispose() {
-    _ctrl?.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final on = widget.onReply != null;
-    return GestureDetector(
-      onHorizontalDragStart: on ? _start : null,
-      onHorizontalDragUpdate: on ? _update : null,
-      onHorizontalDragEnd: on ? _end : null,
-      onHorizontalDragCancel: on ? _end : null,
-      child: AnimatedBuilder(
-        animation: _ctrl ?? kAlwaysDismissedAnimation,
-        child: widget.child,
-        builder: (context, child) {
-          final dx = _ctrl?.value ?? 0;
-          return Stack(
-            clipBehavior: Clip.none,
-            children: [
-              Positioned(
-                left: 4,
-                top: 0,
-                bottom: 0,
-                child: Opacity(
-                  opacity: (dx / _trigger).clamp(0.0, 1.0),
-                  child: Center(
-                    child: Container(
-                      width: 28,
-                      height: 28,
-                      decoration: BoxDecoration(color: widget.iconBg, shape: BoxShape.circle),
-                      child: const Icon(LucideIcons.reply, size: 14, color: kChatAccent),
-                    ),
-                  ),
-                ),
-              ),
-              Transform.translate(offset: Offset(dx, 0), child: child),
-            ],
-          );
-        },
       ),
     );
   }

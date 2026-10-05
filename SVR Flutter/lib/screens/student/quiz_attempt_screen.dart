@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:go_router/go_router.dart';
@@ -16,7 +15,6 @@ import '../../lib/haptics.dart';
 import '../../models/json_helpers.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
-import '../shared/doubts_screen.dart' show AskDoubtButton;
 
 /// One MCQ of a student quiz attempt.
 class QuizQuestion {
@@ -90,12 +88,9 @@ class StudentQuizAttemptScreen extends HookConsumerWidget {
     final toast = ref.read(toastProvider);
     final quiz = useState<_OpenQuiz?>(null);
     final error = useState<Object?>(null);
-    // Plain notifiers, not useState: choosing an option, flagging or moving to another question repaints the
-    // widgets that show that one value (the option list, one navigator chip, the counter) — never this
-    // screen with its navigator of up to a hundred chips.
-    final answers = useValueNotifier<List<int?>>(const []);
-    final flagged = useValueNotifier<List<int>>(const []);
-    final index = useValueNotifier(0);
+    final answers = useState<List<int?>>(const []);
+    final flagged = useState<List<int>>(const []);
+    final index = useState(0);
     // A plain notifier, not useState: the 1 Hz tick must repaint only the timer text, not the whole screen.
     final remaining = useValueNotifier<int?>(null);
     final submitting = useState(false);
@@ -127,19 +122,9 @@ class StudentQuizAttemptScreen extends HookConsumerWidget {
       }
       final draft = await Storage.getJSON<Map<String, dynamic>?>(_draftKey(id), null);
       if (!context.mounted) return;
-      final n = q.questions.length;
       final draftAnswers = draft?['answers'] is List ? (draft!['answers'] as List).map(asInt).toList() : null;
-      // This phone's draft first; without one (another phone, cleared storage) the answers the server
-      // autosaved for this attempt; else a blank sheet.
-      final saved = q.answers;
-      answers.value = draftAnswers != null && draftAnswers.length == n
-          ? draftAnswers
-          : saved != null && saved.length == n
-              ? saved
-              : List<int?>.filled(n, null);
+      answers.value = draftAnswers != null && draftAnswers.length == q.questions.length ? draftAnswers : List<int?>.filled(q.questions.length, null);
       flagged.value = draft?['flagged'] is List ? (draft!['flagged'] as List).map(asInt).whereType<int>().toList() : const [];
-      // Back on the question the student was reading when the app was left or killed.
-      index.value = n == 0 ? 0 : (asInt(draft?['index']) ?? 0).clamp(0, n - 1);
       quiz.value = q;
     }, [id]);
     useEffect(() {
@@ -149,59 +134,25 @@ class StudentQuizAttemptScreen extends HookConsumerWidget {
 
     final attempting = quiz.value != null && quiz.value!.submittedAt == null;
 
-    // Autosave, debounced. Answers survive app kills (draft on this phone, 400 ms after the last tap); the
-    // server copy (1.5 s) lets the "time ended" auto-submit grade what was picked so far, and the server-side
-    // started_at keeps the clock honest. Leaving the screen or the app writes whatever is still pending at once.
+    // Answers survive app kills; the server-side started_at keeps the clock honest.
+    useEffect(() {
+      if (attempting) Storage.setJSON(_draftKey(id), {'answers': answers.value, 'flagged': flagged.value});
+      return null;
+    }, [attempting, answers.value, flagged.value, id]);
+
+    // Mirror answers to the server (debounced) so the tutor's "time ended" auto-submit grades what was picked so far.
+    final dirty = useRef(false);
     useEffect(() {
       if (!attempting) return null;
-      Timer? local, remote;
-      bool live() => quiz.value?.submittedAt == null;
-      void writeDraft() {
-        if (live()) Storage.setJSON(_draftKey(id), {'answers': answers.value, 'flagged': flagged.value, 'index': index.value});
+      if (!dirty.value) {
+        dirty.value = true; // skip the initial hydrate
+        return null;
       }
-
-      void sendAnswers() {
-        if (live()) supabase.rpc('student_quiz_save', params: {'p_quiz_id': id, 'p_answers': answers.value}).then((_) {}, onError: (_) {});
-      }
-
-      void onEdit() {
-        local?.cancel();
-        local = Timer(const Duration(milliseconds: 400), writeDraft);
-      }
-
-      void onAnswer() {
-        onEdit();
-        remote?.cancel();
-        remote = Timer(const Duration(milliseconds: 1500), sendAnswers);
-      }
-
-      void flush() {
-        if (local?.isActive ?? false) {
-          local!.cancel();
-          writeDraft();
-        }
-        if (remote?.isActive ?? false) {
-          remote!.cancel();
-          sendAnswers();
-        }
-      }
-
-      answers.addListener(onAnswer);
-      flagged.addListener(onEdit);
-      index.addListener(onEdit);
-      final lifecycle = AppLifecycleListener(
-        onStateChange: (s) {
-          if (s == AppLifecycleState.hidden || s == AppLifecycleState.paused) flush();
-        },
-      );
-      return () {
-        answers.removeListener(onAnswer);
-        flagged.removeListener(onEdit);
-        index.removeListener(onEdit);
-        lifecycle.dispose();
-        flush();
-      };
-    }, [attempting, id]);
+      final t = Timer(const Duration(milliseconds: 1500), () {
+        supabase.rpc('student_quiz_save', params: {'p_quiz_id': id, 'p_answers': answers.value}).then((_) {}, onError: (_) {});
+      });
+      return t.cancel;
+    }, [attempting, answers.value, id]);
 
     useEffect(() {
       final q = quiz.value;
@@ -246,7 +197,7 @@ class StudentQuizAttemptScreen extends HookConsumerWidget {
       } finally {
         if (context.mounted) submitting.value = false;
       }
-    }, [quiz.value]);
+    }, [quiz.value, answers.value]);
     submitRef.value = submit;
 
     Future<bool> confirmLeave() async {
@@ -273,8 +224,6 @@ class StudentQuizAttemptScreen extends HookConsumerWidget {
     }
 
     void toggleFlag(int qi) => flagged.value = flagged.value.contains(qi) ? flagged.value.where((x) => x != qi).toList() : [...flagged.value, qi];
-
-    void clear(int qi) => answers.value = [for (var i = 0; i < answers.value.length; i++) i == qi ? null : answers.value[i]];
 
     Future<void> onSubmit() async {
       final unanswered = answers.value.where((a) => a == null).length;
@@ -356,13 +305,6 @@ class StudentQuizAttemptScreen extends HookConsumerWidget {
                 ],
               ),
             ),
-            if (correct < q.questions.length)
-              AppButton(
-                title: 'Review in mistake notebook',
-                variant: ButtonVariant.outline,
-                onPressed: () => context.push('/student/mistakes'),
-                icon: Icon(LucideIcons.notebookPen, size: 16, color: c.foreground),
-              ),
             for (var qi = 0; qi < reviewWindow.visible.length; qi++)
               () {
                 final question = q.questions[qi];
@@ -414,10 +356,6 @@ class StudentQuizAttemptScreen extends HookConsumerWidget {
                           decoration: BoxDecoration(color: c.surface, borderRadius: BorderRadius.circular(Radii.md)),
                           child: AppText(question.explanation!, variant: TextVariant.small, tone: TextTone.muted),
                         ),
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: AskDoubtButton(question: 'Q${qi + 1}: ${question.prompt}', reference: "Quiz '${q.title}', question ${qi + 1}"),
-                      ),
                     ],
                   ),
                 );
@@ -440,14 +378,19 @@ class StudentQuizAttemptScreen extends HookConsumerWidget {
         ),
       );
     }
+    final question = q.questions[index.value];
+    final answeredCount = answers.value.where((a) => a != null).length;
+    final last = index.value == q.questions.length - 1;
+    final isFlagged = flagged.value.contains(index.value);
+    final current = index.value < answers.value.length ? answers.value[index.value] : null;
+
     return shell(
       AppScreen(
         child: column([
-          // Only this bar rebuilds each second; the answered count is passed through as `child` and follows
-          // the answers on its own.
+          // Only this bar rebuilds each second; the answered count is passed through as `child`.
           ValueListenableBuilder<int?>(
             valueListenable: remaining,
-            child: QuizAnsweredCount(answers: answers, total: q.questions.length),
+            child: AppText('$answeredCount/${q.questions.length} answered', variant: TextVariant.small, tone: TextTone.muted, maxLines: 1),
             builder: (_, r, trailing) {
               final low = r != null && r < 60000;
               return timerBar(
@@ -458,182 +401,89 @@ class StudentQuizAttemptScreen extends HookConsumerWidget {
               );
             },
           ),
-          QuizNavigator(total: q.questions.length, index: index, answers: answers, flagged: flagged),
-          QuizCurrentQuestion(questions: q.questions, index: index, answers: answers, flagged: flagged, onChoose: choose, onToggleFlag: toggleFlag, onClear: clear),
-          QuizAttemptActions(index: index, total: q.questions.length, submitting: submitting.value, onSubmit: onSubmit),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (var i = 0; i < q.questions.length; i++)
+                () {
+                  final isCurrent = i == index.value;
+                  final answered = i < answers.value.length && answers.value[i] != null;
+                  final flag = flagged.value.contains(i);
+                  return Semantics(
+                    button: true,
+                    label: 'Question ${i + 1}${answered ? ', answered' : ''}${flag ? ', flagged' : ''}',
+                    child: Material(
+                      color: Colors.transparent,
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(Radii.sm),
+                        onTap: () => index.value = i,
+                        child: Ink(
+                          width: 38,
+                          height: 38,
+                          decoration: BoxDecoration(
+                            color: answered ? (isDark ? const Color.fromRGBO(139, 92, 246, 0.25) : Palette.violet[100]) : c.surface,
+                            border: Border.all(
+                              color: isCurrent
+                                  ? Palette.violet[600]!
+                                  : flag
+                                      ? Palette.amber[500]!
+                                      : c.border,
+                              width: isCurrent ? 2 : 1,
+                            ),
+                            borderRadius: BorderRadius.circular(Radii.sm),
+                          ),
+                          child: Center(child: AppText('${i + 1}', variant: TextVariant.small, fontWeight: FontWeight.w700)),
+                        ),
+                      ),
+                    ),
+                  );
+                }(),
+            ],
+          ),
+          QuizQuestionCard(
+            question: question,
+            index: index.value,
+            total: q.questions.length,
+            selected: current,
+            flagged: isFlagged,
+            onChoose: (oi) => choose(index.value, oi),
+            onToggleFlag: () => toggleFlag(index.value),
+            onClear: () => answers.value = [for (var i = 0; i < answers.value.length; i++) i == index.value ? null : answers.value[i]],
+          ),
+          Row(
+            spacing: Spacing.sm,
+            children: [
+              Expanded(
+                child: AppButton(
+                  title: 'Prev',
+                  variant: ButtonVariant.outline,
+                  onPressed: () => index.value = index.value - 1 < 0 ? 0 : index.value - 1,
+                  disabled: index.value == 0,
+                  icon: Icon(LucideIcons.chevronLeft, size: 16, color: c.foreground),
+                ),
+              ),
+              Expanded(
+                child: last
+                    ? AppButton(
+                        title: submitting.value ? 'Submitting…' : 'Submit',
+                        onPressed: onSubmit,
+                        loading: submitting.value,
+                        disabled: submitting.value,
+                        color: Palette.violet[600],
+                        icon: const Icon(LucideIcons.send, size: 16, color: Palette.white),
+                      )
+                    : AppButton(
+                        title: 'Next',
+                        onPressed: () => index.value = index.value + 1 > q.questions.length - 1 ? q.questions.length - 1 : index.value + 1,
+                        rightIcon: const Icon(LucideIcons.chevronRight, size: 16, color: Palette.white),
+                      ),
+              ),
+            ],
+          ),
+          if (!last) AppButton(title: submitting.value ? 'Submitting…' : 'Submit now', variant: ButtonVariant.outline, onPressed: onSubmit, loading: submitting.value, disabled: submitting.value),
         ]),
       ),
-    );
-  }
-}
-
-/// "12/40 answered" in the timer bar: the only thing on the bar that follows the answers.
-class QuizAnsweredCount extends HookWidget {
-  final ValueListenable<List<int?>> answers;
-  final int total;
-  const QuizAnsweredCount({super.key, required this.answers, required this.total});
-
-  @override
-  Widget build(BuildContext context) {
-    final n = useListenableSelector(answers, () => answers.value.where((a) => a != null).length);
-    return AppText('$n/$total answered', variant: TextVariant.small, tone: TextTone.muted, maxLines: 1);
-  }
-}
-
-/// The question grid. Each chip listens for its own three facts (current, answered, flagged), so answering
-/// a question or moving on repaints one or two chips out of a hundred — not the grid, not the screen.
-class QuizNavigator extends ConsumerWidget {
-  final int total;
-  final ValueNotifier<int> index;
-  final ValueListenable<List<int?>> answers;
-  final ValueListenable<List<int>> flagged;
-  const QuizNavigator({super.key, required this.total, required this.index, required this.answers, required this.flagged});
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final c = ref.watch(colorsProvider);
-    final isDark = ref.watch(isDarkProvider);
-    return RepaintBoundary(
-      child: Wrap(
-        spacing: 6,
-        runSpacing: 6,
-        children: [for (var i = 0; i < total; i++) _NavChip(i: i, index: index, answers: answers, flagged: flagged, c: c, isDark: isDark)],
-      ),
-    );
-  }
-}
-
-class _NavChip extends HookWidget {
-  final int i;
-  final ValueNotifier<int> index;
-  final ValueListenable<List<int?>> answers;
-  final ValueListenable<List<int>> flagged;
-  final ThemeColors c;
-  final bool isDark;
-  const _NavChip({required this.i, required this.index, required this.answers, required this.flagged, required this.c, required this.isDark});
-
-  @override
-  Widget build(BuildContext context) {
-    final isCurrent = useListenableSelector(index, () => index.value == i);
-    final answered = useListenableSelector(answers, () => i < answers.value.length && answers.value[i] != null);
-    final flag = useListenableSelector(flagged, () => flagged.value.contains(i));
-    return Semantics(
-      button: true,
-      selected: isCurrent,
-      label: 'Question ${i + 1}${answered ? ', answered' : ''}${flag ? ', flagged' : ''}',
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(Radii.sm),
-          onTap: () => index.value = i,
-          child: Ink(
-            width: 38,
-            height: 38,
-            decoration: BoxDecoration(
-              color: answered ? (isDark ? const Color.fromRGBO(139, 92, 246, 0.25) : Palette.violet[100]) : c.surface,
-              border: Border.all(
-                color: isCurrent
-                    ? Palette.violet[600]!
-                    : flag
-                        ? Palette.amber[500]!
-                        : c.border,
-                width: isCurrent ? 2 : 1,
-              ),
-              borderRadius: BorderRadius.circular(Radii.sm),
-            ),
-            // The label above already says "Question 12, answered"; the bare number would be read again.
-            child: ExcludeSemantics(child: Center(child: AppText('${i + 1}', variant: TextVariant.small, fontWeight: FontWeight.w700, maxLines: 1))),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// The question on screen: follows the current index, and of the answers and flags only its own.
-class QuizCurrentQuestion extends HookWidget {
-  final List<QuizQuestion> questions;
-  final ValueListenable<int> index;
-  final ValueListenable<List<int?>> answers;
-  final ValueListenable<List<int>> flagged;
-  final void Function(int question, int option) onChoose;
-  final void Function(int question) onToggleFlag, onClear;
-  const QuizCurrentQuestion({super.key, required this.questions, required this.index, required this.answers, required this.flagged, required this.onChoose, required this.onToggleFlag, required this.onClear});
-
-  @override
-  Widget build(BuildContext context) {
-    final i = useValueListenable(index);
-    final selected = useListenableSelector(answers, () => i < answers.value.length ? answers.value[i] : null);
-    final isFlagged = useListenableSelector(flagged, () => flagged.value.contains(i));
-    // Keyed by question: the next one fades in (scaled by the device budget, instant with reduced motion).
-    return Reveal(
-      key: ValueKey(i),
-      from: 6,
-      scaleFrom: 1,
-      duration: 180,
-      child: QuizQuestionCard(
-        question: questions[i],
-        index: i,
-        total: questions.length,
-        selected: selected,
-        flagged: isFlagged,
-        onChoose: (oi) => onChoose(i, oi),
-        onToggleFlag: () => onToggleFlag(i),
-        onClear: () => onClear(i),
-      ),
-    );
-  }
-}
-
-/// Prev / Next (Submit on the last question) and "Submit now".
-class QuizAttemptActions extends HookConsumerWidget {
-  final ValueNotifier<int> index;
-  final int total;
-  final bool submitting;
-  final VoidCallback onSubmit;
-  const QuizAttemptActions({super.key, required this.index, required this.total, required this.submitting, required this.onSubmit});
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final c = ref.watch(colorsProvider);
-    final i = useValueListenable(index);
-    final last = i == total - 1;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: Spacing.md,
-      children: [
-        Row(
-          spacing: Spacing.sm,
-          children: [
-            Expanded(
-              child: AppButton(
-                title: 'Prev',
-                variant: ButtonVariant.outline,
-                onPressed: () => index.value = i - 1 < 0 ? 0 : i - 1,
-                disabled: i == 0,
-                icon: Icon(LucideIcons.chevronLeft, size: 16, color: c.foreground),
-              ),
-            ),
-            Expanded(
-              child: last
-                  ? AppButton(
-                      title: submitting ? 'Submitting…' : 'Submit',
-                      onPressed: onSubmit,
-                      loading: submitting,
-                      disabled: submitting,
-                      color: Palette.violet[600],
-                      icon: const Icon(LucideIcons.send, size: 16, color: Palette.white),
-                    )
-                  : AppButton(
-                      title: 'Next',
-                      onPressed: () => index.value = i + 1 > total - 1 ? total - 1 : i + 1,
-                      rightIcon: const Icon(LucideIcons.chevronRight, size: 16, color: Palette.white),
-                    ),
-            ),
-          ],
-        ),
-        if (!last) AppButton(title: submitting ? 'Submitting…' : 'Submit now', variant: ButtonVariant.outline, onPressed: onSubmit, loading: submitting, disabled: submitting),
-      ],
     );
   }
 }

@@ -1,23 +1,25 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
-import 'package:url_launcher/url_launcher.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show PostgresChangeEvent, PostgresChangePayload;
 
-import '../../components/announcements/announce_sheet.dart';
 import '../../components/payments/receipt_sheet.dart';
-import '../../components/payments/statement_reconcile_sheet.dart';
 import '../../core/api.dart';
 import '../../core/supabase.dart';
 import '../../hooks/use_async_data.dart';
 import '../../hooks/use_debounced.dart';
 import '../../hooks/use_layout.dart';
 import '../../hooks/use_windowed.dart';
-import '../../lib/csv_export.dart';
-import '../../lib/date_utils.dart' show formatRupees, monthNames;
-import '../../lib/fee_summary.dart' show isAwaitingApproval;
+import '../../lib/date_utils.dart' show formatDateIST, formatRupees, getTodayIST, monthNames;
+import '../../lib/haptics.dart';
+import '../../lib/isolates.dart';
 import '../../lib/payment_status.dart';
+import '../../lib/receipt.dart' show receiptNumberFor;
+import '../../lib/share.dart';
 import '../../lib/tuition_dues.dart';
 import '../../lib/upi_payment.dart';
 import '../../lib/whatsapp.dart';
@@ -25,10 +27,9 @@ import '../../models/payment.dart';
 import '../../models/profile.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
-import 'components/family_notify.dart';
-import 'payments/defaulters_view.dart';
 import 'payments/dunning_card.dart';
 import 'payments/fee_start_sheet.dart';
+import 'payments/finance_math.dart';
 import 'payments/ledger_row.dart';
 import 'payments/payments_common.dart';
 import 'payments/proof_preview_sheet.dart';
@@ -38,6 +39,8 @@ import 'payments/upi_config_sheet.dart';
 
 class _Data {
   final List<Payment> payments;
+
+  /// Every student (active and inactive), so old payments of a student who left still show a name.
   final List<Profile> students;
   const _Data({required this.payments, required this.students});
 
@@ -49,7 +52,48 @@ class _Data {
     );
   }
   // Raw payment rows keep legacy status strings ('confirmed') that the enum would fold away.
-  Map<String, dynamic> toJson() => {'payments': payments.map((p) => p.raw.isNotEmpty ? p.raw : p.toJson()).toList(), 'students': students.map((s) => s.toJson()).toList()};
+  Map<String, dynamic> toJson() => {
+    'payments': payments.map((p) => p.raw.isNotEmpty ? p.raw : p.toJson()).toList(),
+    'students': students.map((s) => s.toJson()).toList(),
+  };
+}
+
+// Top-level so the isolate closure captures only the rows.
+Future<List<Payment>> _parsePayments(List<Map<String, dynamic>> rows) => runHeavy(() => rows.map(Payment.fromJson).toList(), size: rows.length * 400);
+
+/// Payments the screen works with, newest first (paged 1000 at a time: PostgREST caps one response at 1000 rows):
+/// the previous and current fee year (the dues ledger spans both) plus every still-pending row of any year, so an
+/// old unverified proof is never hidden. Years before that are history: the CSV export and Finance read them.
+Future<List<Payment>> _fetchPayments(int year) async => _parsePayments(
+  await fetchAllRows(
+    () => supabase
+        .from('payments')
+        .select(adminPaymentColumns)
+        .or('year.gte.${year - 1},year.is.null,status.eq.pending')
+        .order('created_at', ascending: false)
+        .order('id'),
+  ),
+);
+
+/// Query parameter of the current route (null without a router, e.g. in tests).
+String? _queryParam(BuildContext context, String key) {
+  try {
+    return GoRouterState.of(context).uri.queryParameters[key];
+  } catch (_) {
+    return null;
+  }
+}
+
+Map<String, dynamic> _rawOf(Payment p) => p.raw.isNotEmpty ? p.raw : p.toJson();
+
+/// A payment that has a real fee amount (not a ₹0 waiver).
+bool _isRealPaid(Payment p) => isPaidLikePaymentStatus(rawStatus(p)) && p.amount > 0 && !isExemptPaymentRecord(_rawOf(p));
+
+/// Awaiting the admin: a pending row the family backed with a screenshot or UTR, or a staff entry nobody verified.
+bool _awaitingVerification(Payment p) {
+  final st = rawStatus(p);
+  if (isPendingPaymentStatus(st)) return nz(p.proofUrl) || nz(p.transactionId);
+  return isPaidLikePaymentStatus(st) && nz(p.paidBy) && p.paidBy != p.studentId && !nz(p.verifiedBy) && !nz(p.waivedAt);
 }
 
 /// Port of `screens/admin/PaymentsScreen.tsx` (admin "Payments" tab; body only, the shell supplies the header).
@@ -60,29 +104,20 @@ class AdminPaymentsScreen extends HookConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final c = ref.watch(colorsProvider);
     final toast = ref.read(toastProvider);
+    final now = DateTime.now();
+    final year = now.year;
 
     final data = useAsyncData<_Data>(
       () async {
-        // ponytail: the dues ledger and "Total Collected" need every payment; a server-side dues summary (RPC)
-        // would let this page. Until then: only the columns the views read, and active students straight from
-        // profiles (admin RLS) instead of a Vercel round trip returning `*` for every student.
-        // Paged 1000 at a time: PostgREST's max-rows cut the unpaged ledger off at 1000 payments.
-        final results = await Future.wait<List<Map<String, dynamic>>>([
-          fetchAllPages((from, to) => supabase.from('payments').select(adminPaymentColumns).order('created_at', ascending: false).order('id').range(from, to)),
-          fetchAllPages(
-            (from, to) => supabase
-                .from('profiles')
-                .select('id, email, full_name, role, is_active, phone, father_name, father_phone, mother_name, mother_phone, avatar_url, created_at')
-                .eq('role', 'student')
-                .eq('is_active', true)
-                .order('created_at', ascending: false)
-                .order('id')
-                .range(from, to),
-          ),
-        ]);
-        return _Data(payments: results[0].map(Payment.fromJson).toList(), students: results[1].map(Profile.fromJson).toList());
+        final results = await Future.wait<Object?>([_fetchPayments(year), api<Map<String, dynamic>?>('/api/admin/users?role=student')]);
+        final users = results[1] as Map<String, dynamic>?;
+        if (users?['error'] != null) throw Exception(users!['error'].toString());
+        return _Data(
+          payments: results[0] as List<Payment>,
+          students: ((users?['data'] as List?) ?? const []).map((e) => Profile.fromJson(Map<String, dynamic>.from(e as Map))).toList(),
+        );
       },
-      cacheKey: 'admin-payments-data',
+      cacheKey: 'admin-payments-data:v2',
       decode: _Data.fromJson,
       encode: (v) => v.toJson(),
     );
@@ -91,13 +126,19 @@ class AdminPaymentsScreen extends HookConsumerWidget {
     final searchCtl = useTextEditingController();
     final search = useDebouncedText(searchCtl);
     final layout = useLayout();
-    final statusFilter = useState('all');
-    final monthFilter = useState('all');
+    final ledgerFilter = useState('all'); // all | dues | cleared
+    final statusFilter = useState('all'); // records: all | paid | pending | failed | refunded | verify
+    final monthFilter = useState('all'); // all | 'y-m'
     final viewMode = useState('ledger');
     final exporting = useState(false);
     final sendingReminders = useState(false);
+    final ageFilter = useState<int?>(null);
+    final newProofs = useState(0);
+    final scrollCtl = useScrollController();
+    final today = getTodayIST();
     final verifying = useState<String?>(null);
     final upiAccounts = useState<List<UpiAccount>>(defaultUpiAccounts);
+    final upiState = useState('loading'); // loading | ok | missing | error
 
     useEffect(() {
       var active = true;
@@ -106,11 +147,15 @@ class AdminPaymentsScreen extends HookConsumerWidget {
           final row = await supabase.from('chat_settings').select('setting_value').eq('setting_key', upiConfigSettingKey).maybeSingle();
           final val = row?['setting_value'];
           final list = val is Map ? val['accounts'] : null;
-          if (active && list is List && list.isNotEmpty) {
+          if (!active) return;
+          if (list is List && list.isNotEmpty) {
             upiAccounts.value = list.map((a) => UpiAccount.fromJson(Map<String, dynamic>.from(a as Map))).toList();
+            upiState.value = 'ok';
+          } else {
+            upiState.value = 'missing';
           }
         } catch (_) {
-          // fallback
+          if (active) upiState.value = 'error';
         }
       }();
       return () => active = false;
@@ -118,12 +163,145 @@ class AdminPaymentsScreen extends HookConsumerWidget {
 
     final dun = useDunning();
 
+    // Global search (`?q=`) and the Finance cockpit's overdue ageing (`?age=`) deep links.
+    final qParam = _queryParam(context, 'q');
+    useEffect(() {
+      if (qParam != null && qParam.trim().isNotEmpty && searchCtl.text != qParam) searchCtl.text = qParam.trim();
+      return null;
+    }, [qParam]);
+    final ageParam = int.tryParse(_queryParam(context, 'age') ?? '');
+    useEffect(() {
+      if (ageParam != null && ageParam >= 0 && ageParam < ageBuckets.length) {
+        viewMode.value = 'records';
+        statusFilter.value = 'pending';
+        ageFilter.value = ageParam;
+      }
+      return null;
+    }, [ageParam]);
+    // Finance cockpit tiles: `?status=verify|paid|pending|failed|refunded` (transactions) and `?ledger=dues`.
+    final statusParam = _queryParam(context, 'status');
+    final ledgerParam = _queryParam(context, 'ledger');
+    useEffect(() {
+      if (const {'verify', 'paid', 'pending', 'failed', 'refunded'}.contains(statusParam)) {
+        viewMode.value = 'records';
+        ageFilter.value = null;
+        statusFilter.value = statusParam!;
+      } else if (ledgerParam == 'dues' || ledgerParam == 'cleared') {
+        viewMode.value = 'ledger';
+        ledgerFilter.value = ledgerParam!;
+      }
+      return null;
+    }, [statusParam, ledgerParam]);
+
+    final latest = useRef(data);
+    latest.value = data;
+
+    /// Re-read just these rows and patch them into the list (no full-ledger refetch, no frozen buttons).
+    Future<void> syncRows(Iterable<String> ids, {Iterable<String> deleted = const []}) async {
+      final want = ids.toSet().toList();
+      final gone = deleted.toSet();
+      final rows = <Map<String, dynamic>>[];
+      for (var i = 0; i < want.length; i += 200) {
+        rows.addAll(await supabase.from('payments').select(adminPaymentColumns).inFilter('id', want.sublist(i, i + 200 > want.length ? want.length : i + 200)));
+      }
+      final fresh = {for (final r in rows) '${r['id']}': Payment.fromJson(r)};
+      latest.value.setData((prev) {
+        if (prev == null) return prev;
+        final known = {for (final p in prev.payments) p.id};
+        final added = [
+          for (final p in fresh.values)
+            if (!known.contains(p.id)) p,
+        ]..sort((a, b) => (b.createdAt ?? '').compareTo(a.createdAt ?? ''));
+        return _Data(
+          payments: [
+            ...added,
+            for (final p in prev.payments)
+              if (!gone.contains(p.id)) fresh[p.id] ?? p,
+          ],
+          students: prev.students,
+        );
+      });
+    }
+
+    /// Patch one row locally right away (the server copy follows from [syncRows] / realtime).
+    void patchLocal(Payment p, Map<String, dynamic> changes) => data.setData((prev) {
+      if (prev == null) return prev;
+      final next = Payment.fromJson({..._rawOf(p), ...changes});
+      return _Data(payments: [for (final x in prev.payments) x.id == p.id ? next : x], students: prev.students);
+    });
+
+    Future<void> applyChange(PaymentChange? change) async {
+      if (change == null) return;
+      try {
+        await syncRows(change.upserted, deleted: change.deleted);
+      } catch (_) {
+        unawaited(data.refresh());
+      }
+    }
+
+    // Live proof queue: while mounted, payment changes re-read only the rows that changed (debounced), and a newly
+    // uploaded pending proof raises the banner.
+    useEffect(() {
+      final changed = <String>{};
+      final deleted = <String>{};
+      Timer? flush;
+      var alive = true;
+
+      Future<void> apply() async {
+        final ids = {...changed};
+        final gone = {...deleted};
+        changed.clear();
+        deleted.clear();
+        if (!alive) return;
+        try {
+          await syncRows(ids, deleted: gone);
+        } catch (_) {
+          // The next pull-to-refresh / resume refetch catches up.
+        }
+      }
+
+      void onChange(PostgresChangePayload p) {
+        if (p.eventType == PostgresChangeEvent.delete) {
+          final id = p.oldRecord['id'];
+          if (id != null) deleted.add('$id');
+        } else {
+          final rec = p.newRecord;
+          final id = rec['id'];
+          if (id == null) return;
+          changed.add('$id');
+          // A pending row that now carries a proof the screen has not seen yet = a new proof upload.
+          final had = latest.value.data?.payments.where((x) => x.id == '$id').firstOrNull;
+          if (isPendingPaymentStatus(rec['status']) && nz(rec['proof_url'] as String?) && !nz(had?.proofUrl)) {
+            newProofs.value++;
+            haptics.mediumClick();
+          }
+        }
+        flush?.cancel();
+        flush = Timer(const Duration(milliseconds: 600), apply);
+      }
+
+      final channel = supabase
+          .channel('admin-payments-live')
+          .onPostgresChanges(event: PostgresChangeEvent.all, schema: 'public', table: 'payments', callback: onChange)
+          .subscribe();
+      return () {
+        alive = false;
+        flush?.cancel();
+        supabase.removeChannel(channel);
+      };
+    }, const []);
+
     final d = data.data;
     final payments = d?.payments ?? const <Payment>[];
-    final students = d?.students ?? const <Profile>[];
-    final studentMap = useMemoized(() => {for (final s in students) s.id: s}, [d]);
-    final now = DateTime.now();
-    final currentMonthNum = now.month;
+    final allStudents = d?.students ?? const <Profile>[];
+    final students = useMemoized(
+      () => [
+        for (final s in allStudents)
+          if (s.isActive) s,
+      ],
+      [d],
+    );
+    final studentMap = useMemoized(() => {for (final s in allStudents) s.id: s}, [d]);
 
     final studentDuesList = useMemoized(() {
       // Bucket once (O(payments)) instead of scanning every payment per student (O(students × payments)).
@@ -133,104 +311,190 @@ class AdminPaymentsScreen extends HookConsumerWidget {
       }
       return students.map((s) {
         final sPayments = byStudent[s.id] ?? const <Payment>[];
-        return StudentDuesItem(student: s, payments: sPayments, dues: computeStudentDues(s.createdAt, sPayments.map((p) => p.raw).toList(), now.year));
-      }).toList()
-        ..sort((a, b) => b.dues.totalDuePaise - a.dues.totalDuePaise);
+        return StudentDuesItem(student: s, payments: sPayments, dues: computeDuesAcrossYears(s.createdAt, sPayments.map(_rawOf).toList(), year));
+      }).toList()..sort((a, b) => b.dues.totalDuePaise - a.dues.totalDuePaise);
     }, [d]);
+    final duesByStudent = useMemoized(() => {for (final i in studentDuesList) i.student.id: i}, [studentDuesList]);
 
     final stats = useMemoized(() {
-      final thisMonthPaid = payments.where((p) => isPaidLikePaymentStatus(rawStatus(p)) && p.month == now.month && p.year == now.year).fold<int>(0, (s, p) => s + p.amount);
-      final totalCollected = payments.where((p) => isPaidLikePaymentStatus(rawStatus(p))).fold<int>(0, (s, p) => s + p.amount);
+      final paid = payments.where(_isRealPaid);
+      final thisMonthPaid = paid.where((p) => p.month == now.month && p.year == year).fold<int>(0, (s, p) => s + p.amount);
+      final yearCollected = paid.where((p) => p.year == year).fold<int>(0, (s, p) => s + p.amount);
       final totalPendingDues = studentDuesList.fold<int>(0, (s, item) => s + item.dues.totalDuePaise);
       final studentsWithDues = studentDuesList.where((item) => item.dues.totalDuePaise > 0).length;
-      return (total: totalCollected, pending: totalPendingDues, month: thisMonthPaid, studentsWithDues: studentsWithDues);
+      final awaiting = payments.where(_awaitingVerification).toList();
+      return (
+        year: yearCollected,
+        pending: totalPendingDues,
+        month: thisMonthPaid,
+        studentsWithDues: studentsWithDues,
+        awaitingCount: awaiting.length,
+        awaitingAmount: awaiting.fold<int>(0, (s, p) => s + p.amount),
+      );
     }, [d, studentDuesList]);
 
+    bool matchesQuery(Profile? s, String q, [Payment? p]) {
+      if (q.isEmpty) return true;
+      if (s != null) {
+        if ((s.fullName ?? '').toLowerCase().contains(q) || s.email.toLowerCase().contains(q)) return true;
+        final digits = q.replaceAll(RegExp(r'\D'), '');
+        if (digits.length >= 4 && [s.phone, s.fatherPhone, s.motherPhone].any((ph) => (ph ?? '').replaceAll(RegExp(r'\D'), '').contains(digits))) return true;
+      }
+      if (p != null) {
+        if ((p.transactionId ?? '').toLowerCase().contains(q) || (p.referenceId ?? '').toLowerCase().contains(q)) return true;
+      }
+      return false;
+    }
+
     final filtered = useMemoized(() {
-      final q = search.toLowerCase();
+      final q = search.trim().toLowerCase();
       return payments.where((p) {
         final s = studentMap[p.studentId];
-        if (s == null) return false;
-        final matchesSearch = q.isEmpty || (s.fullName ?? '').toLowerCase().contains(q) || s.email.toLowerCase().contains(q);
-        final matchesStatus = statusFilter.value == 'all' || normalizePaymentStatus(rawStatus(p)) == statusFilter.value;
-        final matchesMonth = monthFilter.value == 'all'
-            ? true
-            : monthFilter.value == 'current'
-                ? p.month == currentMonthNum && p.year == now.year
-                : '${p.month}' == monthFilter.value;
-        return matchesSearch && matchesStatus && matchesMonth;
+        final st = rawStatus(p);
+        final matchesStatus = switch (statusFilter.value) {
+          'all' => true,
+          'verify' => _awaitingVerification(p),
+          final f => normalizePaymentStatus(st) == f,
+        };
+        final matchesMonth = monthFilter.value == 'all' || '${p.year}-${p.month}' == monthFilter.value;
+        final matchesAge = ageFilter.value == null || ageBucketOf(_rawOf(p), today) == ageFilter.value;
+        return matchesStatus && matchesMonth && matchesAge && matchesQuery(s, q, p);
       }).toList();
-    }, [d, studentMap, search, statusFilter.value, monthFilter.value]);
+    }, [d, studentMap, search, statusFilter.value, monthFilter.value, ageFilter.value]);
+
+    // Who is overdue, by ageing bucket, from the rows already in memory (no extra download).
+    final ageing = useMemoized(() => ageOverdue([for (final p in payments) _rawOf(p)], today), [d, today]);
 
     final filteredLedger = useMemoized(() {
-      final q = search.toLowerCase();
+      final q = search.trim().toLowerCase();
       return studentDuesList.where((item) {
-        final name = (item.student.fullName ?? '').toLowerCase();
-        final email = item.student.email.toLowerCase();
-        final matchesSearch = q.isEmpty || name.contains(q) || email.contains(q);
-        if (statusFilter.value == 'all') return matchesSearch;
-        if (statusFilter.value == 'pending') return matchesSearch && item.dues.totalDuePaise > 0;
-        if (statusFilter.value == 'paid') return matchesSearch && item.dues.totalDuePaise == 0;
-        return matchesSearch;
+        if (!matchesQuery(item.student, q) && !item.payments.any((p) => matchesQuery(null, q, p))) return false;
+        return switch (ledgerFilter.value) {
+          'dues' => item.dues.totalDuePaise > 0,
+          'cleared' => item.dues.totalDuePaise == 0,
+          _ => true,
+        };
       }).toList();
-    }, [studentDuesList, search, statusFilter.value]);
+    }, [studentDuesList, search, ledgerFilter.value]);
 
-    final defaulters = useMemoized(() {
-      final q = search.toLowerCase();
-      return studentDuesList.where((item) {
-        if (item.dues.totalDuePaise <= 0) return false;
-        return q.isEmpty || (item.student.fullName ?? '').toLowerCase().contains(q) || item.student.email.toLowerCase().contains(q);
-      }).toList();
-    }, [studentDuesList, search]);
+    final filteredTotal = useMemoized(() => filtered.fold<int>(0, (acc, p) => acc + (_isRealPaid(p) ? p.amount : 0)), [filtered]);
 
-    final awaiting = useMemoized(() => payments.where(isAwaitingApproval).toList(), [d]);
-
-    final filteredTotal = useMemoized(() => filtered.fold<int>(0, (acc, p) => acc + (isPaidLikePaymentStatus(rawStatus(p)) ? p.amount : 0)), [filtered]);
-
-    // Every student / every payment ever recorded: page them so low-RAM phones don't mount thousands of rows.
+    // Every student / every payment: page them so low-RAM phones don't mount thousands of rows.
     final ledger = useWindowed(filteredLedger);
     final records = useWindowed(filtered);
 
+    // Infinite scroll: mount the next window of rows as the end of the list nears (ShowMore stays as a fallback).
+    final active = viewMode.value == 'ledger'
+        ? (shown: ledger.visible.length, remaining: ledger.remaining, more: ledger.showMore)
+        : (shown: records.visible.length, remaining: records.remaining, more: records.showMore);
+    final activeRef = useRef(active);
+    activeRef.value = active;
+    useEffect(() {
+      var requestedAt = -1;
+      void onScroll() {
+        final a = activeRef.value;
+        if (a.remaining <= 0 || a.shown == requestedAt || !scrollCtl.hasClients || scrollCtl.position.extentAfter > 800) return;
+        requestedAt = a.shown;
+        a.more();
+      }
+
+      scrollCtl.addListener(onScroll);
+      return () => scrollCtl.removeListener(onScroll);
+    }, [scrollCtl]);
+
+    String nameOf(Profile? s) => s != null && nz(s.fullName) ? s.fullName! : (s != null && s.email.isNotEmpty ? s.email : 'Student');
+
+    /// The student's real monthly fee (latest non-zero paid amount), or null when they never paid one.
+    int? feeOf(String studentId) {
+      final item = duesByStudent[studentId];
+      if (item == null || !item.payments.any(_isRealPaid)) return null;
+      return item.dues.monthlyFeePaise;
+    }
+
     Future<void> openRecord({String? studentId, int? month, int? year, int? amountPaise}) async {
-      final changed = await showRecordPaymentSheet(context, students: students, studentId: studentId, month: month, year: year, amountPaise: amountPaise);
-      if (changed == true) await data.refetch();
+      final change = await showRecordPaymentSheet(
+        context,
+        students: students,
+        payments: payments,
+        studentId: studentId,
+        month: month,
+        year: year,
+        amountPaise: amountPaise,
+      );
+      await applyChange(change);
     }
 
     Future<void> openEdit(Payment p) async {
-      final changed = await showRecordPaymentSheet(context, students: students, editing: p);
-      if (changed == true) await data.refetch();
+      final change = await showRecordPaymentSheet(context, students: allStudents, payments: payments, editing: p);
+      await applyChange(change);
     }
 
     Future<bool> verify(Payment p, [String newStatus = 'paid']) async {
+      if (verifying.value != null) return false;
+      final s = studentMap[p.studentId];
+      final period = feePeriodLabel(p.month, p.year);
+      String? reason;
+      if (newStatus == 'failed') {
+        reason = await showRejectReasonSheet(context, studentName: nameOf(s), period: period);
+        if (reason == null) return false;
+      }
       verifying.value = p.id;
+      final nowIso = DateTime.now().toUtc().toIso8601String();
+      final adminUid = supabase.auth.currentUser?.id;
       try {
-        await setPaymentVerification(p, newStatus);
-        toast.success(newStatus == 'paid' ? 'Payment verified & marked paid!' : 'Payment marked as failed/rejected');
-        await data.refetch();
+        if (newStatus == 'paid' && isPaidLikePaymentStatus(rawStatus(p))) {
+          // A tutor / staff entry that is already paid only needs the admin's verification stamp; re-sending
+          // status 'paid' to the API changes nothing, which left the "Verify" button doing nothing.
+          await supabase.from('payments').update({'verified_by': adminUid, 'verified_at': nowIso, 'updated_at': nowIso}).eq('id', p.id);
+          patchLocal(p, {'verified_by': adminUid, 'verified_at': nowIso});
+        } else {
+          try {
+            // The server notifies the student + linked parents (with [reason] on a rejection).
+            await api<dynamic>(
+              '/api/payments/record',
+              method: 'PATCH',
+              body: {'paymentId': p.id, 'status': newStatus, 'reason': ?reason},
+              timeout: const Duration(seconds: 75),
+            );
+          } catch (apiErr) {
+            // Only an unreachable network justifies bypassing the API (a status change is idempotent). A 400/403/429
+            // means the write was rejected; writing straight to Supabase would skip event logging.
+            if (!isNetworkError(apiErr)) rethrow;
+            final update = <String, dynamic>{'status': newStatus, 'updated_at': nowIso, 'verified_by': adminUid, 'verified_at': nowIso};
+            if (newStatus == 'paid' && !nz(p.paidAt)) update['paid_at'] = nowIso;
+            await supabase.from('payments').update(update).eq('id', p.id);
+          }
+          patchLocal(p, {'status': newStatus, 'verified_by': adminUid, 'verified_at': nowIso, if (newStatus == 'paid' && !nz(p.paidAt)) 'paid_at': nowIso});
+        }
+        haptics.successPattern();
+        toast.success(
+          newStatus == 'paid' ? 'Verified · $period marked paid' : 'Payment rejected',
+          newStatus == 'paid' ? 'The family has been notified.' : 'The family has been told why.',
+        );
+        unawaited(syncRows([p.id]).catchError((_) {}));
         return true;
       } catch (err) {
         final msg = errorMessage(err, '');
         toast.error(msg.isNotEmpty ? msg : 'Failed to update payment verification');
         return false;
       } finally {
-        verifying.value = null;
+        if (context.mounted) verifying.value = null;
       }
     }
 
-    // The reminders quote a UPI id the parent must pay into: use the account the admin configured on this
-    // very screen, not the hard-coded fallback.
-    final upiAccount = useMemoized(
-      () => upiAccounts.value.where((a) => a.isDefault == true).firstOrNull ?? upiAccounts.value.firstOrNull,
-      [upiAccounts.value],
-    );
+    // The reminders quote a UPI id the parent must pay into: the account configured on this screen. Until one is
+    // saved the app default is used, and a banner says so (it used to fall back silently).
+    final upiAccount = useMemoized(() => upiAccounts.value.where((a) => a.isDefault == true).firstOrNull ?? upiAccounts.value.firstOrNull, [upiAccounts.value]);
     final upiId = upiAccount?.upiId.isNotEmpty == true ? upiAccount!.upiId : UpiConfig.merchantId;
     final upiName = upiAccount?.merchantName.isNotEmpty == true ? upiAccount!.merchantName : UpiConfig.merchantName;
 
     Future<void> remindOnWhatsApp(Payment p, Profile s) async {
-      final period = p.month != null ? '${monthNames[p.month! - 1]} ${p.year}' : '${p.year ?? 'this term'}';
-      final upi = generateUPILink(PaymentDetails(amount: p.amount / 100, studentId: s.id, studentName: studentLabel(s), description: period, note: upiReference(studentId: s.id, month: p.month, year: p.year)), upiAccount);
+      final period = feePeriodLabel(p.month, p.year);
+      // No upi:// link: WhatsApp does not make it tappable, so it only cluttered the message.
       final text =
-          'Dear Parent, the SVR Tuition fee of ${formatRupees(p.amount)} for ${nz(s.fullName) ? s.fullName : 'your ward'} ($period) is pending. Pay instantly with any UPI app to $upiId ($upiName), or open the SVR Tuition app → Fee Status → Pay.\n$upi\nThank you!';
+          'Dear Parent, the SVR Tuition fee of ${formatRupees(p.amount)} for ${nz(s.fullName) ? s.fullName : 'your ward'} ($period) is pending.\n'
+          'Pay with any UPI app (GPay / PhonePe / Paytm) to UPI ID: $upiId ($upiName) — amount ${formatRupees(p.amount)}.\n'
+          'Or open the SVR Tuition app → Fee Status → Pay.\nThank you!';
       if (!await openWhatsApp(familyPhone(s), text)) toast.error('No phone number on this student profile');
     }
 
@@ -243,166 +507,264 @@ class AdminPaymentsScreen extends HookConsumerWidget {
         return;
       }
       final unpaidListStr = dues.unpaidMonths.map((m) => '${m.monthName} ${m.year}').join(', ');
-      final one = dues.unpaidMonths.length == 1 ? dues.unpaidMonths.first : null;
-      final upi = generateUPILink(
-        PaymentDetails(amount: dues.totalDuePaise / 100, studentId: s.id, studentName: studentLabel(s), description: 'Tuition fee ($unpaidListStr)', note: upiReference(studentId: s.id, month: one?.month, year: one?.year)),
-        upiAccount,
-      );
       final text =
-          'Dear Parent, SVR Tuition fee for ${nz(s.fullName) ? s.fullName : 'your ward'} is pending for: $unpaidListStr (Total: ${formatRupees(dues.totalDuePaise)}).\nPay instantly with any UPI app (GPay/PhonePe/Paytm) to $upiId ($upiName) or tap:\n$upi\nOr open SVR Tuition app → Fee Status → Pay.\nThank you!';
+          'Dear Parent, SVR Tuition fee for ${nz(s.fullName) ? s.fullName : 'your ward'} is pending for: $unpaidListStr (Total: ${formatRupees(dues.totalDuePaise)}).\n'
+          'Pay with any UPI app (GPay / PhonePe / Paytm) to UPI ID: $upiId ($upiName) — amount ${formatRupees(dues.totalDuePaise)}.\n'
+          'Or open the SVR Tuition app → Fee Status → Pay.\nThank you!';
       if (!await openWhatsApp(phone, text)) toast.error('Could not open WhatsApp on this device');
     }
 
+    /// Exports exactly what is on screen: the filtered ledger (dues list) or the filtered transactions.
     Future<void> handleExport() async {
+      if (exporting.value || d == null) return;
       exporting.value = true;
       try {
-        int? month, year;
-        if (monthFilter.value == 'current') {
-          month = currentMonthNum;
-          year = now.year;
-        } else if (monthFilter.value != 'all') {
-          month = int.tryParse(monthFilter.value);
-          year = now.year;
+        final String csv;
+        final String name;
+        if (viewMode.value == 'ledger') {
+          final rows = <List<String>>[
+            ['Student', 'Email', 'Phone', 'Joined', 'Monthly fee (Rs)', 'Unpaid months', 'Months due', 'Total due (Rs)', 'Awaiting verification'],
+            for (final i in filteredLedger)
+              [
+                studentLabel(i.student),
+                i.student.email,
+                familyPhone(i.student) ?? '',
+                nz(i.student.createdAt) ? formatDateIST(i.student.createdAt) : '',
+                paiseToInput(i.dues.monthlyFeePaise),
+                i.dues.unpaidMonths.map((m) => '${m.shortMonthName} ${m.year}').join('; '),
+                '${i.dues.unpaidMonths.length}',
+                paiseToInput(i.dues.totalDuePaise),
+                i.payments.any(_awaitingVerification) ? 'Yes' : 'No',
+              ],
+          ];
+          csv = await runHeavy(() => csvTable(rows), size: rows.length * 120);
+          name = 'svr-fee-dues-$today.csv';
+        } else {
+          final rows = <List<String>>[
+            [
+              'Student',
+              'Email',
+              'Phone',
+              'Fee month',
+              'Amount (Rs)',
+              'Status',
+              'Method',
+              'UTR / Transaction ID',
+              'Receipt / Reference',
+              'Paid on',
+              'Created',
+              'Verified',
+              'Description',
+            ],
+            for (final p in filtered)
+              () {
+                final s = studentMap[p.studentId];
+                return [
+                  s != null ? studentLabel(s) : 'Unknown student',
+                  s?.email ?? '',
+                  s != null ? familyPhone(s) ?? '' : '',
+                  feePeriodLabel(p.month, p.year),
+                  paiseToInput(p.amount),
+                  formatPaymentStatusLabel(rawStatus(p)),
+                  paymentMethodLabel(p.paymentMethod),
+                  p.transactionId ?? '',
+                  receiptNumberFor(id: p.id, referenceId: p.referenceId),
+                  nz(p.paidAt) ? formatDateIST(p.paidAt) : '',
+                  nz(p.createdAt) ? formatDateIST(p.createdAt) : '',
+                  nz(p.verifiedAt) ? 'Yes' : 'No',
+                  decodeHtml(p.description),
+                ];
+              }(),
+          ];
+          csv = await runHeavy(() => csvTable(rows), size: rows.length * 160);
+          name = 'svr-payments-$today.csv';
         }
         // A dismissed share sheet is not a completed export.
-        final shared = await exportData(ExportType.payments, ExportOptions(status: statusFilter.value != 'all' ? statusFilter.value : null, month: month, year: year));
-        if (shared) {
-          toast.success('Payment report ready for share / download');
+        if (await shareTextFile(csv, name, 'text/csv')) {
+          toast.success('Report ready', viewMode.value == 'ledger' ? '${filteredLedger.length} students' : '${filtered.length} payments');
         } else {
-          toast.info('Payment report export cancelled');
+          toast.info('Export cancelled');
         }
       } catch (e) {
         toast.error(errorMessage(e, 'Failed to export payment report'));
       } finally {
-        exporting.value = false;
+        if (context.mounted) exporting.value = false;
       }
     }
 
     Future<void> sendReminders() async {
       if (sendingReminders.value) return;
       sendingReminders.value = true;
-      try {
-        final result = await api<Map<String, dynamic>?>('/api/admin/payments/reminders', method: 'POST') ?? const {};
-        if (result['skipped'] == true) {
-          toast.info((result['reason'] as String?)?.isNotEmpty == true ? result['reason'] as String : 'No unpaid students found for reminders');
-          return;
-        }
-        final sent = (result['sentEmails'] as num?)?.toInt() ?? 0;
-        final marked = (result['remindersMarked'] as num?)?.toInt() ?? 0;
-        final failed = (result['failedEmails'] as num?)?.toInt() ?? 0;
-        if (sent <= 0) {
-          final failures = result['failures'];
-          final reason = failures is List && failures.isNotEmpty && failures.first is Map ? (failures.first as Map)['reason'] as String? : null;
-          toast.error('No reminder emails were accepted by the mail server.${nz(reason) ? ' $reason' : ''}');
-          return;
-        }
-        if (failed > 0) {
-          toast.info('Reminder run partial: $sent accepted, $failed failed, $marked student(s) covered.');
-          return;
-        }
-        toast.success('Reminder run complete: $sent email(s) sent for $marked unpaid record(s).');
-      } catch (err) {
-        toast.error(err is ApiError && err.message.isNotEmpty ? err.message : 'Failed to send payment reminders');
-      } finally {
-        sendingReminders.value = false;
-      }
+      await sendReminderEmails(context, toast);
+      if (context.mounted) sendingReminders.value = false;
     }
 
     void showReceipt(Payment p, Profile? s) => showReceiptSheet(
-          context,
-          ReceiptData(
-            receiptNumber: 'SVR-${p.id.substring(0, p.id.length < 8 ? p.id.length : 8).toUpperCase()}',
-            institutionName: 'SVR Tuition',
-            studentName: s != null && nz(s.fullName) ? s.fullName! : (s != null && s.email.isNotEmpty ? s.email : 'Student'),
-            studentEmail: s?.email,
-            payerName: 'Parent / Student',
-            amountPaise: p.amount,
-            currency: p.currency,
-            paymentStatus: rawStatus(p),
-            paymentMethod: nz(p.paymentMethod) ? p.paymentMethod : 'upi',
-            transactionId: p.transactionId,
-            description: p.description,
-            month: p.month,
-            year: p.year,
-            createdAt: p.createdAt ?? '',
-            paidAt: p.paidAt,
-          ),
-        );
+      context,
+      ReceiptData(
+        receiptNumber: receiptNumberFor(id: p.id, referenceId: p.referenceId),
+        institutionName: 'SVR Tuition',
+        studentName: nameOf(s),
+        studentEmail: s?.email,
+        payerName: 'Parent / Student',
+        amountPaise: p.amount,
+        currency: p.currency,
+        paymentStatus: rawStatus(p),
+        paymentMethod: nz(p.paymentMethod) ? p.paymentMethod : 'upi',
+        transactionId: p.transactionId,
+        description: p.description,
+        month: p.month,
+        year: p.year,
+        createdAt: p.createdAt ?? '',
+        paidAt: p.paidAt,
+      ),
+    );
 
-    void openProof({required String url, required String studentName, required int amount, required Payment payment}) =>
-        showProofPreviewSheet(context, url: url, studentName: studentName, amount: amount, payment: payment, verify: verify);
+    void openProof(Payment p) =>
+        showProofPreviewSheet(context, payment: p, studentName: nameOf(studentMap[p.studentId]), expectedPaise: feeOf(p.studentId), verify: verify);
 
     Future<void> openUpi() async {
       final saved = await showUpiConfigSheet(context, accounts: upiAccounts.value);
-      if (saved != null) upiAccounts.value = saved;
+      if (saved != null) {
+        upiAccounts.value = saved;
+        upiState.value = 'ok';
+      }
     }
-
-    Future<void> openStatementMatch() => showStatementReconcileSheet(
-          context,
-          pending: awaiting,
-          names: {
-            for (final s in students) s.id: [studentLabel(s), if (nz(s.fatherName)) s.fatherName!, if (nz(s.motherName)) s.motherName!],
-          },
-          onApproved: data.refetch,
-        );
 
     Future<void> openFeeStart(Profile s) async {
-      final applied = await showFeeStartSheet(context, studentId: s.id, studentName: studentLabel(s), currentYear: now.year, payments: payments);
-      if (applied == true) await data.refetch();
+      final change = await showFeeStartSheet(context, studentId: s.id, studentName: studentLabel(s));
+      await applyChange(change);
     }
 
+    void showRecords({String status = 'all', String month = 'all'}) {
+      haptics.selection();
+      ageFilter.value = null;
+      statusFilter.value = status;
+      monthFilter.value = month;
+      viewMode.value = 'records';
+    }
+
+    final thisMonthKey = '$year-${now.month}';
     final monthOpts = <SelectOption<String>>[
-      const SelectOption(value: 'all', label: 'All Months'),
-      SelectOption(value: 'current', label: 'Current Month (${monthNames[now.month - 1]})'),
-      for (var i = 0; i < 12; i++) SelectOption(value: '${i + 1}', label: monthNames[i]),
+      const SelectOption(value: 'all', label: 'All months'),
+      // Newest first: this month back to January of last year (the window this screen holds).
+      for (var k = year * 12 + now.month - 1; k >= (year - 1) * 12; k--)
+        SelectOption(value: '${k ~/ 12}-${k % 12 + 1}', label: '${monthNames[k % 12]} ${k ~/ 12}${k == year * 12 + now.month - 1 ? ' (this month)' : ''}'),
     ];
 
-    Widget tile({required Widget icon, required String label, required String value, required Color valueColor, Color? borderColor, String? caption}) => Container(
+    Widget tile({
+      required IconData icon,
+      required Color tint,
+      required String label,
+      required String value,
+      String? caption,
+      Color? borderColor,
+      VoidCallback? onTap,
+    }) => Semantics(
+      button: onTap != null,
+      label: '$label $value',
+      child: Tap(
+        onTap: onTap,
+        child: Container(
           padding: const EdgeInsets.all(Spacing.md),
-          decoration: BoxDecoration(color: c.card, borderRadius: BorderRadius.circular(Radii.lg), border: Border.all(color: borderColor ?? c.cardBorder)),
+          decoration: BoxDecoration(
+            color: c.card,
+            borderRadius: BorderRadius.circular(Radii.lg),
+            border: Border.all(color: borderColor ?? c.cardBorder),
+          ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             spacing: 4,
             children: [
-              icon,
+              Row(
+                children: [
+                  Icon(icon, size: 18, color: tint),
+                  const Spacer(),
+                  if (onTap != null) Icon(LucideIcons.chevronRight, size: 14, color: c.mutedForeground),
+                ],
+              ),
               AppText(label, variant: TextVariant.small, tone: TextTone.muted, maxLines: 2),
-              FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft, child: AppText(value, variant: TextVariant.heading, color: valueColor, maxLines: 1)),
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: AppText(value, variant: TextVariant.heading, color: tint, maxLines: 1),
+              ),
               if (caption != null) AppText(caption, variant: TextVariant.caption, tone: TextTone.muted, maxLines: 2),
             ],
           ),
-        );
-
-    Widget filterChip(String label, String value, Color active) => Tap(
-          onTap: () => statusFilter.value = value,
-          scale: 0.94,
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-            decoration: BoxDecoration(color: statusFilter.value == value ? active : c.muted, borderRadius: BorderRadius.circular(Radii.full)),
-            child: AppText(label, variant: TextVariant.small, fontWeight: FontWeight.w700, color: statusFilter.value == value ? Palette.white : c.foreground),
-          ),
-        );
+        ),
+      ),
+    );
 
     final searchField = AppInput(
-      placeholder: 'Search student name or email...',
+      placeholder: 'Search name, phone, email or UTR...',
       controller: searchCtl,
       left: Icon(LucideIcons.search, size: 18, color: c.mutedForeground),
     );
+    final hasDues = stats.pending > 0;
     final tiles = [
-      tile(icon: Icon(LucideIcons.indianRupee, size: 18, color: Palette.green[600]), label: 'Total Collected', value: formatRupees(stats.total), valueColor: Palette.green[600]!),
       tile(
-        icon: Icon(LucideIcons.clock, size: 18, color: stats.pending > 0 ? Palette.red[500] : Palette.emerald[600]),
-        label: 'Outstanding Dues',
+        icon: LucideIcons.clock,
+        tint: hasDues ? Palette.red[600]! : Palette.emerald[600]!,
+        label: 'Outstanding dues',
         value: formatRupees(stats.pending),
-        valueColor: stats.pending > 0 ? Palette.red[600]! : Palette.emerald[600]!,
-        borderColor: stats.pending > 0 ? Palette.red[500] : null,
-        caption: '${stats.studentsWithDues} student${stats.studentsWithDues == 1 ? '' : 's'} with back-dues',
+        borderColor: hasDues ? Palette.red[300] : null,
+        caption: '${stats.studentsWithDues} student${stats.studentsWithDues == 1 ? '' : 's'} · $year & ${year - 1}',
+        onTap: () {
+          haptics.selection();
+          ledgerFilter.value = 'dues';
+          viewMode.value = 'ledger';
+        },
       ),
-      tile(icon: Icon(LucideIcons.calendar, size: 18, color: Palette.blue[600]), label: 'This Month Paid', value: formatRupees(stats.month), valueColor: Palette.blue[600]!),
+      tile(
+        icon: LucideIcons.badgeCheck,
+        tint: stats.awaitingCount > 0 ? Palette.amber[600]! : Palette.emerald[600]!,
+        label: 'Awaiting verification',
+        value: '${stats.awaitingCount}',
+        borderColor: stats.awaitingCount > 0 ? Palette.amber[300] : null,
+        caption: stats.awaitingCount > 0 ? '${formatRupees(stats.awaitingAmount)} to check' : 'All verified',
+        onTap: () => showRecords(status: 'verify'),
+      ),
+      tile(
+        icon: LucideIcons.calendar,
+        tint: Palette.blue[600]!,
+        label: 'Paid this month',
+        value: formatRupees(stats.month),
+        caption: monthNames[now.month - 1],
+        onTap: () => showRecords(status: 'paid', month: thisMonthKey),
+      ),
+      tile(
+        icon: LucideIcons.indianRupee,
+        tint: Palette.green[600]!,
+        label: 'Collected in $year',
+        value: formatRupees(stats.year),
+        caption: 'Fee months of $year',
+        onTap: () => showRecords(status: 'paid'),
+      ),
     ];
+
+    void reviewNewProofs() {
+      haptics.lightClick();
+      newProofs.value = 0;
+      showRecords(status: 'pending');
+    }
+
+    final filtersActive = search.isNotEmpty || statusFilter.value != 'all' || monthFilter.value != 'all' || ageFilter.value != null;
+    void clearFilters() {
+      searchCtl.clear();
+      statusFilter.value = 'all';
+      monthFilter.value = 'all';
+      ageFilter.value = null;
+      ledgerFilter.value = 'all';
+    }
+
+    Widget ledgerChip(String label, String value, Color color) =>
+        AppChip(label: label, selected: ledgerFilter.value == value, color: color, onTap: () => ledgerFilter.value = value);
 
     return AppScreen(
       refreshing: data.refreshing,
       onRefresh: data.refresh,
+      controller: scrollCtl,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: Spacing.md,
@@ -419,7 +781,7 @@ class AdminPaymentsScreen extends HookConsumerWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         AppText('Payment Management', variant: TextVariant.title),
-                        AppText('Track collections, record cash/UPI, and audit receipts', variant: TextVariant.caption, tone: TextTone.muted),
+                        AppText('Collect, verify and track monthly fees', variant: TextVariant.caption, tone: TextTone.muted),
                       ],
                     ),
                   ),
@@ -436,25 +798,91 @@ class AdminPaymentsScreen extends HookConsumerWidget {
                 spacing: Spacing.sm,
                 runSpacing: Spacing.sm,
                 children: [
-                  AppButton(title: 'UPI & QR', size: ButtonSize.sm, variant: ButtonVariant.outline, onPressed: openUpi, icon: Icon(LucideIcons.qrCode, size: 15, color: c.foreground)),
-                  if (awaiting.isNotEmpty)
-                    AppButton(title: 'Match bank statement (${awaiting.length})', size: ButtonSize.sm, variant: ButtonVariant.outline, onPressed: openStatementMatch, icon: Icon(LucideIcons.landmark, size: 15, color: c.foreground)),
-                  AppButton(title: 'Export CSV', size: ButtonSize.sm, variant: ButtonVariant.outline, onPressed: handleExport, loading: exporting.value, icon: Icon(LucideIcons.fileSpreadsheet, size: 15, color: c.foreground)),
-                  AppButton(title: 'Record', size: ButtonSize.sm, onPressed: () => openRecord(), icon: const Icon(LucideIcons.plus, size: 16, color: Palette.white)),
+                  AppButton(
+                    title: 'Record',
+                    size: ButtonSize.sm,
+                    onPressed: d == null ? null : () => openRecord(),
+                    icon: const Icon(LucideIcons.plus, size: 16, color: Palette.white),
+                  ),
+                  AppButton(
+                    title: 'UPI & QR',
+                    size: ButtonSize.sm,
+                    variant: ButtonVariant.outline,
+                    onPressed: openUpi,
+                    icon: Icon(LucideIcons.qrCode, size: 15, color: c.foreground),
+                  ),
+                  AppButton(
+                    title: 'Export CSV',
+                    size: ButtonSize.sm,
+                    variant: ButtonVariant.outline,
+                    onPressed: d == null || exporting.value ? null : handleExport,
+                    loading: exporting.value,
+                    icon: Icon(LucideIcons.fileSpreadsheet, size: 15, color: c.foreground),
+                  ),
+                  // v4 fee automation: match bank credits to UPI submissions, and per-batch / per-student fees.
+                  AppButton(
+                    title: 'Reconcile bank',
+                    size: ButtonSize.sm,
+                    variant: ButtonVariant.outline,
+                    onPressed: () => context.push('/admin/reconcile'),
+                    icon: Icon(LucideIcons.landmark, size: 15, color: c.foreground),
+                  ),
+                  AppButton(
+                    title: 'Fee plans',
+                    size: ButtonSize.sm,
+                    variant: ButtonVariant.outline,
+                    onPressed: () => context.push('/admin/fee-plans'),
+                    icon: Icon(LucideIcons.percent, size: 15, color: c.foreground),
+                  ),
                 ],
               ),
             ],
           ),
+          if (upiState.value == 'missing' || upiState.value == 'error')
+            SummaryBox(
+              color: Palette.amber[500]!.withValues(alpha: 0.1),
+              borderColor: Palette.amber[500]!.withValues(alpha: 0.45),
+              children: [
+                Row(
+                  spacing: Spacing.sm,
+                  children: [
+                    Icon(LucideIcons.triangleAlert, size: 16, color: Palette.amber[700]),
+                    Expanded(
+                      child: AppText(
+                        upiState.value == 'error' ? 'Could not load your UPI settings' : 'Your UPI ID is not set up',
+                        variant: TextVariant.label,
+                        fontWeight: FontWeight.w700,
+                        color: c.foreground,
+                        maxLines: 2,
+                      ),
+                    ),
+                    AppButton(title: 'Set up', size: ButtonSize.sm, variant: ButtonVariant.outline, onPressed: openUpi),
+                  ],
+                ),
+                AppText('Reminders and QR codes use the app default ($upiId) until you save yours.', variant: TextVariant.caption, tone: TextTone.muted),
+              ],
+            ),
+          if (newProofs.value > 0) NewProofBanner(count: newProofs.value, onReview: reviewNewProofs, onDismiss: () => newProofs.value = 0),
           if (data.loading && d == null)
-            const LoadingState(label: 'Loading payment records...')
+            const SkeletonPayments()
           else if (data.error != null && d == null)
             ErrorState(error: data.error, onRetry: data.refetch)
           else ...[
-            // Metrics Tiles: three across, stacked on 320 dp phones where three 80 px tiles cannot hold a rupee figure.
+            // Metric tiles: 2 × 2, stacked on 320 dp phones where two rupee figures cannot share a row.
             if (layout.tileColumns == 1)
               Column(crossAxisAlignment: CrossAxisAlignment.stretch, spacing: Spacing.sm, children: tiles)
             else
-              Row(crossAxisAlignment: CrossAxisAlignment.start, spacing: Spacing.sm, children: [for (final t in tiles) Expanded(child: t)]),
+              for (var i = 0; i < tiles.length; i += 2)
+                IntrinsicHeight(
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    spacing: Spacing.sm,
+                    children: [
+                      Expanded(child: tiles[i]),
+                      Expanded(child: tiles[i + 1]),
+                    ],
+                  ),
+                ),
             // View Mode Switcher
             Padding(
               padding: const EdgeInsets.symmetric(vertical: Spacing.xs),
@@ -463,10 +891,8 @@ class AdminPaymentsScreen extends HookConsumerWidget {
                 onChanged: (v) => viewMode.value = v,
                 options: [
                   SegmentOption(value: 'ledger', label: 'Student Dues Ledger', count: stats.studentsWithDues),
-                  SegmentOption(value: 'defaulters', label: 'Defaulters', count: stats.studentsWithDues),
                   SegmentOption(value: 'records', label: 'All Transactions', count: filtered.length),
                 ],
-                scrollable: true,
               ),
             ),
             if (viewMode.value == 'ledger')
@@ -476,31 +902,39 @@ class AdminPaymentsScreen extends HookConsumerWidget {
                   children: [
                     CardHeader(
                       title: 'Student Dues Ledger (${filteredLedger.length})',
-                      subtitle: 'Total Outstanding Back-Dues: ${formatRupees(stats.pending)} • Tap any unpaid month chip to record fee',
+                      subtitle: 'Outstanding for ${year - 1}–$year: ${formatRupees(stats.pending)} · tap an unpaid month to record it',
                     ),
                     searchField,
                     Padding(
-                      padding: const EdgeInsets.symmetric(vertical: Spacing.xs),
+                      padding: const EdgeInsets.symmetric(vertical: Spacing.sm),
                       child: Wrap(
-                        spacing: Spacing.xs + 6,
+                        spacing: Spacing.xs,
                         runSpacing: Spacing.xs,
                         children: [
-                          filterChip('All Students (${studentDuesList.length})', 'all', Palette.blue[600]!),
-                          filterChip('With Dues (${stats.studentsWithDues})', 'pending', Palette.red[600]!),
-                          filterChip('Cleared (${studentDuesList.length - stats.studentsWithDues})', 'paid', Palette.green[600]!),
+                          ledgerChip('All (${studentDuesList.length})', 'all', Palette.blue[600]!),
+                          ledgerChip('With dues (${stats.studentsWithDues})', 'dues', Palette.red[600]!),
+                          ledgerChip('Cleared (${studentDuesList.length - stats.studentsWithDues})', 'cleared', Palette.green[600]!),
                         ],
                       ),
                     ),
                     if (filteredLedger.isEmpty)
-                      const EmptyState(title: 'No students found', description: 'No students match the current search or status filter.')
+                      students.isEmpty
+                          ? const EmptyState(title: 'No active students yet', description: 'Students appear here once they sign up and are approved.')
+                          : EmptyState(
+                              title: 'No students found',
+                              description: 'No students match the current search or filter.',
+                              action: clearFilters,
+                              actionLabel: 'Clear filters',
+                            )
                     else
                       for (var i = 0; i < ledger.visible.length; i++)
                         LedgerRow(
                           key: ValueKey(ledger.visible[i].student.id),
                           item: ledger.visible[i],
                           isLast: i == ledger.visible.length - 1,
-                          onRecord: (studentId, month, year, amountPaise) => openRecord(studentId: studentId, month: month, year: year, amountPaise: amountPaise),
-                          onReviewProof: (p, studentName) => openProof(url: p.proofUrl ?? '', studentName: studentName, amount: p.amount, payment: p),
+                          onRecord: (studentId, month, year, amountPaise) =>
+                              openRecord(studentId: studentId, month: month, year: year, amountPaise: amountPaise),
+                          onReviewProof: (p, _) => openProof(p),
                           onSetStartMonth: () => openFeeStart(ledger.visible[i].student),
                           onRemind: () => remindStudentDuesOnWhatsApp(ledger.visible[i]),
                         ),
@@ -508,41 +942,18 @@ class AdminPaymentsScreen extends HookConsumerWidget {
                   ],
                 ),
               )
-            else if (viewMode.value == 'defaulters')
-              FeeDefaultersView(
-                items: defaulters,
-                searchField: searchField,
-                emailing: sendingReminders.value,
-                onEmailAll: sendReminders,
-                onOpen: (item) => context.push('/admin/students/${item.student.id}'),
-                onRecord: (item) => openRecord(studentId: item.student.id),
-                onRemind: remindStudentDuesOnWhatsApp,
-                onCall: (item) async {
-                  final phone = familyPhone(item.student);
-                  if (phone == null) return;
-                  if (!await launchUrl(Uri(scheme: 'tel', path: phone))) toast.error('Could not start a call on this device');
-                },
-                onNotify: (item) {
-                  final alert = feesDueAlert(name: studentLabel(item.student), months: unpaidMonthsLabel(item.dues), total: formatRupees(item.dues.totalDuePaise));
-                  showAnnounceSheet(
-                    context,
-                    recipients: familyRecipients([item.student.id]),
-                    audienceLabel: familiesLabel(1, name: studentLabel(item.student)),
-                    title: alert.title,
-                    message: alert.message,
-                    type: alert.type,
-                    link: alert.link,
-                  );
-                },
-                onNotifyAll: (list) {
-                  final alert = feesDueAlert();
-                  final to = familyRecipients(list.map((i) => i.student.id));
-                  showAnnounceSheet(context, recipients: to, audienceLabel: familiesLabel(to.length), title: alert.title, message: alert.message, type: alert.type, link: alert.link);
-                },
-              )
             else ...[
               // Automated Fee Dunning Card
-              DunningCard(dun: dun),
+              DunningCard(
+                dun: dun,
+                ageing: ageing,
+                nameOf: (id) => studentMap[id] != null ? studentLabel(studentMap[id]!) : 'Student',
+                onOpenBucket: (b) {
+                  haptics.selection();
+                  statusFilter.value = 'pending';
+                  ageFilter.value = b;
+                },
+              ),
               // Search & Filters
               searchField,
               Row(
@@ -553,28 +964,50 @@ class AdminPaymentsScreen extends HookConsumerWidget {
                       value: statusFilter.value,
                       onChanged: (v) => statusFilter.value = v,
                       options: const [
-                        SelectOption(value: 'all', label: 'All Status'),
+                        SelectOption(value: 'all', label: 'All status'),
+                        SelectOption(value: 'verify', label: 'Awaiting verification'),
                         SelectOption(value: 'paid', label: 'Paid'),
                         SelectOption(value: 'pending', label: 'Pending'),
-                        SelectOption(value: 'failed', label: 'Failed'),
+                        SelectOption(value: 'failed', label: 'Failed / rejected'),
                         SelectOption(value: 'refunded', label: 'Refunded'),
                       ],
                     ),
                   ),
-                  Expanded(child: AppSelect<String>(value: monthFilter.value, onChanged: (v) => monthFilter.value = v, options: monthOpts)),
+                  Expanded(
+                    child: AppSelect<String>(value: monthFilter.value, onChanged: (v) => monthFilter.value = v, options: monthOpts),
+                  ),
                 ],
               ),
+              if (ageFilter.value != null)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: AppChip(
+                    label: 'Overdue ${ageBuckets[ageFilter.value!].label} ✕',
+                    selected: true,
+                    icon: LucideIcons.hourglass,
+                    onTap: () => ageFilter.value = null,
+                  ),
+                ),
               // Payment Records List
               AppCard(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    CardHeader(
-                      title: 'Payment Records (${filtered.length})',
-                      subtitle: 'Total Collected in View: ${formatRupees(filteredTotal)} · Filter by month or status',
-                    ),
+                    CardHeader(title: 'Payment Records (${filtered.length})', subtitle: 'Collected in view: ${formatRupees(filteredTotal)}'),
                     if (filtered.isEmpty)
-                      const EmptyState(title: 'No payment records found', description: 'Try clearing filters or search to view records.')
+                      filtersActive
+                          ? EmptyState(
+                              title: 'No payments match',
+                              description: 'Try another month or status, or clear the search.',
+                              action: clearFilters,
+                              actionLabel: 'Clear filters',
+                            )
+                          : EmptyState(
+                              title: 'No payments recorded yet',
+                              description: 'Record a cash or UPI fee to get started.',
+                              action: students.isEmpty ? null : () => openRecord(),
+                              actionLabel: 'Record payment',
+                            )
                     else
                       for (var i = 0; i < records.visible.length; i++)
                         () {
@@ -587,7 +1020,7 @@ class AdminPaymentsScreen extends HookConsumerWidget {
                             isLast: i == records.visible.length - 1,
                             verifyingId: verifying.value,
                             onEdit: () => openEdit(p),
-                            onPreview: () => openProof(url: p.proofUrl!, studentName: s != null && nz(s.fullName) ? s.fullName! : 'Student', amount: p.amount, payment: p),
+                            onPreview: () => openProof(p),
                             onReceipt: () => showReceipt(p, s),
                             onVerify: (status) => verify(p, status),
                             onWhatsApp: () {
@@ -602,6 +1035,54 @@ class AdminPaymentsScreen extends HookConsumerWidget {
             ],
           ],
         ],
+      ),
+    );
+  }
+}
+
+/// Toast-lite banner for proofs that arrived over realtime while the screen was open.
+class NewProofBanner extends ConsumerWidget {
+  final int count;
+  final VoidCallback onReview;
+  final VoidCallback onDismiss;
+  const NewProofBanner({super.key, required this.count, required this.onReview, required this.onDismiss});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final c = ref.watch(colorsProvider);
+    final blue = Palette.blue[600]!;
+    return Semantics(
+      liveRegion: true,
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(Spacing.md, Spacing.xs, Spacing.xs, Spacing.xs),
+        decoration: BoxDecoration(
+          color: blue.withValues(alpha: 0.1),
+          borderRadius: BorderRadius.circular(Radii.lg),
+          border: Border.all(color: blue.withValues(alpha: 0.4)),
+        ),
+        child: Row(
+          spacing: Spacing.sm,
+          children: [
+            Icon(LucideIcons.imageUp, size: 18, color: blue),
+            Expanded(
+              child: AppText(
+                count == 1 ? 'New payment proof' : '$count new payment proofs',
+                variant: TextVariant.label,
+                fontWeight: FontWeight.w700,
+                color: c.foreground,
+                maxLines: 2,
+              ),
+            ),
+            AppButton(title: 'Review', size: ButtonSize.sm, onPressed: onReview),
+            AppIconButton(
+              label: 'Dismiss',
+              size: kTouchTarget,
+              variant: ButtonVariant.ghost,
+              onPressed: onDismiss,
+              icon: Icon(LucideIcons.x, size: 16, color: c.mutedForeground),
+            ),
+          ],
+        ),
       ),
     );
   }

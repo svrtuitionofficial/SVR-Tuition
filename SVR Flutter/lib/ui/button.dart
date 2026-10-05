@@ -12,17 +12,9 @@ enum ButtonVariant { primary, secondary, outline, ghost, destructive, success }
 
 enum ButtonSize { sm, md, lg }
 
-/// Natural width a button label may take before it ellipsises (about 45 characters at the default size).
-const double _labelMaxWidth = 360;
-
 class AppButton extends HookConsumerWidget {
   final String? title;
   final VoidCallback? onPressed;
-
-  /// Async handler with a built-in double-submit guard: until the returned future completes, further taps are
-  /// ignored and the button shows its spinner. Takes the place of [onPressed] plus a hand-kept `saving` flag
-  /// (see also `useSubmitGuard` when several widgets share the flag).
-  final Future<void> Function()? onPressedAsync;
   final VoidCallback? onLongPress;
   final ButtonVariant variant;
   final ButtonSize size;
@@ -44,7 +36,6 @@ class AppButton extends HookConsumerWidget {
     super.key,
     this.title,
     this.onPressed,
-    this.onPressedAsync,
     this.onLongPress,
     this.variant = ButtonVariant.primary,
     this.size = ButtonSize.md,
@@ -66,20 +57,7 @@ class AppButton extends HookConsumerWidget {
     final isDark = ref.watch(isDarkProvider);
     final reduced = useReducedMotion() || ref.watch(perfProvider.select((p) => p.motionScale == 0));
     final pressed = useState(false);
-    final running = useState(false);
-    final loading = this.loading || running.value;
-    final isDisabled = disabled || loading || (onPressed == null && onPressedAsync == null);
-    void press() {
-      if (haptic) haptics.lightClick();
-      final run = onPressedAsync;
-      if (run == null) return onPressed!();
-      // Set before the first await: a second tap in the same frame finds the button already busy.
-      if (running.value) return;
-      running.value = true;
-      run().whenComplete(() {
-        if (context.mounted) running.value = false;
-      });
-    }
+    final isDisabled = disabled || loading || onPressed == null;
 
     final bg = color ??
         switch (variant) {
@@ -108,17 +86,10 @@ class AppButton extends HookConsumerWidget {
             children: [
               ?icon,
               if (title != null)
-                // Flexible: a long label in a width-constrained slot (two dialog buttons on a 320 dp phone at
-                // 1.6x text) must give way rather than overflow the Row. It scales down to fit, so "Confirm" stays
-                // "Confirm" and not "Confir…"; past [_labelMaxWidth] of natural width it ellipsises first.
+                // Flexible + ellipsis: the button has a fixed height, so a long label in a width-constrained
+                // slot (nav Wrap at 320 dp with 1.6x system text) must shrink rather than overflow the Row.
                 Flexible(
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: _labelMaxWidth),
-                      child: AppText(title!, variant: size == ButtonSize.sm ? TextVariant.label : TextVariant.subheading, color: fg, maxLines: 1, overflow: TextOverflow.ellipsis),
-                    ),
-                  ),
+                  child: AppText(title!, variant: size == ButtonSize.sm ? TextVariant.label : TextVariant.subheading, color: fg, maxLines: 1, overflow: TextOverflow.ellipsis),
                 )
               else
                 ?child,
@@ -136,7 +107,12 @@ class AppButton extends HookConsumerWidget {
         ),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
-          onTap: isDisabled ? null : press,
+          onTap: isDisabled
+              ? null
+              : () {
+                  if (haptic) haptics.lightClick();
+                  onPressed!();
+                },
           onLongPress: isDisabled ? null : onLongPress,
           onHighlightChanged: (v) => pressed.value = v,
           splashColor: variant == ButtonVariant.primary ? Colors.white.withValues(alpha: 0.25) : Palette.slate[300]!.withValues(alpha: 0.5),
@@ -151,10 +127,7 @@ class AppButton extends HookConsumerWidget {
       ),
     );
 
-    // container: its own node, like Material's buttons. Without it a lone button merged into the card around it
-    // and a screen-reader double tap anywhere on that card pressed the button.
     return Semantics(
-      container: true,
       button: true,
       enabled: !isDisabled,
       child: AnimatedScale(
@@ -209,9 +182,7 @@ class AppIconButton extends HookConsumerWidget {
         };
     final semanticLabel = accessibilityLabel ?? label;
     return Semantics(
-      container: true,
       button: true,
-      enabled: onPressed != null,
       label: semanticLabel,
       child: Tooltip(
         message: semanticLabel ?? '',

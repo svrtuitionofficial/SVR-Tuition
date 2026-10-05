@@ -20,8 +20,14 @@ Future<List<UpiAccount>?> showUpiConfigSheet(BuildContext context, {required Lis
   builder: (_) => _UpiSheet(initial: accounts),
 );
 
-UpiAccount _with(UpiAccount a, {String? label, String? upiId, String? phone, String? merchantName}) =>
-    UpiAccount(id: a.id, label: label ?? a.label, upiId: upiId ?? a.upiId, phone: phone ?? a.phone, merchantName: merchantName ?? a.merchantName, isDefault: a.isDefault);
+UpiAccount _with(UpiAccount a, {String? label, String? upiId, String? phone, String? merchantName}) => UpiAccount(
+  id: a.id,
+  label: label ?? a.label,
+  upiId: upiId ?? a.upiId,
+  phone: phone ?? a.phone,
+  merchantName: merchantName ?? a.merchantName,
+  isDefault: a.isDefault,
+);
 
 class _UpiSheet extends HookConsumerWidget {
   final List<UpiAccount> initial;
@@ -37,28 +43,32 @@ class _UpiSheet extends HookConsumerWidget {
     Future<void> save() async {
       for (var i = 0; i < accounts.value.length; i++) {
         final a = accounts.value[i];
-        if (a.upiId.trim().isEmpty || !a.upiId.contains('@')) {
-          toast.error('Account #${i + 1}: Valid UPI ID (e.g. name@bank) is required');
+        if (!isValidUpiId(a.upiId)) {
+          toast.error('Account #${i + 1}: Enter a valid UPI ID like name@okhdfcbank or 98xxxxxx10@ybl');
           return;
         }
-        if (a.phone.trim().isEmpty || a.phone.trim().length < 10) {
+        if (a.phone.replaceAll(RegExp(r'\D'), '').length < 10) {
           toast.error('Account #${i + 1}: Valid 10-digit phone number is required');
           return;
         }
       }
       saving.value = true;
+      // Saved trimmed: a trailing space in a UPI ID makes every QR / pay link fail.
+      final clean = [
+        for (final a in accounts.value) _with(a, upiId: a.upiId.trim(), phone: a.phone.trim(), label: a.label.trim(), merchantName: a.merchantName.trim()),
+      ];
       try {
         await supabase.from('chat_settings').upsert({
           'setting_key': upiConfigSettingKey,
-          'setting_value': {'accounts': accounts.value.map((a) => a.toJson()).toList()},
+          'setting_value': {'accounts': clean.map((a) => a.toJson()).toList()},
           'updated_at': DateTime.now().toUtc().toIso8601String(),
         }, onConflict: 'setting_key');
         toast.success('UPI & QR settings updated! Students will now see these options.');
-        if (context.mounted) Navigator.of(context).pop(accounts.value);
+        if (context.mounted) Navigator.of(context).pop(clean);
       } catch (err) {
         toast.error(errorMessage(err, 'Failed to save UPI config'));
       } finally {
-        saving.value = false;
+        if (context.mounted) saving.value = false;
       }
     }
 
@@ -70,7 +80,14 @@ class _UpiSheet extends HookConsumerWidget {
       final newIdx = accounts.value.length + 1;
       accounts.value = [
         ...accounts.value,
-        UpiAccount(id: 'backup_${DateTime.now().millisecondsSinceEpoch}', label: 'Backup UPI #$newIdx', upiId: '', phone: '9344628724', merchantName: 'SVR Tuition', isDefault: false),
+        UpiAccount(
+          id: 'backup_${DateTime.now().millisecondsSinceEpoch}',
+          label: 'Backup UPI #$newIdx',
+          upiId: '',
+          phone: '',
+          merchantName: 'SVR Tuition',
+          isDefault: false,
+        ),
       ];
     }
 
@@ -108,7 +125,7 @@ class _UpiSheet extends HookConsumerWidget {
         for (var idx = 0; idx < accounts.value.length; idx++)
           () {
             final acc = accounts.value[idx];
-            final validUpi = acc.upiId.isNotEmpty && acc.upiId.contains('@');
+            final validUpi = isValidUpiId(acc.upiId);
             return AppCard(
               key: ValueKey(acc.id.isNotEmpty ? acc.id : '$idx'),
               borderColor: idx == 0 ? Palette.blue[500] : c.border,
@@ -126,7 +143,12 @@ class _UpiSheet extends HookConsumerWidget {
                           children: [
                             AppBadge(label: idx == 0 ? 'Primary QR #1' : 'Backup QR #${idx + 1}', tone: idx == 0 ? BadgeTone.primary : BadgeTone.warning),
                             Flexible(
-                              child: AppText(acc.label.isNotEmpty ? acc.label : 'Account ${idx + 1}', variant: TextVariant.subheading, fontWeight: FontWeight.w700, maxLines: 1),
+                              child: AppText(
+                                acc.label.isNotEmpty ? acc.label : 'Account ${idx + 1}',
+                                variant: TextVariant.subheading,
+                                fontWeight: FontWeight.w700,
+                                maxLines: 1,
+                              ),
                             ),
                           ],
                         ),
@@ -148,7 +170,7 @@ class _UpiSheet extends HookConsumerWidget {
                   ),
                   AppInput(
                     label: 'UPI ID (VPA) *',
-                    placeholder: 'e.g. 9344628724@ybl',
+                    placeholder: 'e.g. name@okhdfcbank',
                     value: acc.upiId,
                     onChanged: (v) => update(idx, _with(acc, upiId: v)),
                   ),
@@ -183,7 +205,13 @@ class _UpiSheet extends HookConsumerWidget {
                       child: Column(
                         spacing: 6,
                         children: [
-                          AppText('LIVE QR PREVIEW FOR ${acc.label.toUpperCase()}:', variant: TextVariant.caption, tone: TextTone.muted, fontWeight: FontWeight.w600, textAlign: TextAlign.center),
+                          AppText(
+                            'LIVE QR PREVIEW FOR ${acc.label.toUpperCase()}:',
+                            variant: TextVariant.caption,
+                            tone: TextTone.muted,
+                            fontWeight: FontWeight.w600,
+                            textAlign: TextAlign.center,
+                          ),
                           Container(
                             padding: const EdgeInsets.all(Spacing.sm),
                             decoration: BoxDecoration(
@@ -193,7 +221,10 @@ class _UpiSheet extends HookConsumerWidget {
                             ),
                             child: RepaintBoundary(
                               child: QrImageView(
-                                data: generateUPILink(const PaymentDetails(amount: 1500, studentId: 'preview', studentName: 'Student', description: 'Tuition Fee'), acc),
+                                data: generateUPILink(
+                                  const PaymentDetails(amount: 1500, studentId: 'preview', studentName: 'Student', description: 'Tuition Fee'),
+                                  acc,
+                                ),
                                 size: 110,
                                 backgroundColor: Palette.white,
                                 eyeStyle: const QrEyeStyle(eyeShape: QrEyeShape.square, color: Color(0xff0f172a)),
@@ -201,13 +232,19 @@ class _UpiSheet extends HookConsumerWidget {
                               ),
                             ),
                           ),
-                          AppText('Scans directly to: ${acc.upiId} (${acc.merchantName})', variant: TextVariant.caption, tone: TextTone.muted, fontSize: 11, textAlign: TextAlign.center),
+                          AppText(
+                            'Scans directly to: ${acc.upiId} (${acc.merchantName})',
+                            variant: TextVariant.caption,
+                            tone: TextTone.muted,
+                            fontSize: 11,
+                            textAlign: TextAlign.center,
+                          ),
                         ],
                       ),
                     )
                   else
                     const AppText(
-                      'Enter a valid UPI ID (e.g. 9344628724@ybl) to preview its QR code',
+                      'Enter a valid UPI ID (e.g. name@okhdfcbank) to preview its QR code',
                       variant: TextVariant.caption,
                       tone: TextTone.muted,
                       style: TextStyle(fontStyle: FontStyle.italic),

@@ -78,14 +78,6 @@ class TutorChatScreen extends HookConsumerWidget {
     );
     final setMessages = thread.update;
 
-    // Receipts arrive one event per row: patched in one pass, untouched rows keep their bubbles. Delivered/read
-    // stamps for a burst of incoming messages go out once, not twice per message.
-    final patch = useMessagePatcher(thread);
-    final stamp = useCoalesced(() {
-      markDelivered();
-      markMessagesAsRead();
-    });
-
     useEffect(() {
       final channel = supabase
           .channel('tutor_messages:$me:$studentId')
@@ -98,7 +90,8 @@ class TutorChatScreen extends HookConsumerWidget {
               final newMsg = ChatMessage.fromJson(payload.newRecord);
               if (newMsg.senderId != studentId) return;
               setMessages((prev) => prev.any((m) => m.id == newMsg.id) ? prev : [...prev, newMsg]);
-              stamp();
+              markDelivered();
+              markMessagesAsRead();
             },
           )
           // Student stamped delivered/read on my messages → ticks update live.
@@ -107,13 +100,17 @@ class TutorChatScreen extends HookConsumerWidget {
             schema: 'public',
             table: 'messages',
             filter: PostgresChangeFilter(type: PostgresChangeFilterType.eq, column: 'sender_id', value: me),
-            callback: (payload) => patch(payload.newRecord),
+            callback: (payload) {
+              final m = payload.newRecord;
+              final id = (m['id'] ?? '').toString();
+              setMessages((prev) => prev.map((x) => x.id == id ? applyMessageUpdate(x, m) : x).toList());
+            },
           )
           .subscribe();
       return () {
         supabase.removeChannel(channel);
       };
-    }, [me, studentId]);
+    }, [me, studentId, markDelivered, markMessagesAsRead]);
 
     // Offline queue: resolve/fail optimistic bubbles once the queued POST replays.
     useEffect(() {
@@ -152,17 +149,17 @@ class TutorChatScreen extends HookConsumerWidget {
       return reason != null;
     }
 
-    Future<void> sendMessage(String raw, String? replyToId) async {
+    Future<void> sendMessage(String raw) async {
       final text = raw.trim();
       if (text.isEmpty || blocked()) return;
       haptics.lightClick();
       final tempId = _createTempMessageId();
       setMessages((prev) => [
             ...prev,
-            ChatMessage(id: tempId, senderId: me, receiverId: studentId, text: text, attachmentUrl: null, attachmentName: null, isRead: false, createdAt: _nowIso(), replyToId: replyToId, isPending: true),
+            ChatMessage(id: tempId, senderId: me, receiverId: studentId, text: text, attachmentUrl: null, attachmentName: null, isRead: false, createdAt: _nowIso(), isPending: true),
           ]);
       try {
-        if (await post({'receiver_id': studentId, 'text': text, 'reply_to_id': ?replyToId}, tempId)) haptics.successPattern();
+        if (await post({'receiver_id': studentId, 'text': text}, tempId)) haptics.successPattern();
       } catch (e) {
         haptics.errorPattern();
         setMessages((prev) => prev.map((m) => m.id == tempId ? m.copyWith(isFailed: true, isPending: false) : m).toList());
@@ -175,7 +172,7 @@ class TutorChatScreen extends HookConsumerWidget {
       haptics.lightClick();
       try {
         final payload = message.text != null && message.text!.isNotEmpty
-            ? {'receiver_id': message.receiverId, 'text': message.text, 'reply_to_id': ?message.replyToId}
+            ? {'receiver_id': message.receiverId, 'text': message.text}
             : {'receiver_id': message.receiverId, 'attachment_url': message.attachmentUrl, 'attachment_name': message.attachmentName};
         if (await post(payload, message.id)) {
           setMessages((prev) => prev.map((m) => m.id == message.id ? m.copyWith(isPending: false, isFailed: false) : m).toList());

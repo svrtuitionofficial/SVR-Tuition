@@ -4,7 +4,6 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../../hooks/use_windowed.dart';
 import '../../../lib/files.dart';
-import '../../../lib/device_profile.dart';
 import '../../../theme/theme.dart';
 import '../../../ui/ui.dart';
 import 'illustrations.dart';
@@ -25,19 +24,16 @@ Widget _sectionIcon(bool isDark, Color lightBg, Color darkBg, Color lightBorder,
 
 Widget _sectionTitle(String text, Color color) => AppText(text, fontSize: 11, fontWeight: FontWeight.w800, color: color, style: const TextStyle(letterSpacing: 0.8));
 
-/// "SUBFOLDERS (n)" section: amber 3D folder cards, a page at a time like the files below them (a Drive
-/// folder can hold a subfolder per chapter per subject). [subfolders] must be referentially stable.
-class SubfoldersSection extends HookConsumerWidget {
+/// "SUBFOLDERS (n)" section: amber 3D folder cards.
+class SubfoldersSection extends ConsumerWidget {
   final List<DriveFolder> subfolders;
   final void Function(DriveFolder f) onOpen;
   const SubfoldersSection({super.key, required this.subfolders, required this.onOpen});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final shadows = ref.watch(perfProvider.select((p) => p.shadows));
     final c = ref.watch(colorsProvider);
     final isDark = ref.watch(isDarkProvider);
-    final windowed = useWindowed(subfolders);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       spacing: Spacing.sm,
@@ -52,7 +48,7 @@ class SubfoldersSection extends HookConsumerWidget {
             ],
           ),
         ),
-        for (final sf in windowed.visible)
+        for (final sf in subfolders)
           Tap(
             key: ValueKey(sf.id),
             onTap: () => onOpen(sf),
@@ -71,7 +67,7 @@ class SubfoldersSection extends HookConsumerWidget {
                       color: isDark ? const Color.fromRGBO(245, 158, 11, 0.14) : const Color(0xfffffbeb),
                       borderRadius: BorderRadius.circular(14),
                       border: Border.all(color: isDark ? const Color.fromRGBO(245, 158, 11, 0.3) : Palette.amber[200]!),
-                      boxShadow: shadows ? Shadows.card : null,
+                      boxShadow: Shadows.card,
                     ),
                     alignment: Alignment.center,
                     child: subfolderSvg(28),
@@ -104,7 +100,6 @@ class SubfoldersSection extends HookConsumerWidget {
               ),
             ),
           ),
-        ShowMore(remaining: windowed.remaining, pageSize: windowed.pageSize, onTap: windowed.showMore),
       ],
     );
   }
@@ -120,12 +115,8 @@ class FilesSection extends HookConsumerWidget {
   final VoidCallback onZip;
   final VoidCallback onDownloadAll;
   final void Function(DriveFile f) onDownload;
-
-  /// Extra toolbar action ("Save all for offline"); null = none.
-  final Widget? offlineAction;
   const FilesSection({
     super.key,
-    this.offlineAction,
     required this.files,
     required this.progress,
     required this.onCancel,
@@ -136,7 +127,6 @@ class FilesSection extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final shadows = ref.watch(perfProvider.select((p) => p.shadows));
     final c = ref.watch(colorsProvider);
     final isDark = ref.watch(isDarkProvider);
     final windowed = useWindowed(files);
@@ -149,7 +139,7 @@ class FilesSection extends HookConsumerWidget {
           child: Container(
             width: 38,
             height: 38,
-            decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(12), border: Border.all(color: border), boxShadow: shadows ? Shadows.card : null),
+            decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(12), border: Border.all(color: border), boxShadow: Shadows.card),
             child: Center(child: icon),
           ),
         );
@@ -192,8 +182,6 @@ class FilesSection extends HookConsumerWidget {
           ],
         ),
 
-        ?offlineAction,
-
         // Active Download Progress Card
         if (p != null)
           Container(
@@ -202,7 +190,7 @@ class FilesSection extends HookConsumerWidget {
               color: c.card,
               borderRadius: BorderRadius.circular(Radii.xl),
               border: Border.all(color: Palette.blue[isDark ? 500 : 400]!),
-              boxShadow: shadows ? Shadows.card : null,
+              boxShadow: Shadows.card,
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -252,7 +240,7 @@ class FilesSection extends HookConsumerWidget {
                         Container(
                           width: 48,
                           height: 48,
-                          decoration: BoxDecoration(color: t.bg, borderRadius: BorderRadius.circular(15), border: Border.all(color: t.border), boxShadow: shadows ? Shadows.card : null),
+                          decoration: BoxDecoration(color: t.bg, borderRadius: BorderRadius.circular(15), border: Border.all(color: t.border), boxShadow: Shadows.card),
                           alignment: Alignment.center,
                           child: file3DSvg(file.mimeType, 28),
                         ),

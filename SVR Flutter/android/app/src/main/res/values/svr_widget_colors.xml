@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Home-screen widget palette (light). Dark mode: values-night/svr_widget_colors.xml -->
+<resources>
+    <color name="svr_widget_bg">#FFFFFFFF</color>
+    <color name="svr_widget_fg">#FF0F172A</color>
+    <color name="svr_widget_muted">#FF64748B</color>
+    <color name="svr_widget_accent">#FFB4891A</color>
+    <color name="svr_widget_divider">#FFE2E8F0</color>
+    <color name="svr_widget_due">#FFDC2626</color>
+    <color name="svr_widget_ok">#FF059669</color>
+</resources>

@@ -8,10 +8,6 @@ class Env {
   static const _apiUrlRaw = String.fromEnvironment('API_URL', defaultValue: 'https://svr-tuition.vercel.app');
   static const sentryDsn = String.fromEnvironment('SENTRY_DSN', defaultValue: '');
 
-  /// Google OAuth *Web* client id (the one set on Supabase's Google provider). Public, not a secret. When set,
-  /// Google sign-in uses the phone's account picker (one tap, no browser); empty = the browser flow.
-  static const googleWebClientId = String.fromEnvironment('GOOGLE_WEB_CLIENT_ID', defaultValue: '');
-
   /// Deployed Next.js backend (API routes are reused, not duplicated). No trailing slash.
   static String get apiUrl => _apiUrlRaw.endsWith('/') ? _apiUrlRaw.substring(0, _apiUrlRaw.length - 1) : _apiUrlRaw;
 

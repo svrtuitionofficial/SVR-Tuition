@@ -11,79 +11,34 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../auth/auth_provider.dart';
 import '../../core/storage.dart';
 import '../../core/supabase.dart';
+import '../../hooks/use_async_data.dart';
 import '../../hooks/use_debounced.dart';
 import '../../hooks/use_layout.dart';
-import '../../hooks/use_online.dart';
-import '../../hooks/use_paged_query.dart';
 import '../../lib/date_utils.dart';
 import '../../lib/device_profile.dart';
 import '../../lib/haptics.dart';
 import '../../navigation/role_nav.dart';
 import '../../navigation/router.dart';
-import '../../shell/notification_bell.dart' show unreadCountProvider;
 import '../../shell/role_shell.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
 import 'notifications/notification_feed.dart';
 import 'notifications/notification_tile.dart';
 
-export 'notifications/notification_feed.dart' show NotificationItem, NotificationKind, fetchFeedPage;
+export 'notifications/notification_feed.dart' show NotificationItem, NotificationKind, fetchNotificationFeed;
 
-enum NotificationFilter { all, unread, messages, academic, attendance, fees, announcements }
+enum _Tab { all, unread, messages, academic, announcements }
 
-const _academic = {NotificationKind.homeworkDue, NotificationKind.testDue, NotificationKind.result, NotificationKind.academic};
+const _academic = {NotificationKind.homeworkDue, NotificationKind.testDue, NotificationKind.result};
 const _announcements = {NotificationKind.announcement, NotificationKind.general};
 
-bool inFilter(NotificationItem i, NotificationFilter f) => switch (f) {
-  NotificationFilter.all => true,
-  NotificationFilter.unread => i.isUnread,
-  NotificationFilter.messages => i.kind == NotificationKind.message,
-  NotificationFilter.academic => _academic.contains(i.kind),
-  NotificationFilter.attendance => i.kind == NotificationKind.attendance,
-  NotificationFilter.fees => i.kind == NotificationKind.fees,
-  NotificationFilter.announcements => _announcements.contains(i.kind),
-};
-
-const _filterLabels = {
-  NotificationFilter.all: 'All',
-  NotificationFilter.unread: 'Unread',
-  NotificationFilter.messages: 'Messages',
-  NotificationFilter.academic: 'Academic',
-  NotificationFilter.attendance: 'Attendance',
-  NotificationFilter.fees: 'Fees',
-  NotificationFilter.announcements: 'Announcements',
-};
-
-/// Unread rows per filter over the loaded feed (the chips' badges). One pass.
-Map<NotificationFilter, int> unreadByFilter(Iterable<NotificationItem> items) {
-  final out = {for (final f in NotificationFilter.values) f: 0};
-  for (final i in items) {
-    if (!i.isUnread) continue;
-    for (final f in NotificationFilter.values) {
-      if (inFilter(i, f)) out[f] = out[f]! + 1;
-    }
-  }
-  return out;
-}
-
-/// Day sections (plus the pinned "Due soon" reminders) for the rows that pass [filter] and [search].
-List<({NotificationGroup group, List<NotificationItem> items})> groupFeed(
-  Iterable<NotificationItem> items,
-  NotificationFilter filter,
-  String search,
-  int startOfTodayMs,
-) {
-  final out = <NotificationGroup, List<NotificationItem>>{};
-  for (final i in items) {
-    if (!inFilter(i, filter)) continue;
-    if (search.isNotEmpty && !i.title.toLowerCase().contains(search) && !i.message.toLowerCase().contains(search)) continue;
-    (out[groupOf(i, startOfTodayMs)] ??= []).add(i);
-  }
-  return [
-    for (final g in NotificationGroup.values)
-      if (out[g] case final items?) (group: g, items: items),
-  ];
-}
+bool _inTab(NotificationItem i, _Tab tab) => switch (tab) {
+      _Tab.all => true,
+      _Tab.unread => i.isUnread,
+      _Tab.messages => i.kind == NotificationKind.message,
+      _Tab.academic => _academic.contains(i.kind),
+      _Tab.announcements => _announcements.contains(i.kind),
+    };
 
 /// Swiped-away rows (local only: `notifications` has no DELETE policy, and a chat message must never be deleted
 /// from an inbox). Capped so the list cannot grow without bound.
@@ -106,9 +61,6 @@ List<NotificationItem> _patchRead(List<NotificationItem> list, Set<String> ids, 
   return changed ? next : list;
 }
 
-/// Rows within this distance of the top take realtime inserts in place; further down they wait behind the pill.
-const _liveEdge = 80.0;
-
 class NotificationsScreen extends HookConsumerWidget {
   const NotificationsScreen({super.key});
 
@@ -120,104 +72,118 @@ class NotificationsScreen extends HookConsumerWidget {
     final role = ref.watch(roleProvider);
     final toast = ref.read(toastProvider);
     final perf = ref.watch(perfProvider);
-    final online = ref.watch(onlineProvider).value ?? true;
-    final unreadTotal = ref.watch(unreadCountProvider);
     final layout = useLayout();
-    final filter = useState(NotificationFilter.all);
+    final tab = useState(_Tab.all);
     final searchCtl = useTextEditingController();
     // Keystrokes stay in the field; the list re-filters once typing pauses.
     final search = useDebouncedText(searchCtl, 200).trim().toLowerCase();
     final scroll = useScrollController();
 
-    // Keyset pages over messages + notifications (+ reminders on page one). The first page is cached, so the bell
-    // tap paints the last inbox instantly and revalidates behind it; older pages load as the list nears its end.
-    final paged = usePagedQuery<NotificationItem>(
-      (page) => uid == null || role == null ? Future.value(const <NotificationItem>[]) : fetchFeedPage(uid, role, after: page.after, size: page.size),
+    // How many rows of each source the feed holds. Refetches (resume, realtime reconnect, pull) ask for the
+    // whole window so rows the user already paged to never vanish from under them.
+    final window = useRef((messages: kMessagePage, stored: kStoredPage));
+
+    // Cached like every other screen: the bell tap paints the last feed instantly and revalidates behind it.
+    final feed = useAsyncData<List<NotificationItem>>(
+      () => uid == null || role == null
+          ? Future.value(<NotificationItem>[])
+          : fetchNotificationFeed(uid, role, messageLimit: window.value.messages, storedLimit: window.value.stored),
       cacheKey: uid == null ? null : 'notifications:$uid',
       keys: [uid, role],
       enabled: uid != null && role != null,
-      idOf: (i) => i.id,
-      decodeItem: (j) => NotificationItem.fromJson(Map<String, dynamic>.from(j as Map)),
-      encodeItem: (i) => i.toJson(),
+      decode: (j) => [for (final m in j as List) NotificationItem.fromJson(Map<String, dynamic>.from(m as Map))],
+      encode: (v) => [for (final i in v) i.toJson()],
     );
-    final pagedRef = useRef(paged);
-    pagedRef.value = paged;
+    final loaded = feed.data ?? const <NotificationItem>[];
 
-    final dismissed = useState<Set<String>>(
-      uid == null ? const {} : Storage.getJSONSync<List<dynamic>>(_dismissedKey(uid), const []).whereType<String>().toSet(),
-    );
+    final dismissed = useState<Set<String>>(uid == null ? const {} : Storage.getJSONSync<List<dynamic>>(_dismissedKey(uid), const []).whereType<String>().toSet());
     void saveDismissed(Set<String> next) {
       dismissed.value = next;
       if (uid != null) Storage.setJSON(_dismissedKey(uid), next.skip(math.max(0, next.length - _dismissedCap)).toList());
     }
 
-    final all = useMemoized(
-      () => dismissed.value.isEmpty
-          ? paged.items
-          : [
-              for (final i in paged.items)
-                if (!dismissed.value.contains(i.id)) i,
-            ],
-      [paged.items, dismissed.value],
-    );
-    final unread = useMemoized(() => unreadByFilter(all), [all]);
-    final groups = useMemoized(() => groupFeed(all, filter.value, search, DateUtils.dateOnly(DateTime.now()).millisecondsSinceEpoch), [
-      all,
-      filter.value,
-      search,
-    ]);
-    // Header count: the server-wide number (bell) when known, never less than what is loaded here.
-    final unreadCount = math.max(unreadTotal, unread[NotificationFilter.all]!);
+    final all = useMemoized(() => dismissed.value.isEmpty ? loaded : [for (final i in loaded) if (!dismissed.value.contains(i.id)) i], [loaded, dismissed.value]);
+    final stats = useMemoized(() {
+      var unread = 0, messages = 0, academic = 0, announcements = 0;
+      for (final i in all) {
+        if (i.isUnread) unread++;
+        switch (i.kind) {
+          case NotificationKind.message:
+            messages++;
+          case NotificationKind.homeworkDue || NotificationKind.testDue || NotificationKind.result:
+            academic++;
+          case NotificationKind.announcement || NotificationKind.general:
+            announcements++;
+        }
+      }
+      return (unread: unread, messages: messages, academic: academic, announcements: announcements);
+    }, [all]);
 
-    // Multi-select (long-press). Empty = normal mode.
-    final selected = useState<Set<String>>(const {});
-    final selecting = selected.value.isNotEmpty;
-    void toggleSelect(NotificationItem i) {
-      haptics.selection();
-      final next = {...selected.value};
-      if (!next.remove(i.id)) next.add(i.id);
-      selected.value = next;
-    }
+    // Grouped sections for the current tab + search: one pass, re-run only when its inputs change.
+    final groups = useMemoized(() {
+      final startOfToday = DateUtils.dateOnly(DateTime.now()).millisecondsSinceEpoch;
+      final out = <NotificationGroup, List<NotificationItem>>{};
+      for (final i in all) {
+        if (!_inTab(i, tab.value)) continue;
+        if (search.isNotEmpty && !i.title.toLowerCase().contains(search) && !i.message.toLowerCase().contains(search)) continue;
+        (out[groupOf(i, startOfToday)] ??= []).add(i);
+      }
+      return [for (final g in NotificationGroup.values) if (out[g] case final items?) (group: g, items: items)];
+    }, [all, tab.value, search]);
 
-    // Realtime inserts that arrived while the reader was scrolled down: shown as a "N new" pill, merged on tap
-    // (or when they scroll back to the top) so the list never jumps under their finger.
-    final pending = useState<List<NotificationItem>>(const []);
-    void mergePending({bool toTop = false}) {
-      final incoming = pending.value;
-      if (incoming.isEmpty) return;
-      pending.value = const [];
-      pagedRef.value.update((items) => mergeFeed(items, incoming));
-      if (toTop && scroll.hasClients) {
-        scroll.animateTo(
-          0,
-          duration: Duration(milliseconds: (320 * perf.motionScale).round().clamp(1, 400)),
-          curve: Curves.easeOutCubic,
+    // Paging state is derived from what the last fetch returned: a full window means older rows may exist.
+    final msgLoaded = loaded.where((i) => i.source == NotificationSource.message).toList();
+    final storedLoaded = loaded.where((i) => i.source == NotificationSource.stored).toList();
+    final msgMore = msgLoaded.length >= window.value.messages;
+    final storedMore = storedLoaded.length >= window.value.stored;
+    final loadingMore = useState(false);
+
+    Future<void> loadMore() async {
+      if (loadingMore.value || feed.loading || uid == null || role == null || !(msgMore || storedMore)) return;
+      loadingMore.value = true;
+      try {
+        final page = await fetchOlderNotifications(
+          uid,
+          role,
+          messagesBefore: msgMore && msgLoaded.isNotEmpty ? msgLoaded.last.createdAt : null,
+          storedBefore: storedMore && storedLoaded.isNotEmpty ? storedLoaded.last.createdAt : null,
         );
+        if (!context.mounted) return;
+        window.value = (
+          messages: msgMore ? window.value.messages + kMessagePage : window.value.messages,
+          stored: storedMore ? window.value.stored + kStoredPage : window.value.stored,
+        );
+        feed.setData((prev) => mergeFeed(prev ?? const [], page.items));
+      } catch (_) {
+        if (context.mounted) toast.error('Could not load older notifications');
+      } finally {
+        if (context.mounted) loadingMore.value = false;
       }
     }
 
-    final mergeRef = useRef(mergePending);
-    mergeRef.value = mergePending;
+    // Infinite scroll: prefetch the next page ~one screen before the end.
+    final loadMoreRef = useRef(loadMore);
+    loadMoreRef.value = loadMore;
     useEffect(() {
       void onScroll() {
-        if (scroll.position.pixels <= 0) mergeRef.value();
+        final p = scroll.position;
+        if (p.extentAfter < p.viewportDimension) loadMoreRef.value();
       }
 
       scroll.addListener(onScroll);
       return () => scroll.removeListener(onScroll);
     }, [scroll]);
 
-    // Realtime: patch the loaded pages in place from the payloads (no refetch). Events are coalesced — a bulk
-    // "mark all read" replicates one UPDATE per row — and applied in a single rebuild.
+    // Realtime: patch the feed in place from the payloads instead of re-running the full query. Events are
+    // coalesced (a bulk "mark all read" replicates one UPDATE per row) and applied in a single rebuild.
     useEffect(() {
       if (uid == null || role == null) return null;
-      final queue = <PostgresChangePayload>[];
+      final pending = <PostgresChangePayload>[];
       Timer? flush;
-      var alive = true;
 
       Future<void> apply() async {
-        final batch = [...queue];
-        queue.clear();
+        final batch = [...pending];
+        pending.clear();
         final newSenders = [
           for (final p in batch)
             if (p.table == 'messages' && p.eventType == PostgresChangeEvent.insert) ?p.newRecord['sender_id'] as String?,
@@ -227,181 +193,120 @@ class NotificationsScreen extends HookConsumerWidget {
         } catch (_) {
           // Falls back to the role's generic sender name.
         }
-        if (!alive) return;
-        final incoming = <NotificationItem>[];
-        final patches = <PostgresChangePayload>[];
-        for (final p in batch) {
-          if (p.eventType == PostgresChangeEvent.insert) {
-            incoming.add(p.table == 'messages' ? messageItem(p.newRecord, role) : storedItem(p.newRecord));
-          } else {
-            patches.add(p);
-          }
-        }
-        if (patches.isNotEmpty) {
-          pagedRef.value.update((items) {
-            var list = items;
-            final removed = <String>{};
-            final replaced = <NotificationItem>[];
-            for (final p in patches) {
-              final isMessage = p.table == 'messages';
-              final prefix = isMessage ? 'msg' : 'notif';
-              if (p.eventType == PostgresChangeEvent.delete) {
+        if (!context.mounted) return;
+        feed.setData((prev) {
+          var list = prev ?? const <NotificationItem>[];
+          final incoming = <NotificationItem>[];
+          final removed = <String>{};
+          for (final p in batch) {
+            final isMessage = p.table == 'messages';
+            final prefix = isMessage ? 'msg' : 'notif';
+            switch (p.eventType) {
+              case PostgresChangeEvent.insert:
+                incoming.add(isMessage ? messageItem(p.newRecord, role) : storedItem(p.newRecord));
+              case PostgresChangeEvent.update:
+                final id = '$prefix-${p.newRecord['id']}';
+                if (!isMessage && list.any((i) => i.id == id)) {
+                  incoming.add(storedItem(p.newRecord));
+                } else {
+                  list = _patchRead(list, {id}, p.newRecord['is_read'] == true);
+                }
+              case PostgresChangeEvent.delete:
                 removed.add('$prefix-${p.oldRecord['id']}');
-              } else if (!isMessage && list.any((i) => i.id == 'notif-${p.newRecord['id']}')) {
-                replaced.add(storedItem(p.newRecord));
-              } else {
-                list = _patchRead(list, {'$prefix-${p.newRecord['id']}'}, (isMessage ? p.newRecord['is_read'] : p.newRecord['read']) == true);
-              }
+              case PostgresChangeEvent.all:
+                break;
             }
-            if (removed.isNotEmpty) {
-              list = [
-                for (final i in list)
-                  if (!removed.contains(i.id)) i,
-              ];
-            }
-            return replaced.isEmpty ? list : [for (final i in list) replaced.where((r) => r.id == i.id).firstOrNull ?? i];
-          });
-        }
-        if (incoming.isEmpty) return;
-        final atTop = !scroll.hasClients || scroll.position.pixels <= _liveEdge;
-        if (atTop && pending.value.isEmpty) {
-          pagedRef.value.update((items) => mergeFeed(items, incoming));
-        } else {
-          pending.value = mergeFeed(pending.value, incoming);
-        }
+          }
+          if (removed.isNotEmpty) list = [for (final i in list) if (!removed.contains(i.id)) i];
+          return mergeFeed(list, incoming);
+        });
       }
 
       void onChange(PostgresChangePayload p) {
-        queue.add(p);
+        pending.add(p);
         flush?.cancel();
-        flush = Timer(const Duration(milliseconds: 300), apply);
+        flush = Timer(const Duration(milliseconds: 250), apply);
       }
 
       final channel = supabase
           .channel('notification-page-realtime-$uid')
-          .onPostgresChanges(
-            event: PostgresChangeEvent.all,
-            schema: 'public',
-            table: 'messages',
-            filter: PostgresChangeFilter(type: PostgresChangeFilterType.eq, column: 'receiver_id', value: uid),
-            callback: onChange,
-          )
-          .onPostgresChanges(
-            event: PostgresChangeEvent.all,
-            schema: 'public',
-            table: 'notifications',
-            filter: PostgresChangeFilter(type: PostgresChangeFilterType.eq, column: 'user_id', value: uid),
-            callback: onChange,
-          )
+          .onPostgresChanges(event: PostgresChangeEvent.all, schema: 'public', table: 'messages', filter: PostgresChangeFilter(type: PostgresChangeFilterType.eq, column: 'receiver_id', value: uid), callback: onChange)
+          .onPostgresChanges(event: PostgresChangeEvent.all, schema: 'public', table: 'notifications', filter: PostgresChangeFilter(type: PostgresChangeFilterType.eq, column: 'user_id', value: uid), callback: onChange)
           .subscribe();
       return () {
-        alive = false;
         flush?.cancel();
         supabase.removeChannel(channel);
       };
     }, [uid, role]);
 
-    final bell = ref.read(unreadCountProvider.notifier);
-
     Future<void> markAllRead() async {
       if (uid == null) return;
-      final before = paged.items;
-      final beforeCount = unreadTotal;
-      paged.update((items) => [for (final i in items) i.read()]);
-      pending.value = [for (final i in pending.value) i.read()];
-      bell.adjust(-unreadTotal);
+      final before = feed.data;
+      feed.setData((prev) => [for (final i in prev ?? const <NotificationItem>[]) i.read()]);
       haptics.successPattern();
       try {
-        // One bulk UPDATE per table (not one per row).
         await Future.wait([
           supabase.from('notifications').update({'read': true}).eq('user_id', uid).eq('read', false),
           supabase.from('messages').update({'is_read': true}).eq('receiver_id', uid).eq('is_read', false),
         ]);
         toast.success('All notifications marked as read');
       } catch (_) {
-        if (context.mounted) paged.update((_) => before);
-        bell.adjust(beforeCount);
+        if (context.mounted) feed.setData((_) => before);
         toast.error('Could not mark notifications as read');
       }
     }
 
-    /// Optimistic read state for one or many rows (one UPDATE per table), rolled back if the write fails.
-    Future<void> setRead(Iterable<NotificationItem> rows, bool read) async {
-      if (uid == null) return;
-      // Un-reading a chat message would revoke the sender's blue tick, so messages only go one way.
-      final targets = [
-        for (final i in rows)
-          if (i.isRead != read && (i.source == NotificationSource.stored || (read && i.source == NotificationSource.message))) i,
-      ];
-      if (targets.isEmpty) return;
-      final stored = [
-        for (final i in targets)
-          if (i.source == NotificationSource.stored) i.rowId,
-      ];
-      final messages = [
-        for (final i in targets)
-          if (i.source == NotificationSource.message) i.rowId,
-      ];
-      final ids = {for (final i in targets) i.id};
-      paged.update((items) => _patchRead(items, ids, read));
-      bell.adjust(read ? -targets.length : targets.length);
+    /// Optimistic single-row read state, rolled back if the write fails.
+    Future<void> setRead(NotificationItem item, bool read) async {
+      if (uid == null || item.isRead == read) return;
+      final write = switch (item.source) {
+        // Un-reading a chat message would revoke the sender's blue tick, so messages only go one way.
+        NotificationSource.message when read => supabase.from('messages').update({'is_read': true}).eq('id', item.rowId).eq('receiver_id', uid),
+        NotificationSource.stored => supabase.from('notifications').update({'read': read}).eq('id', item.rowId).eq('user_id', uid),
+        _ => null,
+      };
+      if (write == null) return;
+      feed.setData((prev) => _patchRead(prev ?? const [], {item.id}, read));
       try {
-        await Future.wait([
-          if (stored.isNotEmpty) supabase.from('notifications').update({'read': read}).inFilter('id', stored).eq('user_id', uid),
-          if (messages.isNotEmpty) supabase.from('messages').update({'is_read': true}).inFilter('id', messages).eq('receiver_id', uid),
-        ]);
+        await write;
       } catch (_) {
-        if (context.mounted) pagedRef.value.update((items) => _patchRead(items, ids, !read));
-        bell.adjust(read ? targets.length : -targets.length);
+        if (context.mounted) feed.setData((prev) => _patchRead(prev ?? const [], {item.id}, !read));
         toast.error('Could not update notification');
       }
     }
 
     VoidCallback? toggleFor(NotificationItem item) => switch (item.source) {
-      NotificationSource.stored => () => setRead([item], !item.isRead),
-      NotificationSource.message when !item.isRead => () => setRead([item], true),
-      _ => null,
-    };
+          NotificationSource.stored => () => setRead(item, !item.isRead),
+          NotificationSource.message when !item.isRead => () => setRead(item, true),
+          _ => null,
+        };
 
-    void dismissAll(List<NotificationItem> rows) {
-      if (rows.isEmpty) return;
-      saveDismissed({...dismissed.value, for (final i in rows) i.id});
+    void dismiss(NotificationItem item) {
+      saveDismissed({...dismissed.value, item.id});
       // Clearing a row is "done with it": the bell must not keep counting it.
-      setRead(rows.where((i) => i.isUnread), true);
+      if (item.isUnread) setRead(item, true);
       haptics.lightClick();
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
-        ..showSnackBar(
-          SnackBar(
-            behavior: SnackBarBehavior.floating,
-            duration: const Duration(seconds: 4),
-            content: Text(rows.length == 1 ? 'Notification dismissed' : '${rows.length} notifications dismissed'),
-            action: SnackBarAction(
-              label: 'Undo',
-              onPressed: () {
-                if (context.mounted) saveDismissed({...dismissed.value}..removeAll(rows.map((i) => i.id)));
-              },
-            ),
-          ),
-        );
+        ..showSnackBar(SnackBar(
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 4),
+          content: const Text('Notification dismissed'),
+          action: SnackBarAction(label: 'Undo', onPressed: () {
+            if (context.mounted) saveDismissed({...dismissed.value}..remove(item.id));
+          }),
+        ));
     }
 
-    void dismiss(NotificationItem item) => dismissAll([item]);
-
     // The undo snackbar belongs to this screen: leaving it must not strand an Undo that targets disposed state.
-    // (Looked up during build: an inherited lookup inside the effect's first run asserts in debug builds.)
-    final messenger = useRef<ScaffoldMessengerState?>(null);
-    messenger.value = ScaffoldMessenger.maybeOf(context);
-    useEffect(
-      () =>
-          () => messenger.value?.hideCurrentSnackBar(),
-      const [],
-    );
+    useEffect(() {
+      final messenger = ScaffoldMessenger.maybeOf(context);
+      return () => messenger?.hideCurrentSnackBar();
+    }, const []);
 
     void open(NotificationItem item) {
-      if (selecting) return toggleSelect(item);
       haptics.lightClick();
-      if (item.isUnread) setRead([item], true);
+      if (item.isUnread) setRead(item, true);
       if (roleTarget(item.link, role) != null) {
         openWebPath(ref, item.link);
       } else {
@@ -409,20 +314,8 @@ class NotificationsScreen extends HookConsumerWidget {
       }
     }
 
-    final visibleIds = [
-      for (final g in groups)
-        for (final i in g.items) i.id,
-    ];
-    final selectedRows = selecting
-        ? [
-            for (final i in all)
-              if (selected.value.contains(i.id)) i,
-          ]
-        : const <NotificationItem>[];
-
     final hpad = math.max(layout.gutter, (layout.width - (layout.contentMaxWidth ?? layout.width)) / 2);
     final hairline = 1 / MediaQuery.devicePixelRatioOf(context);
-    final filtering = filter.value != NotificationFilter.all || search.isNotEmpty;
 
     final header = Padding(
       padding: EdgeInsets.fromLTRB(hpad, Spacing.lg, hpad, Spacing.sm),
@@ -447,23 +340,16 @@ class NotificationsScreen extends HookConsumerWidget {
                     AnimatedSwitcher(
                       duration: Duration(milliseconds: (180 * perf.motionScale).round()),
                       child: AppText(
-                        unreadCount > 0 ? '$unreadCount unread update${unreadCount == 1 ? '' : 's'}' : 'All caught up',
-                        key: ValueKey(unreadCount),
+                        stats.unread > 0 ? '${stats.unread} unread update${stats.unread == 1 ? '' : 's'}' : 'All caught up',
+                        key: ValueKey(stats.unread),
                         variant: TextVariant.small,
-                        tone: unreadCount > 0 ? TextTone.primary : TextTone.muted,
+                        tone: stats.unread > 0 ? TextTone.primary : TextTone.muted,
                       ),
                     ),
                   ],
                 ),
               ),
-              if (unreadCount > 0)
-                AppButton(
-                  title: 'Mark all read',
-                  variant: ButtonVariant.ghost,
-                  size: ButtonSize.sm,
-                  onPressed: markAllRead,
-                  icon: Icon(LucideIcons.checkCheck, size: 14, color: c.primary),
-                ),
+              if (stats.unread > 0) AppButton(title: 'Mark all read', variant: ButtonVariant.ghost, size: ButtonSize.sm, onPressed: markAllRead, icon: Icon(LucideIcons.checkCheck, size: 14, color: c.primary)),
             ],
           ),
           AppInput(
@@ -479,59 +365,32 @@ class NotificationsScreen extends HookConsumerWidget {
                   : Semantics(
                       button: true,
                       label: 'Clear search',
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onTap: searchCtl.clear,
-                        child: Padding(
-                          padding: const EdgeInsets.all(8),
-                          child: Icon(LucideIcons.x, size: 16, color: c.mutedForeground),
-                        ),
-                      ),
+                      child: GestureDetector(behavior: HitTestBehavior.opaque, onTap: searchCtl.clear, child: Padding(padding: const EdgeInsets.all(8), child: Icon(LucideIcons.x, size: 16, color: c.mutedForeground))),
                     ),
             ),
           ),
-          if (!online && paged.items.isNotEmpty)
-            Row(
-              spacing: Spacing.sm,
-              children: [
-                Icon(LucideIcons.wifiOff, size: 14, color: c.mutedForeground),
-                const Expanded(
-                  child: AppText('Offline — showing saved notifications', variant: TextVariant.small, tone: TextTone.muted),
-                ),
-              ],
-            ),
         ],
       ),
     );
 
     final filters = PinnedHeaderSliver(
       child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: c.background,
-          border: Border(
-            bottom: BorderSide(color: c.border, width: hairline),
-          ),
-        ),
+        decoration: BoxDecoration(color: c.background, border: Border(bottom: BorderSide(color: c.border, width: hairline))),
         child: Padding(
           padding: EdgeInsets.fromLTRB(hpad, Spacing.sm, hpad, Spacing.sm),
-          child: Segmented<NotificationFilter>(
+          child: Segmented<_Tab>(
             scrollable: true,
-            value: filter.value,
+            value: tab.value,
             onChanged: (v) {
               haptics.selection();
-              filter.value = v;
+              tab.value = v;
             },
             options: [
-              for (final f in NotificationFilter.values)
-                // Badges are unread counts; "All" carries the inbox-wide number from the bell.
-                SegmentOption(
-                  value: f,
-                  label: _filterLabels[f]!,
-                  count: switch (f == NotificationFilter.all ? unreadCount : unread[f]!) {
-                    0 => null,
-                    final n => n,
-                  },
-                ),
+              SegmentOption(value: _Tab.all, label: 'All', count: all.length),
+              SegmentOption(value: _Tab.unread, label: 'Unread', count: stats.unread),
+              SegmentOption(value: _Tab.messages, label: 'Messages', count: stats.messages),
+              SegmentOption(value: _Tab.academic, label: 'Academic', count: stats.academic),
+              SegmentOption(value: _Tab.announcements, label: 'Announcements', count: stats.announcements),
             ],
           ),
         ),
@@ -539,260 +398,101 @@ class NotificationsScreen extends HookConsumerWidget {
     );
 
     // Entrance: each row animates the first time it is ever built (initial paint, or a realtime arrival),
-    // staggered only right after the screen opens and only within the device's stagger budget. Lite: static.
+    // staggered only right after the screen opens and only within the device's stagger budget.
     final seen = useRef(<String>{});
     final openedAt = useMemoized(() => DateTime.now().millisecondsSinceEpoch);
-    final animateRows = perf.level != PerfLevel.lite && perf.motionScale > 0;
     int entranceFor(String id, int index) {
-      if (!seen.value.add(id) || !animateRows || index >= perf.staggerLimit) return -1;
+      if (!seen.value.add(id) || index >= perf.staggerLimit) return -1;
       return DateTime.now().millisecondsSinceEpoch - openedAt < 1200 ? 60 + index * 35 : 0;
     }
 
     final slivers = <Widget>[SliverToBoxAdapter(child: header), filters];
-    if (paged.loading && paged.items.isEmpty) {
-      slivers.add(
-        SliverPadding(
-          padding: EdgeInsets.fromLTRB(hpad, Spacing.lg, hpad, 0),
-          sliver: const SliverToBoxAdapter(child: SkeletonList(count: 6, lines: 2)),
-        ),
-      );
-    } else if (paged.error != null && paged.items.isEmpty) {
-      slivers.add(
-        SliverPadding(
-          padding: EdgeInsets.all(hpad),
-          sliver: SliverToBoxAdapter(
-            child: ErrorState(error: paged.error, onRetry: paged.refetch),
-          ),
-        ),
-      );
-    } else if (groups.isEmpty && !paged.hasMore) {
-      slivers.add(
-        SliverPadding(
-          padding: EdgeInsets.fromLTRB(hpad, Spacing.lg, hpad, 0),
-          sliver: SliverToBoxAdapter(
-            child: _EmptyInbox(
-              isDark: isDark,
-              message: search.isNotEmpty
-                  ? 'No notifications match your search.'
-                  : filter.value == NotificationFilter.all
-                  ? 'New messages and test alerts will appear here.'
-                  : 'Nothing in ${_filterLabels[filter.value]} right now.',
-            ),
-          ),
-        ),
-      );
+    if (feed.loading && loaded.isEmpty) {
+      slivers.add(SliverPadding(padding: EdgeInsets.fromLTRB(hpad, Spacing.lg, hpad, 0), sliver: const SliverToBoxAdapter(child: SkeletonList(count: 6, lines: 2))));
+    } else if (feed.error != null && loaded.isEmpty) {
+      slivers.add(SliverPadding(padding: EdgeInsets.all(hpad), sliver: SliverToBoxAdapter(child: ErrorState(error: feed.error, onRetry: feed.refetch))));
+    } else if (groups.isEmpty) {
+      slivers.add(SliverPadding(padding: EdgeInsets.fromLTRB(hpad, Spacing.lg, hpad, 0), sliver: SliverToBoxAdapter(child: _EmptyInbox(searching: search.isNotEmpty, isDark: isDark))));
     } else {
       var offset = 0;
       for (final (:group, :items) in groups) {
         final base = offset;
         offset += items.length;
         final index = {for (var i = 0; i < items.length; i++) items[i].id: i};
-        slivers.add(
-          SliverPadding(
-            padding: EdgeInsets.symmetric(horizontal: hpad),
-            sliver: SliverMainAxisGroup(
-              slivers: [
-                SliverToBoxAdapter(
-                  child: NotificationGroupHeader(label: group.label, count: items.length),
-                ),
-                DecoratedSliver(
-                  // Foreground: the hairline frame stays on top of the rows' own fills.
-                  position: DecorationPosition.foreground,
-                  decoration: BoxDecoration(
-                    border: Border.all(color: c.cardBorder, width: hairline),
-                    borderRadius: BorderRadius.circular(Radii.xl),
-                  ),
-                  sliver: SliverList.builder(
-                    itemCount: items.length,
-                    addAutomaticKeepAlives: false,
-                    // Keyed lookup keeps each row's element (and its swipe state) when rows above it are removed.
-                    findChildIndexCallback: (key) => key is ValueKey<String> ? index[key.value] : null,
-                    itemBuilder: (_, i) {
-                      final item = items[i];
-                      return NotificationTile(
-                        key: ValueKey(item.id),
-                        item: item,
-                        first: i == 0,
-                        last: i == items.length - 1,
-                        entranceDelay: entranceFor(item.id, base + i),
-                        selected: selecting ? selected.value.contains(item.id) : null,
-                        onTap: () => open(item),
-                        onLongPress: () {
-                          haptics.mediumClick();
-                          toggleSelect(item);
-                        },
-                        onToggleRead: toggleFor(item),
-                        onDismiss: () => dismiss(item),
-                      );
+        slivers.add(SliverPadding(
+          padding: EdgeInsets.symmetric(horizontal: hpad),
+          sliver: SliverMainAxisGroup(slivers: [
+            SliverToBoxAdapter(child: NotificationGroupHeader(label: group.label, count: items.length)),
+            DecoratedSliver(
+              // Foreground: the hairline frame stays on top of the rows' own fills.
+              position: DecorationPosition.foreground,
+              decoration: BoxDecoration(border: Border.all(color: c.cardBorder, width: hairline), borderRadius: BorderRadius.circular(Radii.xl)),
+              sliver: SliverList.builder(
+                itemCount: items.length,
+                addAutomaticKeepAlives: false,
+                // Keyed lookup keeps each row's element (and its swipe state) when rows above it are removed.
+                findChildIndexCallback: (key) => key is ValueKey<String> ? index[key.value] : null,
+                itemBuilder: (_, i) {
+                  final item = items[i];
+                  return NotificationTile(
+                    key: ValueKey(item.id),
+                    item: item,
+                    first: i == 0,
+                    last: i == items.length - 1,
+                    entranceDelay: entranceFor(item.id, base + i),
+                    onTap: () => open(item),
+                    onLongPress: () {
+                      haptics.mediumClick();
+                      showDetail(context, item, toggleFor(item), () => dismiss(item));
                     },
-                  ),
-                ),
-              ],
+                    onToggleRead: toggleFor(item),
+                    onDismiss: () => dismiss(item),
+                  );
+                },
+              ),
             ),
-          ),
-        );
+          ]),
+        ));
       }
-      slivers.add(
-        SliverPadding(
-          padding: EdgeInsets.fromLTRB(hpad, Spacing.md, hpad, Spacing.xxxl + MediaQuery.paddingOf(context).bottom),
-          sliver: SliverToBoxAdapter(
-            // Filtered views page on demand: a filter matching nothing must not auto-walk the whole history.
-            child: paged.hasMore || paged.moreError != null
-                ? Center(
-                    child: PagedFooter(data: paged, auto: !filtering),
-                  )
-                : const Center(
-                    child: AppText('No older notifications', variant: TextVariant.small, tone: TextTone.muted),
-                  ),
+      slivers.add(SliverToBoxAdapter(
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(hpad, Spacing.lg, hpad, Spacing.xxxl + MediaQuery.paddingOf(context).bottom),
+          child: Center(
+            child: loadingMore.value
+                ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.4))
+                : msgMore || storedMore
+                    ? AppButton(title: 'Load older', variant: ButtonVariant.ghost, size: ButtonSize.sm, onPressed: loadMore, icon: Icon(LucideIcons.chevronDown, size: 14, color: c.primary))
+                    : const AppText('No older notifications', variant: TextVariant.small, tone: TextTone.muted),
           ),
         ),
-      );
+      ));
     }
 
-    final appBar = selecting
-        ? AppBar(
-            backgroundColor: c.card,
-            surfaceTintColor: Colors.transparent,
-            elevation: 0,
-            scrolledUnderElevation: 0,
-            foregroundColor: c.foreground,
-            leading: IconButton(
-              tooltip: 'Cancel selection',
-              onPressed: () => selected.value = const {},
-              icon: Icon(LucideIcons.x, size: 20, color: c.foreground),
-            ),
-            title: Text(
-              '${selected.value.length} selected',
-              style: TextStyle(fontWeight: FontWeight.w700, fontSize: 17, color: c.foreground),
-            ),
-            actions: [
-              IconButton(
-                tooltip: 'Select all',
-                onPressed: () {
-                  haptics.selection();
-                  selected.value = selected.value.length == visibleIds.length ? const {} : visibleIds.toSet();
-                },
-                icon: Icon(LucideIcons.listChecks, size: 20, color: c.foreground),
-              ),
-              IconButton(
-                tooltip: 'Mark read',
-                onPressed: () {
-                  setRead(selectedRows, true);
-                  haptics.successPattern();
-                  selected.value = const {};
-                },
-                icon: Icon(LucideIcons.mailOpen, size: 20, color: c.foreground),
-              ),
-              IconButton(
-                tooltip: 'Dismiss',
-                onPressed: () {
-                  dismissAll(selectedRows);
-                  selected.value = const {};
-                },
-                icon: Icon(LucideIcons.bellOff, size: 20, color: c.foreground),
-              ),
-            ],
-          )
-        : stackAppBar(
-            context,
-            ref,
-            'Notifications',
-            actions: [
-              IconButton(
-                tooltip: 'Notification settings',
-                onPressed: () => context.pushShared('notification-settings'),
-                icon: Icon(LucideIcons.settings2, size: 20, color: c.foreground),
-              ),
-            ],
-          );
-
-    return PopScope(
-      // Back leaves selection mode first, like every native inbox.
-      canPop: !selecting,
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) selected.value = const {};
-      },
-      child: Scaffold(
-        backgroundColor: c.background,
-        appBar: appBar,
-        body: Stack(
-          children: [
-            RefreshIndicator(
-              onRefresh: () async {
-                pending.value = const [];
-                await paged.refresh();
-              },
-              color: c.primary,
-              backgroundColor: c.card,
-              child: CustomScrollView(
-                controller: scroll,
-                physics: const AlwaysScrollableScrollPhysics(),
-                keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-                scrollCacheExtent: ScrollCacheExtent.pixels(perf.listCacheExtent),
-                slivers: slivers,
-              ),
-            ),
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: Spacing.lg + MediaQuery.paddingOf(context).bottom,
-              child: Center(
-                child: _NewPill(count: pending.value.length, onTap: () => mergePending(toTop: true)),
-              ),
-            ),
-          ],
+    return Scaffold(
+      backgroundColor: c.background,
+      appBar: stackAppBar(context, ref, 'Notifications'),
+      // Landscape: keep rows out from under the side notch / camera cut-out (no-op in portrait).
+      body: SafeArea(
+        top: false,
+        bottom: false,
+        child: RefreshIndicator(
+          onRefresh: feed.refresh,
+          color: c.primary,
+          backgroundColor: c.card,
+          child: CustomScrollView(
+            controller: scroll,
+            physics: const AlwaysScrollableScrollPhysics(),
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            scrollCacheExtent: ScrollCacheExtent.pixels(perf.listCacheExtent),
+            slivers: slivers,
+          ),
         ),
       ),
     );
   }
 }
 
-/// "3 new" chip for realtime arrivals held back while the reader is scrolled down.
-class _NewPill extends ConsumerWidget {
-  final int count;
-  final VoidCallback onTap;
-  const _NewPill({required this.count, required this.onTap});
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final perf = ref.watch(perfProvider);
-    final pill = Tap(
-      onTap: onTap,
-      semanticsLabel: '$count new notification${count == 1 ? '' : 's'}, show',
-      child: Container(
-        constraints: const BoxConstraints(minHeight: 40),
-        padding: const EdgeInsets.symmetric(horizontal: Spacing.lg, vertical: Spacing.sm),
-        decoration: BoxDecoration(
-          color: Palette.indigo[600],
-          borderRadius: BorderRadius.circular(Radii.full),
-          boxShadow: perf.shadows ? const [BoxShadow(color: Color(0x330f172a), blurRadius: 12, offset: Offset(0, 4))] : null,
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          spacing: 6,
-          children: [
-            const Icon(LucideIcons.arrowUp, size: 15, color: Palette.white),
-            Text(
-              '$count new',
-              style: const TextStyle(color: Palette.white, fontWeight: FontWeight.w700, fontSize: 13),
-            ),
-          ],
-        ),
-      ),
-    );
-    return IgnorePointer(
-      ignoring: count == 0,
-      child: AnimatedScale(
-        scale: count == 0 ? 0 : 1,
-        duration: Duration(milliseconds: perf.level == PerfLevel.lite ? 0 : (220 * perf.motionScale).round()),
-        curve: Curves.easeOutBack,
-        child: pill,
-      ),
-    );
-  }
-}
-
-/// Bottom sheet with the full text: shown on tap when the row has no in-app destination.
+/// Bottom sheet with the full text: shown on tap when the row has no in-app destination, and on long-press.
 void showDetail(BuildContext context, NotificationItem item, VoidCallback? onToggleRead, VoidCallback onDismiss) {
   showAppSheet<void>(
     context,
@@ -820,8 +520,7 @@ void showDetail(BuildContext context, NotificationItem item, VoidCallback? onTog
                 spacing: 2,
                 children: [
                   AppText('Time: ${formatDateTime(item.createdAt)}', variant: TextVariant.small, tone: TextTone.muted),
-                  if (item.senderName != null && item.senderName!.isNotEmpty)
-                    AppText('From: ${item.senderName}', variant: TextVariant.small, tone: TextTone.muted),
+                  if (item.senderName != null && item.senderName!.isNotEmpty) AppText('From: ${item.senderName}', variant: TextVariant.small, tone: TextTone.muted),
                 ],
               ),
             ),
@@ -839,12 +538,7 @@ void showDetail(BuildContext context, NotificationItem item, VoidCallback? onTog
                     ),
                   ),
                 Expanded(
-                  child: AppButton(
-                    title: 'Dismiss',
-                    variant: ButtonVariant.outline,
-                    icon: Icon(LucideIcons.bellOff, size: 16, color: c.foreground),
-                    onPressed: () => then(onDismiss),
-                  ),
+                  child: AppButton(title: 'Dismiss', variant: ButtonVariant.outline, icon: Icon(LucideIcons.bellOff, size: 16, color: c.foreground), onPressed: () => then(onDismiss)),
                 ),
               ],
             ),
@@ -857,43 +551,37 @@ void showDetail(BuildContext context, NotificationItem item, VoidCallback? onTog
 }
 
 class _EmptyInbox extends StatelessWidget {
-  final String message;
+  final bool searching;
   final bool isDark;
-  const _EmptyInbox({required this.message, required this.isDark});
+  const _EmptyInbox({required this.searching, required this.isDark});
 
   @override
   Widget build(BuildContext context) => Consumer(
-    builder: (context, ref, _) {
-      final c = ref.watch(colorsProvider);
-      return RepaintBoundary(
-        child: CustomPaint(
-          painter: _DashedBorder(color: c.border, radius: Radii.xl),
-          child: Container(
-            padding: const EdgeInsets.all(Spacing.xxl),
-            decoration: BoxDecoration(color: c.card, borderRadius: BorderRadius.circular(Radii.xl)),
-            child: Column(
-              children: [
-                Container(
-                  width: 56,
-                  height: 56,
-                  decoration: BoxDecoration(
-                    color: isDark ? const Color.fromRGBO(99, 102, 241, 0.2) : Palette.indigo[50],
-                    borderRadius: BorderRadius.circular(20),
-                  ),
-                  child: Icon(LucideIcons.sparkles, size: 26, color: Palette.indigo[500]),
+        builder: (context, ref, _) {
+          final c = ref.watch(colorsProvider);
+          return RepaintBoundary(
+            child: CustomPaint(
+              painter: _DashedBorder(color: c.border, radius: Radii.xl),
+              child: Container(
+                padding: const EdgeInsets.all(Spacing.xxl),
+                decoration: BoxDecoration(color: c.card, borderRadius: BorderRadius.circular(Radii.xl)),
+                child: Column(
+                  children: [
+                    Container(
+                      width: 56,
+                      height: 56,
+                      decoration: BoxDecoration(color: isDark ? const Color.fromRGBO(99, 102, 241, 0.2) : Palette.indigo[50], borderRadius: BorderRadius.circular(20)),
+                      child: Icon(LucideIcons.sparkles, size: 26, color: Palette.indigo[500]),
+                    ),
+                    const Padding(padding: EdgeInsets.only(top: Spacing.md), child: AppText('All caught up', variant: TextVariant.subheading)),
+                    AppText(searching ? 'No notifications match your search.' : 'New messages and test alerts will appear here.', variant: TextVariant.caption, tone: TextTone.muted, textAlign: TextAlign.center),
+                  ],
                 ),
-                const Padding(
-                  padding: EdgeInsets.only(top: Spacing.md),
-                  child: AppText('All caught up', variant: TextVariant.subheading),
-                ),
-                AppText(message, variant: TextVariant.caption, tone: TextTone.muted, textAlign: TextAlign.center),
-              ],
+              ),
             ),
-          ),
-        ),
+          );
+        },
       );
-    },
-  );
 }
 
 /// RN `borderStyle: 'dashed'` for the empty card.

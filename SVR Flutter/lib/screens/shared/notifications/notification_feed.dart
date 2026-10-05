@@ -3,37 +3,13 @@ import '../../../lib/date_utils.dart';
 import '../../../models/profile.dart';
 import '../../../lib/my_batches.dart';
 
-/// [academic], [attendance] and [fees] come from a stored row's `type`/`link` (see [kindFor]).
-enum NotificationKind { message, homeworkDue, testDue, result, announcement, general, academic, attendance, fees }
+enum NotificationKind { message, homeworkDue, testDue, result, announcement, general }
 
 /// Which table owns a row's read state: `messages.is_read`, `notifications.read`, or none (schedule reminders).
 enum NotificationSource { message, stored, reminder }
 
-final _attendanceRe = RegExp(r'attendance|\blate\b|\blate[_-]|absent');
-final _chatRe = RegExp(r'\b(chat|message)');
-final _feesRe = RegExp(r'\bfees?\b|\b(payment|dues|invoice|receipt)');
-final _resultRe = RegExp(r'\b(result|mark|grade|report|score)');
-final _academicRe = RegExp(r'\b(homework|tests?\b|test[_-]|quiz|class|exam|summary|assignment|doubt|material|leave)');
-
-/// Category of a stored `notifications` row from its existing `type` and `link` (no extra columns). The type
-/// decides first, then the deep link; anything unrecognised is an announcement.
-NotificationKind kindFor(String? type, String? link) {
-  NotificationKind? match(String v) => v.isEmpty
-      ? null
-      : _attendanceRe.hasMatch(v) || v.contains('/attendance')
-          ? NotificationKind.attendance
-          : _chatRe.hasMatch(v)
-              ? NotificationKind.message
-              : _feesRe.hasMatch(v) || v.contains('/payments') || v.contains('/fees')
-                  ? NotificationKind.fees
-                  : _resultRe.hasMatch(v)
-                      ? NotificationKind.result
-                      : _academicRe.hasMatch(v)
-                          ? NotificationKind.academic
-                          : null;
-  // `test_paper` and `fee-reminder` alike: underscores would otherwise defeat the word boundaries.
-  return match((type ?? '').toLowerCase().replaceAll('_', '-')) ?? match((link ?? '').toLowerCase()) ?? NotificationKind.announcement;
-}
+const kMessagePage = 20;
+const kStoredPage = 30;
 
 class NotificationItem {
   final String id;
@@ -131,7 +107,7 @@ NotificationItem storedItem(Map<String, dynamic> n) {
     message: message != null && message.isNotEmpty ? message : 'You have an update.',
     createdAt: n['created_at'] as String,
     link: n['link'] as String?,
-    kind: kindFor(n['type'] as String?, n['link'] as String?),
+    kind: NotificationKind.announcement,
     isRead: n['read'] == true,
     senderName: n['sender_name'] as String?,
   );
@@ -146,7 +122,7 @@ Future<List<NotificationItem>> _messages(String uid, UserRole role, {required in
 }
 
 Future<List<NotificationItem>> _stored(String uid, {required int limit, String? before}) async {
-  var q = supabase.from('notifications').select('id, title, message, type, link, read, created_at, sender_name').eq('user_id', uid);
+  var q = supabase.from('notifications').select('id, title, message, link, read, created_at, sender_name').eq('user_id', uid);
   if (before != null) q = q.lt('created_at', before);
   final rows = await q.order('created_at', ascending: false).limit(limit);
   return [for (final n in rows) storedItem(n)];
@@ -194,21 +170,26 @@ Future<List<NotificationItem>> _reminders(String uid, UserRole role) async {
 List<NotificationItem> sortFeed(Iterable<NotificationItem> items) => items.toList()..sort((a, b) => b.at.compareTo(a.at));
 
 /// Ported from NotificationPageClient (all roles): newest messages + stored notifications + (students)
-/// homework/test reminders, as keyset pages: newest first, strictly older than [after] (the last row shown).
-/// Each source is asked for [size] rows and the merge keeps the newest [size]: rows cut from one source come
-/// back on the next page, so the two streams interleave correctly and a realtime insert cannot shift a page.
-/// Schedule reminders (students) ride on the first page only.
-Future<List<NotificationItem>> fetchFeedPage(String uid, UserRole role, {NotificationItem? after, required int size}) async {
-  final before = after?.createdAt;
-  // Started first so it runs alongside the two row queries; a reminder failure must not blank the inbox.
-  final reminders = after == null ? _reminders(uid, role).catchError((Object _) => const <NotificationItem>[]) : null;
+/// homework/test reminders. The three sources load in parallel (they were a five-hop waterfall).
+/// [messageLimit]/[storedLimit] grow with paging so a refetch keeps every row the user already scrolled to.
+Future<List<NotificationItem>> fetchNotificationFeed(String uid, UserRole role, {int messageLimit = kMessagePage, int storedLimit = kStoredPage}) async {
+  // eagerError: the first failure surfaces as-is (a ParallelWaitError would hide the network error that
+  // lets useAsyncData fall back to the offline copy).
   final parts = await Future.wait([
-    _messages(uid, role, limit: size, before: before),
-    _stored(uid, limit: size, before: before),
+    _messages(uid, role, limit: messageLimit),
+    _stored(uid, limit: storedLimit),
+    _reminders(uid, role),
   ], eagerError: true);
-  final rows = sortFeed(parts.expand((p) => p));
-  final page = rows.length > size ? rows.sublist(0, size) : rows;
-  return reminders == null ? page : [...await reminders, ...page];
+  return sortFeed(parts.expand((p) => p));
+}
+
+/// One page older than the given cursors; a null cursor skips that source (already exhausted).
+Future<({List<NotificationItem> items, int messages, int stored})> fetchOlderNotifications(String uid, UserRole role, {String? messagesBefore, String? storedBefore}) async {
+  final parts = await Future.wait([
+    messagesBefore == null ? Future.value(const <NotificationItem>[]) : _messages(uid, role, limit: kMessagePage, before: messagesBefore),
+    storedBefore == null ? Future.value(const <NotificationItem>[]) : _stored(uid, limit: kStoredPage, before: storedBefore),
+  ], eagerError: true);
+  return (items: [...parts[0], ...parts[1]], messages: parts[0].length, stored: parts[1].length);
 }
 
 /// Merge by id (incoming wins) and re-sort; returns [prev] itself when nothing changed so callers can skip a rebuild.

@@ -1,153 +1,172 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart' show ScrollCacheExtent;
+import 'package:flutter/rendering.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
-import 'package:url_launcher/url_launcher.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestTransformBuilder;
 
 import '../../auth/auth_provider.dart';
-import '../../components/announcements/announce_sheet.dart';
 import '../../components/students/student_quick_sheet.dart';
 import '../../core/supabase.dart';
 import '../../hooks/use_async_data.dart';
 import '../../hooks/use_debounced.dart';
-import '../../hooks/use_layout.dart';
-import '../../lib/csv_export.dart' show fetchAllPages;
-import '../../lib/date_utils.dart' show getISTDateParts, getStartOfMonthIST, monthNames;
-import '../../lib/device_tier.dart' show listCacheExtent;
+import '../../lib/churn_risk.dart';
+import '../../lib/date_utils.dart' show getDaysAgoIST, getISTDateParts;
+import '../../lib/device_tier.dart';
+import '../../lib/haptics.dart';
 import '../../lib/isolates.dart';
 import '../../lib/my_batches.dart';
 import '../../lib/payment_status.dart';
-import '../../lib/whatsapp.dart';
+import '../../navigation/router.dart';
 import '../../shell/role_shell.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
-import 'attendance_register_screen.dart' show routeQueryParam;
+import 'students_attention.dart';
 
 typedef _Row = Map<String, dynamic>;
 
-/// This month's fee for one student: approved, submitted and waiting for approval, or nothing yet.
-enum FeeState { paid, awaiting, due }
+const _tabular = TextStyle(fontFeatures: [FontFeature.tabularFigures()]);
+/// An unpaid month only counts against the student after the default due day (matches churn_risk / reminders).
+const _feeDueDay = 10;
 
-class TutorStudent {
-  final String id;
-  final String? fullName;
-  final String email;
+class _Roster {
+  final List<({String id, String name})> batches;
+  final List<AttentionStudent> students;
+  /// Attendance, marks, fees or the dropout radar could not be read: some signals are missing.
+  final bool partial;
+  const _Roster({this.batches = const [], this.students = const [], this.partial = false});
 
-  /// The student's own number and the first parent number on file (father, then mother).
-  final String? phone, parentPhone;
-  final String? avatarUrl;
-  final List<String> batchIds;
-
-  /// Classes marked / attended (present or late) this month; null when attendance could not be read.
-  final int? marked, attended;
-
-  /// Null when payments could not be read.
-  final FeeState? fee;
-  const TutorStudent({
-    required this.id,
-    this.fullName,
-    required this.email,
-    this.phone,
-    this.parentPhone,
-    this.avatarUrl,
-    this.batchIds = const [],
-    this.marked,
-    this.attended,
-    this.fee,
-  });
-
-  String get displayName => (fullName ?? '').trim().isNotEmpty ? fullName!.trim() : email;
-
-  /// Attendance rate this month; null before the first marked class.
-  int? get percent => marked == null || marked == 0 ? null : ((attended ?? 0) / marked! * 100).round();
-
-  /// Number a family is reached on: a parent first, the student's own otherwise.
-  String? get familyPhone => parentPhone ?? phone;
-
-  Map<String, dynamic> toJson() => {
-    'id': id,
-    'full_name': fullName,
-    'email': email,
-    'phone': phone,
-    'parent_phone': parentPhone,
-    'avatar_url': avatarUrl,
-    'batch_ids': batchIds,
-    'marked': marked,
-    'attended': attended,
-    'fee': fee?.name,
-  };
-
-  factory TutorStudent.fromJson(Map<String, dynamic> j) => TutorStudent(
-    id: (j['id'] ?? '').toString(),
-    fullName: j['full_name'] as String?,
-    email: (j['email'] ?? '').toString(),
-    phone: j['phone'] as String?,
-    parentPhone: j['parent_phone'] as String?,
-    avatarUrl: j['avatar_url'] as String?,
-    batchIds: [for (final b in (j['batch_ids'] as List? ?? const [])) b.toString()],
-    marked: (j['marked'] as num?)?.toInt(),
-    attended: (j['attended'] as num?)?.toInt(),
-    fee: FeeState.values.where((f) => f.name == j['fee']).firstOrNull,
-  );
+  Map<String, dynamic> toJson() => {'batches': [for (final b in batches) {'id': b.id, 'name': b.name}], 'students': [for (final s in students) s.toJson()], 'partial': partial};
+  factory _Roster.fromJson(Map<String, dynamic> j) => _Roster(
+        batches: [for (final b in ((j['batches'] as List?) ?? const []).whereType<Map>()) (id: (b['id'] ?? '').toString(), name: (b['name'] ?? '').toString())],
+        students: [for (final s in ((j['students'] as List?) ?? const []).whereType<Map>()) AttentionStudent.fromJson(Map<String, dynamic>.from(s))],
+        partial: j['partial'] == true,
+      );
 }
 
-class TutorStudentsData {
-  /// Batch id → name, in display order.
-  final Map<String, String> batches;
-  final List<TutorStudent> students;
-  const TutorStudentsData({this.batches = const {}, this.students = const []});
+/// Every row of a paged query (PostgREST caps a response at 1000).
+Future<List<_Row>> _all(PostgrestTransformBuilder<List<_Row>> Function(int from, int to) page, {int cap = 20000}) async {
+  final rows = <_Row>[];
+  for (var from = 0; from < cap; from += 1000) {
+    final data = await page(from, from + 999);
+    rows.addAll(data);
+    if (data.length < 1000) break;
+  }
+  return rows;
+}
 
-  Map<String, dynamic> toJson() => {
-    'batches': [
-      for (final b in batches.entries) [b.key, b.value],
-    ],
-    'students': [for (final s in students) s.toJson()],
-  };
+/// `.in()` lists of 200 ids, in parallel.
+Future<List<_Row>> _chunked(List<String> ids, Future<List<_Row>> Function(List<String> chunk) query) async =>
+    (await Future.wait([for (var i = 0; i < ids.length; i += 200) query(ids.sublist(i, i + 200 > ids.length ? ids.length : i + 200))])).expand((r) => r).toList();
 
-  factory TutorStudentsData.fromJson(Map<String, dynamic> j) => TutorStudentsData(
-    batches: {for (final b in (j['batches'] as List? ?? const []).whereType<List>()) '${b[0]}': '${b[1]}'},
-    students: [for (final s in (j['students'] as List? ?? const []).whereType<Map>()) TutorStudent.fromJson(Map<String, dynamic>.from(s))],
-  );
+/// Decorating reads: a missing table/column (or RLS denial) hides that signal instead of failing the roster.
+Future<T?> _optional<T>(Future<T> f) async {
+  try {
+    return await f;
+  } catch (_) {
+    return null;
+  }
 }
 
 String? _str(Object? v) => v is String && v.trim().isNotEmpty ? v.trim() : null;
 
-/// Joins the roster with this month's marks and fees. [attendance] / [payments] are null when that read failed:
-/// the rows then carry no rate / fee state instead of a wrong one.
-List<TutorStudent> foldTutorStudents({
-  required List<Map<String, dynamic>> profiles,
-  required List<Map<String, dynamic>> enrollments,
-  List<Map<String, dynamic>>? attendance,
-  List<Map<String, dynamic>>? payments,
-}) {
+Future<_Roster> _loadRoster(String uid) async {
+  final links = await tutorBatchLinkRows(uid);
+  final linked = {for (final l in links) (l['batch_id'] ?? '').toString()}..remove('');
+  if (linked.isEmpty) return const _Roster();
+
+  final base = await Future.wait<List<_Row>>([
+    supabase.from('batches').select('id, name').inFilter('id', linked.toList()).eq('is_active', true).order('name'),
+    _all((f, t) => supabase.from('enrollments').select('batch_id, student_id').inFilter('batch_id', linked.toList()).eq('is_active', true).order('student_id').order('batch_id').range(f, t), cap: 5000),
+  ]);
+  final batches = [for (final b in base[0]) (id: (b['id'] ?? '').toString(), name: (b['name'] ?? '').toString())];
+  final active = {for (final b in batches) b.id};
+  final enrolled = base[1].where((e) => active.contains(e['batch_id'])).toList();
+  final ids = ({for (final e in enrolled) (e['student_id'] ?? '').toString()}..remove('')).toList();
+  if (ids.isEmpty) return _Roster(batches: batches);
+
+  final now = getISTDateParts();
+  final d30 = getDaysAgoIST(30);
+  final results = await Future.wait<Object?>([
+    _chunked(ids, (c) => supabase.from('profiles').select('id, full_name, email, phone, father_phone, mother_phone, avatar_url').inFilter('id', c).eq('is_active', true)),
+    _optional(_all((f, t) => supabase.from('attendance').select('student_id, date, status').inFilter('batch_id', active.toList()).gte('date', getDaysAgoIST(42)).order('id').range(f, t))),
+    _optional(_chunked(ids, (c) => _all((f, t) => supabase.from('marks').select('student_id, score, created_at, exam:exam_id(total_marks)').inFilter('student_id', c).gte('created_at', '${getDaysAgoIST(180)}T00:00:00+05:30').order('created_at', ascending: false).range(f, t), cap: 5000))),
+    _optional(_chunked(ids, (c) => supabase.from('payments').select('student_id, status, proof_url, transaction_id').inFilter('student_id', c).eq('month', now.month).eq('year', now.year).limit(1000))),
+    // Homework streak, last-test and overdue-fee flags: the shared dropout radar, not a second copy of it.
+    // Chunked like the other id lists: one in.(...) of 200+ uuids overflows PostgREST's URL limit. Risk is per student,
+    // so concatenating chunk results is exact.
+    _optional(Future.wait([for (var i = 0; i < ids.length; i += 200) loadChurnRisk(ids.sublist(i, (i + 200).clamp(0, ids.length)))]).then((r) => r.expand((x) => x).toList())),
+  ]);
+  final profiles = results[0] as List<_Row>;
+  final attendance = results[1] as List<_Row>?;
+  final marks = results[2] as List<_Row>?;
+  final payments = results[3] as List<_Row>?;
+  final churn = results[4] as List<StudentRisk>?;
+  final feeDayPassed = now.day > _feeDueDay;
+
+  final students = await runHeavy(
+    () => _fold(profiles, enrolled, attendance, marks, payments, churn, d30: d30, feeDayPassed: feeDayPassed),
+    size: (attendance?.length ?? 0) * 60 + (marks?.length ?? 0) * 80,
+  );
+  return _Roster(batches: batches, students: students, partial: attendance == null || marks == null || payments == null || churn == null);
+}
+
+List<AttentionStudent> _fold(List<_Row> profiles, List<_Row> enrolled, List<_Row>? attendance, List<_Row>? marks, List<_Row>? payments, List<StudentRisk>? churn, {required String d30, required bool feeDayPassed}) {
+  Map<String, List<_Row>> by(List<_Row>? rows) {
+    final m = <String, List<_Row>>{};
+    for (final r in rows ?? const <_Row>[]) {
+      (m[(r['student_id'] ?? '').toString()] ??= []).add(r);
+    }
+    return m;
+  }
+
   final batchesOf = <String, List<String>>{};
-  for (final e in enrollments) {
+  for (final e in enrolled) {
     final list = batchesOf[(e['student_id'] ?? '').toString()] ??= [];
     final b = (e['batch_id'] ?? '').toString();
-    if (b.isNotEmpty && !list.contains(b)) list.add(b);
+    if (!list.contains(b)) list.add(b);
   }
-  final marks = <String, List<int>>{}; // id → [marked, attended]
-  for (final a in attendance ?? const <_Row>[]) {
-    final m = marks[(a['student_id'] ?? '').toString()] ??= [0, 0];
-    m[0]++;
-    if (a['status'] == 'present' || a['status'] == 'late') m[1]++;
-  }
-  final fees = <String, FeeState>{};
+  final attBy = by(attendance), marksBy = by(marks);
+  final fees = <String, String>{};
   for (final p in payments ?? const <_Row>[]) {
     final id = (p['student_id'] ?? '').toString();
     if (isPaidLikePaymentStatus(p['status'])) {
-      fees[id] = FeeState.paid;
-    } else if (fees[id] != FeeState.paid && isPendingPaymentStatus(p['status']) && (_str(p['proof_url']) != null || _str(p['transaction_id']) != null)) {
-      fees[id] = FeeState.awaiting;
+      fees[id] = 'paid';
+    } else if (fees[id] != 'paid' && isPendingPaymentStatus(p['status']) && (_str(p['proof_url']) != null || _str(p['transaction_id']) != null)) {
+      fees[id] = 'awaiting';
     }
   }
+  final churnBy = {
+    for (final r in churn ?? const <StudentRisk>[]) r.studentId: {for (var i = 0; i < r.flags.length && i < r.reasons.length; i++) r.flags[i]: r.reasons[i]},
+  };
+
   return [
     for (final p in profiles)
       () {
         final id = (p['id'] ?? '').toString();
-        return TutorStudent(
+        final att = (attBy[id] ?? <_Row>[])..sort((a, b) => (b['date'] ?? '').toString().compareTo((a['date'] ?? '').toString()));
+        final recent = att.where((a) => (a['date'] ?? '').toString().compareTo(d30) >= 0).toList();
+        final attended = recent.where((a) => a['status'] == 'present' || a['status'] == 'late').length;
+        final pct = attendance != null && recent.isNotEmpty ? (attended / recent.length * 100).round() : null;
+        final pcts = [
+          for (final m in marksBy[id] ?? const <_Row>[])
+            () {
+              final raw = m['exam'];
+              final exam = raw is List ? (raw.isNotEmpty ? raw.first as Map? : null) : raw as Map?;
+              final total = (exam?['total_marks'] as num?) ?? 0;
+              return ((m['score'] as num?) ?? 0) / (total != 0 ? total : 100) * 100;
+            }(),
+        ];
+        final fee = payments == null ? null : (fees[id] ?? 'due');
+        final a = assessAttention(
+          attendancePct: pct,
+          absentStreak: absentStreakOf(att.map((r) => r['status'] as String?)),
+          marksDelta: marksTrendOf(pcts),
+          feeDue: fee == 'due' && feeDayPassed,
+          churn: churnBy[id] ?? const {},
+        );
+        return AttentionStudent(
           id: id,
           fullName: _str(p['full_name']),
           email: (p['email'] ?? '').toString(),
@@ -155,473 +174,241 @@ List<TutorStudent> foldTutorStudents({
           parentPhone: _str(p['father_phone']) ?? _str(p['mother_phone']),
           avatarUrl: _str(p['avatar_url']),
           batchIds: batchesOf[id] ?? const [],
-          marked: attendance == null ? null : (marks[id]?[0] ?? 0),
-          attended: attendance == null ? null : (marks[id]?[1] ?? 0),
-          fee: payments == null ? null : (fees[id] ?? FeeState.due),
+          attendancePct: pct,
+          fee: fee,
+          risk: a.score,
+          reasons: a.reasons,
         );
       }(),
-  ]..sort((a, b) => a.displayName.toLowerCase().compareTo(b.displayName.toLowerCase()));
+  ]..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
 }
 
-enum StudentFilter { everyone, feeDue, lowAttendance }
+// ---------------------------------------------------------------------------------------------------------
+// Screen
+// ---------------------------------------------------------------------------------------------------------
 
-/// Attendance under this rate counts as low (the app's colour bands use the same line).
-const lowAttendancePercent = 75;
+enum _View { attention, all }
 
-/// Name, email or phone match (digits only for numbers, so "98765 43210" finds "+91 9876543210"), one batch, one flag.
-List<TutorStudent> filterTutorStudents(List<TutorStudent> all, {String query = '', String? batchId, StudentFilter filter = StudentFilter.everyone}) {
-  final q = query.trim().toLowerCase();
-  final digits = q.replaceAll(RegExp(r'\D'), '');
-  bool phoneHit(String? p) => digits.length >= 3 && p != null && p.replaceAll(RegExp(r'\D'), '').contains(digits);
-  return [
-    for (final s in all)
-      if ((batchId == null || s.batchIds.contains(batchId)) &&
-          (q.isEmpty || s.displayName.toLowerCase().contains(q) || s.email.toLowerCase().contains(q) || phoneHit(s.phone) || phoneHit(s.parentPhone)) &&
-          switch (filter) {
-            StudentFilter.everyone => true,
-            StudentFilter.feeDue => s.fee == FeeState.due,
-            StudentFilter.lowAttendance => s.percent != null && s.percent! < lowAttendancePercent,
-          })
-        s,
-  ];
-}
-
-// Own scope on purpose: the closure sent to the isolate must capture plain data only.
-Future<List<TutorStudent>> _fold(List<_Row> profiles, List<_Row> enrollments, List<_Row>? attendance, List<_Row>? payments) => runHeavy(
-  () => foldTutorStudents(profiles: profiles, enrollments: enrollments, attendance: attendance, payments: payments),
-  size: (attendance?.length ?? 0) * 48 + profiles.length * 200,
-);
-
-Future<T?> _optional<T>(Future<T> f) => f.then<T?>((v) => v, onError: (Object _) => null);
-
-List<List<String>> _chunks(List<String> ids) => [for (var i = 0; i < ids.length; i += 200) ids.sublist(i, i + 200 > ids.length ? ids.length : i + 200)];
-
-Future<TutorStudentsData> loadTutorStudents(String uid) async {
-  final ids = (await tutorBatchLinkRows(uid)).map((l) => (l['batch_id'] ?? '').toString()).where((id) => id.isNotEmpty).toList();
-  if (ids.isEmpty) return const TutorStudentsData();
-  final now = getISTDateParts(DateTime.now());
-  final (batches, enrollments) = await (
-    supabase.from('batches').select('id, name').inFilter('id', ids).eq('is_active', true).order('name'),
-    fetchAllPages(
-      cap: 5000,
-      (from, to) => supabase
-          .from('enrollments')
-          .select('batch_id, student_id')
-          .inFilter('batch_id', ids)
-          .eq('is_active', true)
-          .order('student_id')
-          .order('batch_id')
-          .range(from, to),
-    ),
-  ).wait;
-  final names = {for (final b in batches) (b['id'] ?? '').toString(): (b['name'] ?? '').toString()};
-  final enrolled = [
-    for (final e in enrollments)
-      if (names.containsKey(e['batch_id'])) e,
-  ];
-  final studentIds = {for (final e in enrolled) (e['student_id'] ?? '').toString()}.where((id) => id.isNotEmpty).toList();
-  if (studentIds.isEmpty) return TutorStudentsData(batches: names);
-  final active = names.keys.toList();
-  final (profiles, attendance, payments) = await (
-    Future.wait([
-      for (final c in _chunks(studentIds))
-        supabase.from('profiles').select('id, full_name, email, phone, father_phone, mother_phone, avatar_url').inFilter('id', c).eq('is_active', true),
-    ]),
-    // Marks and fees decorate the rows; the directory still opens when either cannot be read.
-    _optional(
-      fetchAllPages(
-        cap: 20000,
-        (from, to) =>
-            supabase.from('attendance').select('student_id, status').inFilter('batch_id', active).gte('date', getStartOfMonthIST()).order('id').range(from, to),
-      ),
-    ),
-    _optional(
-      Future.wait([
-        for (final c in _chunks(studentIds))
-          supabase
-              .from('payments')
-              .select('student_id, status, proof_url, transaction_id')
-              .inFilter('student_id', c)
-              .eq('month', now.month)
-              .eq('year', now.year)
-              .limit(1000),
-      ]),
-    ),
-  ).wait;
-  return TutorStudentsData(
-    batches: names,
-    students: await _fold([for (final c in profiles) ...c], enrolled, attendance, payments == null ? null : [for (final c in payments) ...c]),
-  );
-}
-
-/// My Students: everyone across this tutor's active batches. Route '/tutor/students' ([batchId] preselects a batch).
+/// Tutor "My Students": everyone across active batches, ranked by who needs attention first.
+/// Port + upgrade of web `src/app/tutor/students/PageClient.tsx`.
 class TutorStudentsScreen extends HookConsumerWidget {
-  final String? batchId;
-  const TutorStudentsScreen({super.key, this.batchId});
+  const TutorStudentsScreen({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final c = ref.watch(colorsProvider);
-    final toast = ref.read(toastProvider);
-    final uid = ref.watch(profileProvider.select((p) => p!.id));
-    final layout = useLayout();
-    final wanted = batchId ?? routeQueryParam(context, 'batchId');
-    final batch = useState<String?>(wanted);
-    final flag = useState(StudentFilter.everyone);
-    final search = useTextEditingController();
-    final query = useDebouncedText(search, 250);
-    useEffect(() {
-      if (wanted != null) batch.value = wanted;
-      return null;
-    }, [wanted]);
+    final isDark = ref.watch(isDarkProvider);
+    final uid = ref.watch(userIdProvider) ?? '';
 
-    final q = useAsyncData<TutorStudentsData>(
-      () => loadTutorStudents(uid),
+    final q = useAsyncData<_Roster>(
+      () => _loadRoster(uid),
       cacheKey: 'tutor-students:v1:$uid',
       keys: [uid],
-      encode: (d) => d.toJson(),
-      decode: (j) => TutorStudentsData.fromJson(Map<String, dynamic>.from(j as Map)),
+      enabled: uid.isNotEmpty,
+      encode: (r) => r.toJson(),
+      decode: (j) => _Roster.fromJson(Map<String, dynamic>.from(j as Map)),
     );
+    final view = useState(_View.attention);
+    final batch = useState<String?>(null);
+    final searchCtl = useTextEditingController();
+    final search = useDebouncedText(searchCtl);
+
     final data = q.data;
-    final all = data?.students ?? const <TutorStudent>[];
-    final batches = data?.batches ?? const <String, String>{};
-    // A batch from the link that this tutor no longer teaches shows everyone instead of an empty list.
-    final batchKey = batches.containsKey(batch.value) ? batch.value : null;
-    final shown = useMemoized(() => filterTutorStudents(all, query: query, batchId: batchKey, filter: flag.value), [all, query, batchKey, flag.value]);
-    final month = monthNames[getISTDateParts(DateTime.now()).month - 1];
+    final all = data?.students ?? const <AttentionStudent>[];
+    final batches = data?.batches ?? const <({String id, String name})>[];
+    final attention = useMemoized(() => rankNeedsAttention(all), [data]);
+    final batchName = useMemoized(() => {for (final b in batches) b.id: b.name}, [data]);
+    // A batch this tutor no longer teaches (stale cache) shows everyone instead of an empty list.
+    final batchKey = batch.value != null && batchName.containsKey(batch.value) ? batch.value : null;
+    final shown = useMemoized(() => filterAttentionStudents(view.value == _View.attention ? attention : all, query: search, batchId: batchKey), [data, view.value, search, batchKey]);
+    final filtering = search.trim().isNotEmpty || batchKey != null;
 
-    String batchLabel(TutorStudent s) => s.batchIds.map((b) => batches[b]).whereType<String>().join(', ');
-
-    Future<void> call(String? number) async {
-      final digits = (number ?? '').replaceAll(RegExp(r'[^0-9+]'), '');
-      var ok = false;
-      try {
-        ok = digits.isNotEmpty && await launchUrl(Uri(scheme: 'tel', path: digits));
-      } catch (_) {}
-      if (!ok) toast.error('Could not start the call', digits.isEmpty ? 'No phone number on this profile' : 'Dial $digits from your phone');
+    void clearFilters() {
+      haptics.lightClick();
+      searchCtl.clear();
+      batch.value = null;
     }
 
-    void openProfile(TutorStudent s) => context.push('/tutor/students/${s.id}');
-
-    void actions(TutorStudent s) => showAppSheet<void>(
-      context,
-      title: s.displayName,
-      subtitle: batchLabel(s),
-      builder: (ctx) {
-        Widget item(String title, IconData icon, VoidCallback run, {String? subtitle, Color? color}) => ListRow(
-          title: title,
-          subtitle: subtitle,
-          left: Icon(icon, size: 20, color: color ?? c.foreground),
-          chevron: false,
-          onTap: () {
-            Navigator.of(ctx).pop();
-            run();
-          },
-        );
-        return Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            item('Open profile', LucideIcons.user, () => openProfile(s)),
-            item(
-              'Quick summary',
-              LucideIcons.chartColumn,
-              () => showStudentQuickSheet(
-                context,
-                student: QuickStudent(id: s.id, fullName: s.fullName, email: s.email),
-                onChat: (x) => context.push(Uri(path: '/tutor/chat/${x.id}', queryParameters: {'name': s.displayName, 'email': s.email}).toString()),
-                onRecordFee: (x) => context.push(Uri(path: '/tutor/fees', queryParameters: {'studentId': x.id}).toString()),
-              ),
-              subtitle: 'Attendance, marks and fees',
-            ),
-            if (s.parentPhone != null) item('Call parent', LucideIcons.phone, () => call(s.parentPhone), subtitle: s.parentPhone),
-            if (s.phone != null) item('Call student', LucideIcons.phone, () => call(s.phone), subtitle: s.phone),
-            if (toWhatsAppNumber(s.familyPhone) != null)
-              item('WhatsApp parent', LucideIcons.messageCircle, () async {
-                if (!await openWhatsApp(s.familyPhone, "Hi, this is ${s.displayName}'s tutor from SVR Tuition.")) toast.error('Could not open WhatsApp');
-              }, color: Palette.green[600]),
-            item(
-              'Message in app',
-              LucideIcons.messageSquare,
-              () => context.push(Uri(path: '/tutor/chat/${s.id}', queryParameters: {'name': s.displayName, 'email': s.email}).toString()),
-            ),
-            item(
-              'Notify family',
-              LucideIcons.bellRing,
-              () => showAnnounceSheet(context, recipients: ['family:${s.id}'], audienceLabel: "${s.displayName}'s family"),
-              subtitle: 'Student and linked parents',
-            ),
-            if (s.batchIds.isNotEmpty)
-              item(
-                'Open attendance',
-                LucideIcons.clipboardCheck,
-                () => context.push(Uri(path: '/tutor/attendance', queryParameters: {'batchId': batchKey ?? s.batchIds.first}).toString()),
-              ),
-            item('Record fee', LucideIcons.indianRupee, () => context.push(Uri(path: '/tutor/fees', queryParameters: {'studentId': s.id}).toString())),
-          ],
-        );
-      },
-    );
-
-    /// Fee reminder / notice to every family in the current view (the announce sheet confirms before sending).
-    void notifyShown() {
-      if (shown.isEmpty) return;
-      // The send route takes at most 500 targets.
-      final targets = shown.take(500).toList();
-      final due = flag.value == StudentFilter.feeDue;
-      showAnnounceSheet(
+    void openStudent(AttentionStudent s) {
+      haptics.lightClick();
+      showStudentQuickSheet(
         context,
-        recipients: [for (final s in targets) 'family:${s.id}'],
-        audienceLabel: targets.length == 1 ? "${targets.first.displayName}'s family" : '${targets.length} families',
-        title: due ? 'Fee reminder: $month' : null,
-        message: due ? 'The tuition fee for $month is pending. Please pay by cash or UPI at the next class. Thank you!' : null,
-        type: due ? 'payment' : 'announcement',
-        link: due ? '/student/payments' : null,
+        student: QuickStudent(id: s.id, fullName: s.fullName, email: s.email),
+        onChat: (qs) => context.push(Uri(path: '/tutor/chat/${qs.id}', queryParameters: {'name': s.name, 'email': qs.email}).toString()),
+        onRecordFee: (qs) => context.push(Uri(path: '/tutor/fees', queryParameters: {'studentId': qs.id}).toString()),
       );
     }
 
-    final header = Padding(
-      padding: const EdgeInsets.fromLTRB(Spacing.lg, Spacing.md, Spacing.lg, Spacing.sm),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: Spacing.sm,
-        children: [
-          AppInput(
-            placeholder: 'Search by name or phone',
-            controller: search,
-            textInputAction: TextInputAction.search,
-            left: Icon(LucideIcons.search, size: 18, color: c.mutedForeground),
-          ),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              spacing: Spacing.sm,
-              children: [
-                AppChip(label: 'All batches', selected: batchKey == null, outline: true, onTap: () => batch.value = null),
-                for (final b in batches.entries) AppChip(label: b.value, selected: batchKey == b.key, outline: true, onTap: () => batch.value = b.key),
-              ],
-            ),
-          ),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              spacing: Spacing.sm,
-              children: [
-                AppChip(label: 'Everyone', selected: flag.value == StudentFilter.everyone, onTap: () => flag.value = StudentFilter.everyone),
-                AppChip(
-                  label: 'Fee due',
-                  selected: flag.value == StudentFilter.feeDue,
-                  color: Palette.amber[600],
-                  onTap: () => flag.value = StudentFilter.feeDue,
-                ),
-                AppChip(
-                  label: 'Below $lowAttendancePercent%',
-                  selected: flag.value == StudentFilter.lowAttendance,
-                  color: Palette.red[600],
-                  onTap: () => flag.value = StudentFilter.lowAttendance,
-                ),
-              ],
-            ),
-          ),
-          Row(
-            spacing: Spacing.sm,
-            children: [
-              Expanded(
-                child: AppText(
-                  '${shown.length} of ${all.length} student${all.length == 1 ? '' : 's'}${q.fromCache ? ' · offline copy' : ''}',
-                  variant: TextVariant.small,
-                  tone: TextTone.muted,
-                  maxLines: 1,
-                ),
-              ),
-              AppButton(
-                title: 'Notify',
-                size: ButtonSize.sm,
-                variant: ButtonVariant.outline,
-                disabled: shown.isEmpty,
-                onPressed: notifyShown,
-                icon: Icon(LucideIcons.megaphone, size: 14, color: c.foreground),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-
-    Widget scrollable(Widget child) => AppScreen(
-      onRefresh: q.refresh,
-      contentPadding: const EdgeInsets.symmetric(horizontal: Spacing.lg),
-      child: child,
-    );
-
-    Widget list;
-    if (q.loading && data == null) {
-      list = scrollable(const SkeletonList(count: 6));
-    } else if (q.error != null && data == null) {
-      list = scrollable(ErrorState(error: q.error, onRetry: q.refetch));
-    } else if (all.isEmpty) {
-      list = scrollable(
-        EmptyState(
-          title: batches.isEmpty ? 'No batches assigned yet' : 'No students yet',
-          description: batches.isEmpty ? 'Ask an admin to link you to a batch first.' : 'Students appear here once they are enrolled in your batches.',
-          icon: Icon(LucideIcons.users, size: 26, color: c.mutedForeground),
-        ),
-      );
-    } else if (shown.isEmpty) {
-      list = scrollable(
-        EmptyState(
-          title: 'No students match',
-          description: 'Try another name, batch or filter.',
-          icon: Icon(LucideIcons.searchX, size: 26, color: c.mutedForeground),
-          action: () {
-            search.clear();
-            batch.value = null;
-            flag.value = StudentFilter.everyone;
+    final header = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: Spacing.md,
+      children: [
+        Segmented<_View>(
+          value: view.value,
+          options: const [SegmentOption(value: _View.attention, label: 'Needs attention'), SegmentOption(value: _View.all, label: 'All students')],
+          onChanged: (v) {
+            if (v == view.value) return;
+            haptics.selection();
+            view.value = v;
           },
-          actionLabel: 'Clear filters',
         ),
-      );
-    } else {
-      // Tablets lay the same rows out in columns; each list item is one line of cards.
-      final cols = layout.columns;
-      final lines = (shown.length / cols).ceil();
-      Widget card(TutorStudent s) =>
-          TutorStudentRow(key: ValueKey(s.id), student: s, batches: batchLabel(s), month: month, onTap: () => openProfile(s), onMore: () => actions(s));
-      list = RefreshIndicator.adaptive(
-        onRefresh: q.refresh,
-        color: c.primary,
-        backgroundColor: c.card,
-        child: ListView.builder(
-          physics: const AlwaysScrollableScrollPhysics(),
-          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-          padding: EdgeInsets.fromLTRB(Spacing.lg, 0, Spacing.lg, Spacing.xxl + MediaQuery.paddingOf(context).bottom),
-          scrollCacheExtent: ScrollCacheExtent.pixels(listCacheExtent),
-          addAutomaticKeepAlives: false,
-          itemCount: lines,
-          itemBuilder: (_, i) => Padding(
-            padding: const EdgeInsets.only(bottom: Spacing.sm),
-            child: cols == 1
-                ? card(shown[i])
-                : Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    spacing: Spacing.sm,
-                    children: [for (var k = i * cols; k < (i + 1) * cols; k++) Expanded(child: k < shown.length ? card(shown[k]) : const SizedBox.shrink())],
-                  ),
+        AppInput(
+          controller: searchCtl,
+          minHeight: 48,
+          placeholder: 'Search by name or phone',
+          textInputAction: TextInputAction.search,
+          left: Icon(LucideIcons.search, size: 18, color: c.mutedForeground),
+          right: search.isNotEmpty ? AppIconButton(label: 'Clear search', size: 40, onPressed: searchCtl.clear, icon: Icon(LucideIcons.x, size: 16, color: c.mutedForeground)) : null,
+        ),
+        if (batches.length > 1)
+          AppSelect<String>(
+            value: batchKey ?? '',
+            options: [const SelectOption(value: '', label: 'All batches'), for (final b in batches) SelectOption(value: b.id, label: b.name)],
+            onChanged: (v) {
+              haptics.selection();
+              batch.value = v.isEmpty ? null : v;
+            },
           ),
-        ),
+        if (data != null && all.isNotEmpty)
+          AppText(
+            '${view.value == _View.attention ? '${shown.length} need attention' : '${shown.length} of ${all.length} students'}${q.fromCache ? ' · offline copy' : ''}',
+            variant: TextVariant.caption,
+            tone: TextTone.muted,
+            style: _tabular,
+          ),
+        if (data != null && data.partial)
+          Container(
+            padding: const EdgeInsets.all(Spacing.sm),
+            decoration: BoxDecoration(
+              color: isDark ? const Color.fromRGBO(245, 158, 11, 0.12) : Palette.amber[50],
+              border: Border.all(color: isDark ? const Color.fromRGBO(245, 158, 11, 0.35) : Palette.amber[200]!),
+              borderRadius: BorderRadius.circular(Radii.md),
+            ),
+            child: Row(
+              spacing: Spacing.sm,
+              children: [
+                Icon(LucideIcons.triangleAlert, size: 16, color: Palette.amber[600]),
+                Expanded(child: AppText('Some signals (attendance, marks, homework or fees) could not load. Pull to refresh.', variant: TextVariant.small, color: isDark ? Palette.amber[400] : Palette.amber[700])),
+              ],
+            ),
+          ),
+      ],
+    );
+
+    Widget placeholder() {
+      if (q.loading && data == null) return const SkeletonList(count: 6);
+      if (q.error != null && data == null) return ErrorState(error: q.error, onRetry: q.refetch);
+      if (batches.isEmpty) {
+        return EmptyState(
+          title: 'No batches assigned yet',
+          description: 'Ask an admin to link you to a batch first.',
+          icon: Icon(LucideIcons.calendar, size: 26, color: c.mutedForeground),
+          action: () => context.pushShared('contact'),
+          actionLabel: 'Contact admin',
+        );
+      }
+      if (all.isEmpty) {
+        return EmptyState(
+          title: 'No students yet',
+          description: 'Students appear here once they are enrolled in your batches.',
+          icon: Icon(LucideIcons.users, size: 26, color: c.mutedForeground),
+          action: () => context.push('/tutor/batches'),
+          actionLabel: 'View my batches',
+        );
+      }
+      if (filtering) {
+        return EmptyState(
+          title: 'No students match',
+          description: 'Try another name, phone number or batch.',
+          icon: Icon(LucideIcons.searchX, size: 26, color: c.mutedForeground),
+          action: clearFilters,
+          actionLabel: 'Clear filters',
+        );
+      }
+      return EmptyState(
+        title: 'Everyone is on track',
+        description: 'No absence streaks, falling marks, missed homework or overdue fees right now.',
+        icon: Icon(LucideIcons.circleCheck, size: 26, color: Palette.green[600]),
+        action: () {
+          haptics.selection();
+          view.value = _View.all;
+        },
+        actionLabel: 'View all students',
       );
     }
 
     return Scaffold(
-      backgroundColor: c.background,
-      appBar: stackAppBar(
-        context,
-        ref,
-        'My Students',
-        actions: [
-          AppIconButton(
-            label: 'Announcements',
-            onPressed: () => context.push('/tutor/announcements'),
-            icon: Icon(LucideIcons.megaphone, size: 20, color: c.foreground),
+      appBar: stackAppBar(context, ref, 'My Students'),
+      body: AppScreen(
+        scroll: false,
+        padded: false,
+        child: RefreshIndicator(
+          onRefresh: q.refresh,
+          color: c.primary,
+          backgroundColor: c.card,
+          child: ListView.separated(
+            padding: EdgeInsets.fromLTRB(Spacing.lg, Spacing.lg, Spacing.lg, Spacing.xxl + MediaQuery.paddingOf(context).bottom),
+            physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            scrollCacheExtent: ScrollCacheExtent.pixels(listCacheExtent),
+            addAutomaticKeepAlives: false,
+            itemCount: 1 + (shown.isEmpty ? 1 : shown.length),
+            separatorBuilder: (_, i) => SizedBox(height: i == 0 ? Spacing.md : Spacing.sm),
+            itemBuilder: (context, i) {
+              if (i == 0) return header;
+              if (shown.isEmpty) return placeholder();
+              final s = shown[i - 1];
+              return _StudentRow(
+                key: ValueKey(s.id),
+                student: s,
+                subtitle: s.batchIds.map((b) => batchName[b]).nonNulls.join(', '),
+                onTap: () => openStudent(s),
+              );
+            },
           ),
-          const SizedBox(width: Spacing.xs),
-        ],
-      ),
-      body: SafeArea(
-        top: false,
-        bottom: false,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (data != null && all.isNotEmpty) header,
-            Expanded(child: list),
-          ],
         ),
       ),
     );
   }
 }
 
-/// One student card: tap opens the profile, long-press or the trailing button opens the actions.
-class TutorStudentRow extends ConsumerWidget {
-  final TutorStudent student;
-
-  /// Batch names, already joined.
-  final String batches;
-
-  /// Month the attendance rate covers ("September").
-  final String month;
+class _StudentRow extends ConsumerWidget {
+  final AttentionStudent student;
+  final String subtitle;
   final VoidCallback onTap;
-  final VoidCallback onMore;
-  const TutorStudentRow({super.key, required this.student, required this.batches, required this.month, required this.onTap, required this.onMore});
+  const _StudentRow({super.key, required this.student, required this.subtitle, required this.onTap});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final c = ref.watch(colorsProvider);
     final s = student;
-    final pct = s.percent;
-    return AppCard(
-      padding: const EdgeInsets.fromLTRB(Spacing.md, Spacing.sm, Spacing.xs, Spacing.sm),
+    final pct = s.attendancePct;
+    final pctColor = pct == null ? c.mutedForeground : pct >= lowAttendancePercent ? Palette.green[600]! : pct >= 50 ? Palette.amber[600]! : Palette.red[600]!;
+    final chips = <Widget>[
+      for (var i = 0; i < s.reasons.length; i++) AppBadge(label: s.reasons[i], tone: i == 0 && s.risk >= 3 ? BadgeTone.destructive : BadgeTone.warning),
+      if (s.reasons.isEmpty) s.fee == 'awaiting' ? const AppBadge(label: 'Fee awaiting approval', tone: BadgeTone.info) : const AppBadge(label: 'On track', tone: BadgeTone.success),
+    ];
+    return Semantics(
+      label: '${s.name}${s.reasons.isNotEmpty ? ', ${s.reasons.join(', ')}' : ''}. Open summary',
+      excludeSemantics: true,
+      button: true,
       onTap: onTap,
-      onLongPress: onMore,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(minHeight: kTouchTarget + 8),
-        child: Row(
-          spacing: Spacing.md,
-          children: [
-            Avatar(name: s.fullName, email: s.email, url: s.avatarUrl, size: 44),
-            Expanded(
-              child: Column(
+      child: ListRow(
+        title: s.name,
+        subtitle: subtitle.isNotEmpty ? subtitle : s.email,
+        left: Avatar(name: s.name, email: s.email, url: s.avatarUrl, size: 40),
+        badge: Wrap(spacing: 6, runSpacing: 4, children: chips),
+        right: pct == null
+            ? null
+            : Column(
                 mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                spacing: 2,
+                crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
-                  AppText(s.displayName, variant: TextVariant.label, maxLines: 1),
-                  AppText(batches.isEmpty ? s.email : batches, variant: TextVariant.small, tone: TextTone.muted, maxLines: 1),
-                  if (s.marked != null || s.fee != null)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 2),
-                      child: Wrap(
-                        spacing: 6,
-                        runSpacing: 4,
-                        children: [
-                          if (s.marked != null)
-                            AppBadge(
-                              label: pct == null ? 'No classes in $month' : '$pct% in $month',
-                              tone: pct == null
-                                  ? BadgeTone.neutral
-                                  : pct >= lowAttendancePercent
-                                  ? BadgeTone.success
-                                  : pct >= 50
-                                  ? BadgeTone.warning
-                                  : BadgeTone.destructive,
-                            ),
-                          if (s.fee != null)
-                            AppBadge(
-                              label: switch (s.fee!) {
-                                FeeState.paid => 'Fee paid',
-                                FeeState.awaiting => 'Awaiting approval',
-                                FeeState.due => 'Fee due',
-                              },
-                              tone: switch (s.fee!) {
-                                FeeState.paid => BadgeTone.success,
-                                FeeState.awaiting => BadgeTone.info,
-                                FeeState.due => BadgeTone.warning,
-                              },
-                            ),
-                        ],
-                      ),
-                    ),
+                  AppText('$pct%', variant: TextVariant.subheading, color: pctColor, style: _tabular),
+                  const AppText('30 days', variant: TextVariant.small, tone: TextTone.muted),
                 ],
               ),
-            ),
-            AppIconButton(
-              label: 'Actions for ${s.displayName}',
-              onPressed: onMore,
-              icon: Icon(LucideIcons.ellipsisVertical, size: 20, color: c.mutedForeground),
-            ),
-          ],
-        ),
+        onTap: onTap,
       ),
     );
   }

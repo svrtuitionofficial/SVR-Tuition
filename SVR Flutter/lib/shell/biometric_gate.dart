@@ -26,27 +26,12 @@ class BiometricGate extends ConsumerStatefulWidget {
 
 const _cancelCodes = {'user_cancel', 'system_cancel', 'app_cancel', 'userCanceled', 'userCancel', 'systemCanceled', 'systemCancel'};
 
-/// What to tell the user after a failed unlock (null for a cancel: they know what they did). The OS sheet
-/// closes without a word on lockout or when the enrolled fingerprints were removed, which used to leave the
-/// lock screen looking like the button did nothing.
-String? biometricFailureMessage(String? code) {
-  if (code == null || _cancelCodes.contains(code)) return null;
-  final c = code.toLowerCase();
-  // local_auth codes: temporaryLockout / biometricLockout; noBiometricsEnrolled / noCredentialsSet / noBiometricHardware.
-  if (c.contains('lockout')) return 'Too many attempts. Use your device PIN, or sign out and use your password.';
-  if (c.contains('enrolled') || c.contains('nocredentials') || c.contains('nobiometrichardware')) {
-    return 'This phone has no fingerprint, face or screen lock set up any more. Sign out and use your password.';
-  }
-  return 'Could not confirm it is you. Try again, or sign out and use your password.';
-}
-
 class _BiometricGateState extends ConsumerState<BiometricGate> with WidgetsBindingObserver {
   BiometricInfo _info = const BiometricInfo(available: false, label: 'Biometrics');
   bool? _enabled;
   bool _locked = false;
   bool _authing = false;
   bool _authingFlag = false;
-  String? _error;
   bool _offerOpen = false;
   int? _backgroundedAt;
   bool _coldStart = true;
@@ -125,10 +110,7 @@ class _BiometricGateState extends ConsumerState<BiometricGate> with WidgetsBindi
   Future<void> _unlock() async {
     if (_authingFlag) return;
     _authingFlag = true;
-    setState(() {
-      _authing = true;
-      _error = null;
-    });
+    setState(() => _authing = true);
     try {
       final r = await authenticateBiometric();
       if (r.success) {
@@ -136,7 +118,6 @@ class _BiometricGateState extends ConsumerState<BiometricGate> with WidgetsBindi
         _setLocked(false);
       } else if (r.error != null && !_cancelCodes.contains(r.error)) {
         haptics.errorPattern();
-        if (mounted) setState(() => _error = biometricFailureMessage(r.error));
       }
     } finally {
       _authingFlag = false;
@@ -193,10 +174,9 @@ class _BiometricGateState extends ConsumerState<BiometricGate> with WidgetsBindi
         if (_locked)
           Positioned.fill(
             child: BlockSemantics(
-              child: BiometricLockScreen(
+              child: _LockScreen(
                 info: _info,
                 authing: _authing,
-                error: _error,
                 onUnlock: _unlock,
                 onSignOut: () async {
                   _setLocked(false);
@@ -246,36 +226,26 @@ class _OfferBody extends StatelessWidget {
       );
 }
 
-/// The lock screen itself (public for layout tests). Scrolls when the window is shorter than its content:
-/// 320x568 at 1.6x text, a split-screen half, a landscape phone.
-class BiometricLockScreen extends ConsumerWidget {
+class _LockScreen extends ConsumerWidget {
   final BiometricInfo info;
   final bool authing;
-  final String? error;
   final VoidCallback onUnlock;
   final VoidCallback onSignOut;
-  const BiometricLockScreen({super.key, required this.info, required this.authing, this.error, required this.onUnlock, required this.onSignOut});
+  const _LockScreen({required this.info, required this.authing, required this.onUnlock, required this.onSignOut});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final c = ref.watch(colorsProvider);
     final isDark = ref.watch(isDarkProvider);
-    final shadows = ref.watch(perfProvider.select((p) => p.shadows));
     final insets = MediaQuery.paddingOf(context);
     final icon = info.label.startsWith('Face') ? LucideIcons.scanFace : LucideIcons.fingerprintPattern;
-    final padding = EdgeInsets.only(top: insets.top + Spacing.xxl, bottom: insets.bottom + Spacing.xxl, left: insets.left + Spacing.xxl, right: insets.right + Spacing.xxl);
     return Material(
       color: c.background,
-      child: LayoutBuilder(
-        builder: (context, box) => SingleChildScrollView(
-          padding: padding,
-          child: ConstrainedBox(
-            // Tall windows keep the three blocks spread top / middle / bottom; short ones scroll.
-            constraints: BoxConstraints(minHeight: (box.maxHeight - padding.vertical).clamp(0.0, double.infinity)),
-            child: Column(
+      child: Padding(
+        padding: EdgeInsets.only(top: insets.top + Spacing.xxl, bottom: insets.bottom + Spacing.xxl, left: Spacing.xxl, right: Spacing.xxl),
+        child: Column(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           crossAxisAlignment: CrossAxisAlignment.center,
-          spacing: Spacing.lg,
           children: [
             Column(
               children: [
@@ -292,7 +262,7 @@ class BiometricLockScreen extends ConsumerWidget {
                 color: c.card,
                 borderRadius: BorderRadius.circular(Radii.xxl),
                 border: Border.all(color: c.cardBorder),
-                boxShadow: shadows ? Shadows.card : null,
+                boxShadow: perfBudget.shadows ? Shadows.card : null,
               ),
               child: Column(
                 spacing: Spacing.md,
@@ -305,7 +275,6 @@ class BiometricLockScreen extends ConsumerWidget {
                   ),
                   AppText('Unlock with ${info.label}', variant: TextVariant.heading, textAlign: TextAlign.center),
                   const AppText('Confirm it is you to continue to your dashboard.', variant: TextVariant.caption, tone: TextTone.muted, textAlign: TextAlign.center),
-                  if (error != null) Semantics(liveRegion: true, child: AppText(error!, variant: TextVariant.caption, tone: TextTone.destructive, textAlign: TextAlign.center)),
                   AppButton(
                     title: authing ? 'Waiting…' : 'Use ${info.label}',
                     loading: authing,
@@ -318,8 +287,6 @@ class BiometricLockScreen extends ConsumerWidget {
             ),
             AppButton(title: 'Sign out and use password', variant: ButtonVariant.ghost, onPressed: onSignOut, icon: Icon(LucideIcons.logOut, size: 16, color: c.primary)),
           ],
-            ),
-          ),
         ),
       ),
     );

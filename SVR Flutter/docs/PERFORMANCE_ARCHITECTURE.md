@@ -30,8 +30,6 @@ Level: `ultra` (≥8 GB, ≥8 cores, ≥90 Hz) · `high` (≥6 GB) · `balanced`
 | realtime events/s, presence broadcast | 20, on | 15, on | 10, on | 5, **off** |
 | prefetch | on | on | off | off |
 | isolate JSON threshold | 256 KB | 128 KB | 64 KB | 32 KB |
-| requests in flight (API + Supabase REST) | 6 | 6 | 4 | 3 |
-| display mode | fastest (90/120 Hz) | fastest | system default | system default |
 
 Access: `ref.watch(perfProvider)` in widgets (live), `perfBudget` in plain Dart. The older `deviceTier`, `motionScale`, `staggerLimit`, `listPageSize`, `listCacheExtent`, `downloadConcurrency` getters now derive from the budget, so every existing call site inherits battery-saver and reduce-motion behaviour.
 
@@ -45,7 +43,6 @@ Access: `ref.watch(perfProvider)` in widgets (live), `perfBudget` in plain Dart.
 
 ## 3. Lists and rebuilds
 
-- Server-side paging: `usePagedQuery` (`hooks/use_paged_query.dart`) + `PagedFooter` (`ui/paged_footer.dart`). Page 1 rides on `useAsyncData` (cache, in-flight dedupe, refocus); later pages load when the builder list builds the footer (`auto: true`) or on "Show more" inside cards (`auto: false`). Page size = budget `listPageSize`; offset (`page.from/to`) or keyset (`page.after`) for insert-at-top feeds.
 - Anything that can exceed ~30 rows is `ListView.builder`/`SliverList` with `cacheExtent` from the budget, `addAutomaticKeepAlives: false`, `itemExtent`/`prototypeItem` when rows are uniform; card-embedded lists use `useWindowed` + `ShowMore` (page size from the budget).
 - Filtering/sorting is `useMemoized` on `[items, query, filter]`; timers and counters update only their own text (`ValueListenableBuilder`); attendance/marks rows own their state so a toggle rebuilds one row.
 
@@ -55,22 +52,13 @@ Access: `ref.watch(perfProvider)` in widgets (live), `perfBudget` in plain Dart.
 
 ## 5. Startup
 
-`main.dart`: storage → device tier/profile → Supabase → **first frame** → push + background sync (deferred with `addPostFrameCallback`); cache pruning 4 s later, Play update check 5 s later. Android 12+ system splash matches the brand; nothing network-bound blocks the first paint. Session and profile hydrate from cache so a signed-in user sees their dashboard offline.
+`main.dart`: storage → device tier/profile → Supabase → **first frame** → push + background sync (deferred with `addPostFrameCallback`). Android 12+ system splash matches the brand; nothing network-bound blocks the first paint. Session and profile hydrate from cache so a signed-in user sees their dashboard offline.
 
 ## 6. Network and battery
 
 - 30 s cap on every Supabase/API request (storage uploads exempt), GET retry with jittered backoff, HTML-response detection, offline read cache (memory LRU + SharedPreferences, 14-day prune) and an offline write queue replayed on foreground and by WorkManager/BGTaskScheduler every 30 min.
-- Request cap: `core/request_gate.dart` — `api()` (per attempt; multipart uploads exempt) and the Supabase REST/RPC client share one FIFO gate sized by `requestConcurrency`; auth and storage objects bypass it. Dart's HTTP/1.1 client opens a TLS connection per concurrent request, so this is fewer handshakes on 2G, not just politeness. GET retry: transient only (network, 5xx, 429 — never other 4xx), 400/800 ms + jitter.
-- Realtime: events-per-second from the budget; supabase_flutter drops the socket on `paused` (idle phones hold no realtime connection against the plan cap) and reconnects + force-rejoins on resume; `rejoinRealtime()` only rejoins channels that errored while the socket stayed up (never re-`subscribe()`s). Token auto-refresh pauses while backgrounded; presence heartbeat off on `lite`.
-- Memory: one `didHaveMemoryPressure` in the app shell → `releaseMemoryCaches()` (screen LRU + decoded images); Android 17's memory limiter sends the same trim signal first.
+- Realtime: events-per-second from the budget; channels rejoin on resume; token auto-refresh pauses while backgrounded; presence heartbeat off on `lite`.
 - Battery saver drops one level live (animations shorten, orbs freeze, presence stops) without any user-visible feature loss.
-
-## 6b. Display, transitions, Android
-
-- Refresh rate: `wantsHighRefreshRate(profile)` (ultra/high, not battery saver) → `svr/display` channel → `MainActivity` sets `preferredDisplayModeId` to the fastest mode at the current resolution (0 = system default otherwise). Re-applied live from `perfProvider`. iOS ProMotion: `CADisableMinimumFrameDurationOnPhone` in Info.plist.
-- Page transitions (`buildMaterialTheme`): Android `PredictiveBackPageTransitionsBuilder` (page tracks the back gesture on 14+, fade-forwards otherwise), `FadeUpwards` on lite; Cupertino on iOS. Splash: `InkSparkle`, plain `InkRipple` on lite. `AppScreen` uses platform scroll physics and `RefreshIndicator.adaptive`.
-- Android 17: cleartext is governed by `res/xml/network_security_config.xml` (HTTPS only, system CAs) instead of the deprecated `usesCleartextTraffic`. Plugins that share/capture files (share_plus, image_picker, printing) already set explicit URI grants; `configChanges` covers rotation, so the IME-after-recreate change does not apply.
-- Size: R8/resource shrinking stay off and the ML Kit barcode model stays bundled (works without Play services) — feature safety over APK size.
 
 ## 7. Layout
 

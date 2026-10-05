@@ -1,10 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:svr_tuition/lib/avatar_gender.dart';
-import 'package:flutter/services.dart';
-import 'package:svr_tuition/lib/fee_summary.dart';
-import 'package:svr_tuition/lib/orientation.dart';
-import 'package:svr_tuition/models/enums.dart';
-import 'package:svr_tuition/models/payment.dart';
 import 'package:svr_tuition/lib/payment_status.dart';
 import 'package:svr_tuition/ui/avatar.dart';
 import 'package:svr_tuition/ui/icon.dart';
@@ -55,43 +50,5 @@ void main() {
     expect(isPaidLikePaymentStatus('paid'), isTrue);
     expect(isPaidLikePaymentStatus('confirmed'), isTrue);
     expect(isPaidLikePaymentStatus('failed'), isFalse);
-  });
-
-  test('phones lock to portrait; tablets and unfolded foldables rotate', () {
-    expect(orientationsFor(const Size(360, 780)), [DeviceOrientation.portraitUp]);
-    expect(orientationsFor(const Size(780, 360)), [DeviceOrientation.portraitUp], reason: 'a phone held sideways is still a phone');
-    expect(orientationsFor(const Size(800, 1280)), DeviceOrientation.values);
-    expect(orientationsFor(const Size(1280, 800)), DeviceOrientation.values);
-    expect(orientationsFor(const Size(673, 841)), DeviceOrientation.values, reason: 'unfolded Galaxy Fold inner display');
-  });
-
-  group('tutor fee tools', () {
-    Payment pay(String id, String student, int amount, PaymentStatus status, {int month = 9, String? utr, String method = 'upi'}) =>
-        Payment(id: id, studentId: student, amount: amount, status: status, month: month, year: 2026, transactionId: utr, paymentMethod: method);
-
-    test('month summary: collected, awaiting approval, and who is still due', () {
-      final s = summarizeFeeMonth([
-        pay('1', 'a', 150000, PaymentStatus.paid, method: 'cash'),
-        pay('2', 'b', 150000, PaymentStatus.pending, utr: '412345678901'),
-        pay('3', 'c', 150000, PaymentStatus.pending), // started, no proof: not awaiting approval
-        pay('4', 'd', 150000, PaymentStatus.failed, utr: 'X'),
-        pay('5', 'a', 150000, PaymentStatus.paid, month: 8), // other month
-      ], ['a', 'b', 'c', 'd', 'e'], 9, 2026);
-      expect(s.collectedPaise, 150000);
-      expect(s.collectedCount, 1);
-      expect(s.awaitingPaise, 150000);
-      expect(s.awaitingCount, 1);
-      expect(s.dueStudents, 3, reason: 'c (no proof), d (rejected) and e (nothing) are due; a paid, b awaiting');
-    });
-
-    test('ledger CSV: rupees, method and status labels, escaping', () {
-      final csv = feeLedgerCsv([pay('1', 'a', 150050, PaymentStatus.paid, method: 'cash')], {'a': (name: 'Ravi, K', email: 'r@x.in')});
-      final lines = csv.trim().split(String.fromCharCode(10));
-      expect(lines.first, contains('Amount (Rs)'));
-      expect(lines[1], contains('"Ravi, K"'));
-      expect(lines[1], contains('1500.50'));
-      expect(lines[1], contains('Cash'));
-      expect(lines[1], contains('Paid'));
-    });
   });
 }

@@ -7,25 +7,22 @@ import '../../../core/supabase.dart';
 import '../../../lib/date_utils.dart' show monthNames;
 import '../../../lib/payment_status.dart';
 import '../../../lib/tuition_dues.dart' show isExemptPaymentRecord;
-import '../../../models/payment.dart';
 import '../../../theme/theme.dart';
 import '../../../ui/ui.dart';
 import 'payments_common.dart';
 
-/// "Set Tuition Start Month" sheet. Resolves `true` after prior months were exempted.
-Future<bool?> showFeeStartSheet(BuildContext context, {required String studentId, required String studentName, required int currentYear, required List<Payment> payments}) => showAppSheet<bool>(
+/// "Set Tuition Start Month" sheet. Resolves with the waiver rows it created (null when cancelled).
+Future<PaymentChange?> showFeeStartSheet(BuildContext context, {required String studentId, required String studentName}) => showAppSheet<PaymentChange>(
   context,
   title: 'Set Tuition Start Month',
   subtitle: '$studentName · Exempt months before joining',
   scroll: false,
-  builder: (_) => _FeeStartSheet(studentId: studentId, currentYear: currentYear, payments: payments),
+  builder: (_) => _FeeStartSheet(studentId: studentId),
 );
 
 class _FeeStartSheet extends HookConsumerWidget {
   final String studentId;
-  final int currentYear;
-  final List<Payment> payments;
-  const _FeeStartSheet({required this.studentId, required this.currentYear, required this.payments});
+  const _FeeStartSheet({required this.studentId});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -40,20 +37,28 @@ class _FeeStartSheet extends HookConsumerWidget {
       final startM = int.tryParse(feeStartMonth.value) ?? 0;
       final startY = int.tryParse(feeStartYear.value.trim()) ?? 0;
       // RN lets NaN through and inserts year=NaN rows; guard the trust boundary instead.
-      if (startM < 1 || startM > 12 || startY < 2020 || startY > 2030) {
-        toast.error('Please enter a valid year (2020-2030)');
+      if (startM < 1 || startM > 12 || startY < 2020 || startY > now.year + 1) {
+        toast.error('Please enter a valid year (2020-${now.year + 1})');
         return;
       }
       applying.value = true;
       try {
         final adminUid = supabase.auth.currentUser?.id;
-        final studentPayments = payments.where((p) => p.studentId == studentId && p.year == startY).toList();
+        // Read that year's rows fresh: the screen only holds recent years, and a stale list could double-waive.
+        final studentPayments =
+            (await supabase
+                    .from('payments')
+                    .select('month, amount, status, waived_at, waived_by, description, notes')
+                    .eq('student_id', studentId)
+                    .eq('year', startY))
+                .map((r) => Map<String, dynamic>.from(r))
+                .toList();
         final nowIso = DateTime.now().toUtc().toIso8601String();
         final waivedRows = <Map<String, dynamic>>[];
         for (var m = 1; m < startM; m++) {
           // Only an already-settled month is left alone. Skipping every month that had ANY row meant a
           // failed (or still pending) month before the start month stayed overdue forever.
-          if (studentPayments.any((p) => p.month == m && (isPaidLikePaymentStatus(p.raw['status']) || isExemptPaymentRecord(p.raw)))) continue;
+          if (studentPayments.any((p) => p['month'] == m && (isPaidLikePaymentStatus(p['status']) || isExemptPaymentRecord(p)))) continue;
           waivedRows.add({
             'student_id': studentId,
             'amount': 0,
@@ -69,18 +74,24 @@ class _FeeStartSheet extends HookConsumerWidget {
             'notes': 'Tuition start month adjustment by admin.',
           });
         }
-        if (waivedRows.isNotEmpty) await supabase.from('payments').insert(waivedRows);
-        toast.success('Fee start set to ${monthNames[startM - 1]} $startY. Prior months exempted!');
-        if (context.mounted) Navigator.of(context).pop(true);
+        final inserted = waivedRows.isEmpty ? const <Map<String, dynamic>>[] : await supabase.from('payments').insert(waivedRows).select('id');
+        toast.success(
+          'Fee start set to ${monthNames[startM - 1]} $startY',
+          waivedRows.isEmpty ? 'Earlier months were already settled.' : '${waivedRows.length} earlier month${waivedRows.length == 1 ? '' : 's'} exempted.',
+        );
+        if (context.mounted) Navigator.of(context).pop<PaymentChange>((upserted: [for (final r in inserted) '${r['id']}'], deleted: const []));
       } catch (err) {
         toast.error(errorMessage(err, 'Failed to set fee start month'));
       } finally {
-        applying.value = false;
+        if (context.mounted) applying.value = false;
       }
     }
 
     final m = (int.tryParse(feeStartMonth.value) ?? 1).clamp(1, 12);
-    final through = m - 1 > 0 ? monthNames[m - 2] : 'None';
+    final y = feeStartYear.value.trim();
+    final what = m == 1
+        ? 'Nothing is exempted: fees start from January $y.'
+        : '${m == 2 ? 'January' : 'January to ${monthNames[m - 2]}'} $y will be marked exempt. The student owes tuition from ${monthNames[m - 1]} $y.';
 
     return SheetForm(
       busy: applying.value,
@@ -126,11 +137,7 @@ class _FeeStartSheet extends HookConsumerWidget {
             AppText('What this does:', variant: TextVariant.small, color: Palette.indigo[700], fontWeight: FontWeight.w700),
             Padding(
               padding: const EdgeInsets.only(top: 2),
-              child: AppText(
-                'Months 1 through $through will be exempted for ${feeStartYear.value}. The student will only owe tuition starting from ${monthNames[m - 1]} ${feeStartYear.value}.',
-                variant: TextVariant.caption,
-                tone: TextTone.muted,
-              ),
+              child: AppText(what, variant: TextVariant.caption, tone: TextTone.muted),
             ),
           ],
         ),

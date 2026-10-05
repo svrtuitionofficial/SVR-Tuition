@@ -6,8 +6,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:svr_tuition/screens/shared/notifications/notification_feed.dart';
 import 'package:svr_tuition/screens/shared/notifications/notification_tile.dart';
 
-// + 1280×800: tablets and unfolded foldables now rotate to landscape.
-const _sizes = [(Size(320, 568), 1.6), (Size(360, 780), 1.0), (Size(800, 1280), 1.0), (Size(1280, 800), 1.0)];
+const _sizes = [(Size(320, 568), 1.6), (Size(360, 780), 1.0), (Size(800, 1280), 1.0), (Size(780, 360), 1.0), (Size(1280, 800), 1.0)];
 
 NotificationItem _item({String id = 'notif-1', NotificationKind kind = NotificationKind.announcement, bool read = false}) => NotificationItem(
       id: id,

@@ -3,7 +3,6 @@ import 'package:go_router/go_router.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
-import '../../../lib/device_profile.dart';
 import '../../../theme/theme.dart';
 import '../../../ui/ui.dart';
 
@@ -18,7 +17,6 @@ class PapersTopNav extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final shadows = ref.watch(perfProvider.select((p) => p.shadows));
     final c = ref.watch(colorsProvider);
     final isDark = ref.watch(isDarkProvider);
 
@@ -26,7 +24,7 @@ class PapersTopNav extends ConsumerWidget {
       final child = Container(
         padding: EdgeInsets.symmetric(horizontal: isActive ? 10 : 9, vertical: 5),
         decoration: isActive
-            ? BoxDecoration(color: c.card, borderRadius: BorderRadius.circular(Radii.lg), border: Border.all(color: border), boxShadow: shadows ? Shadows.card : null)
+            ? BoxDecoration(color: c.card, borderRadius: BorderRadius.circular(Radii.lg), border: Border.all(color: border), boxShadow: Shadows.card)
             : null,
         child: Row(
           mainAxisSize: MainAxisSize.min,

@@ -118,9 +118,6 @@ Future<PickedFile?> pickDocument([List<String>? accept]) async {
 
 enum ImageSourceKind { library, camera }
 
-/// Longest edge of a picked photo after the platform resize.
-const double kUploadImageMaxEdge = 1600;
-
 /// Pick an image from the gallery or camera (used for answer-sheet scans and marksheet photos).
 /// With a [context], a blocked permission shows the "Open Settings" alert (RN `ensurePermission`);
 /// without one, image_picker runs the OS prompt itself.
@@ -128,9 +125,7 @@ Future<PickedFile?> pickImage([ImageSourceKind source = ImageSourceKind.library,
   if (context != null && !await ensurePermission(context, source == ImageSourceKind.camera ? PermissionKind.camera : PermissionKind.photos)) return null;
   final XFile? a;
   try {
-    // The platform resizer caps the long edge at 1600 px (answer-sheet text stays legible): a 12 MP camera
-    // shot drops from ~4-6 MB to ~300 KB, so uploads finish on 2G/3G and use a fraction of the data.
-    a = await ImagePicker().pickImage(source: source == ImageSourceKind.camera ? ImageSource.camera : ImageSource.gallery, imageQuality: 70, maxWidth: kUploadImageMaxEdge, maxHeight: kUploadImageMaxEdge);
+    a = await ImagePicker().pickImage(source: source == ImageSourceKind.camera ? ImageSource.camera : ImageSource.gallery, imageQuality: 70);
   } catch (_) {
     return null;
   }
@@ -216,7 +211,7 @@ Future<Uint8List> getFileBytes(String uri) async {
 }
 
 /// Upload a file directly to Supabase Storage.
-/// Resilient fallback when the Drive upload route (Next.js API) is unreachable or fails.
+/// Used directly for avatars, and as a resilient fallback when Drive/Next.js API is unreachable.
 Future<UploadResult> uploadToSupabaseStorage(PickedFile file, UploadEntityType entityType, [String subPath = 'general', UploadFileOptions options = const UploadFileOptions()]) async {
   final bucket = _bucketMap[entityType] ?? 'homework';
   final cleanSubPath = (subPath.isEmpty ? 'general' : subPath).replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
@@ -335,13 +330,18 @@ Future<UploadResult> _uploadToDrive(PickedFile file, UploadEntityType entityType
   }
 }
 
-/// Upload a picked file to its Google Drive folder (via `/api/drive/upload`), falling back to Supabase Storage
-/// when the endpoint fails. Profile photos come back as a direct image URL. Payment proofs are stored privately
-/// (no public link) under the student's folder and come back as `/api/files/payment-proof/<id>`, which admins,
-/// the student, linked parents and the student's tutors can open.
+/// Upload a picked file. Avatars upload directly to Supabase Storage's public bucket.
+/// Other files attempt Drive upload first, falling back to Supabase Storage if the endpoint fails.
 /// [batchId] is the RN string-overload shorthand for `UploadFileOptions(batchId:)`.
 Future<UploadResult> uploadFile(PickedFile file, UploadEntityType entityType, {String subPath = 'general', UploadFileOptions? options, String? batchId}) async {
   final opts = options ?? UploadFileOptions(batchId: batchId);
+
+  // Avatars always upload directly to Supabase Storage's public 'avatars' bucket.
+  // Payment proofs go straight to the private 'payment-proofs' bucket under <student_id>/: the Drive route makes
+  // files "anyone with the link" readable and returns an uploader-bound token admins cannot open.
+  if (entityType == UploadEntityType.avatar || entityType == UploadEntityType.paymentProof) {
+    return uploadToSupabaseStorage(file, entityType, subPath, opts);
+  }
 
   // Attempt Google Drive upload first; fall back to Supabase Storage if the endpoint fails.
   try {

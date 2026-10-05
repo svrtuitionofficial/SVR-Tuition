@@ -29,7 +29,7 @@
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Allow SVR Tuition to access photos to upload homework and answer sheets.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>Allow SVR Tuition to use the camera to scan homework, answer sheets and student QR attendance cards.</string>
+	<string>Allow SVR Tuition to use the camera to scan homework and answer sheets.</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>UIBackgroundModes</key>
@@ -65,7 +65,7 @@
 		<string>be.tramckrijte.workmanagerExample.taskId</string>
 	</array>
 	<key>UIRequiresFullScreen</key>
-	<true/>
+	<false/>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>UIApplicationSceneManifest</key>
@@ -98,6 +98,8 @@
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
 	<key>UISupportedInterfaceOrientations~ipad</key>
 	<array>

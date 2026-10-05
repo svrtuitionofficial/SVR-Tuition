@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="svr_widget_label">SVR Today</string>
+    <string name="svr_widget_description">Today\'s classes, homework due, fee status and your streak</string>
+    <string name="svr_widget_open_app">Open SVR Tuition to load today\'s plan</string>
+    <string name="svr_widget_sign_in">Open SVR Tuition and sign in to see your day</string>
+    <string name="svr_widget_classes">CLASSES</string>
+    <string name="svr_widget_homework">HOMEWORK</string>
+</resources>

@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
@@ -8,27 +7,17 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../auth/auth_provider.dart';
-import '../components/notifications/in_app_banner.dart';
 import '../core/supabase.dart';
 import '../lib/device_profile.dart';
 import '../lib/haptics.dart';
-import '../lib/push.dart' show foregroundPushes;
 import '../navigation/router.dart';
 import '../theme/theme.dart';
 import '../ui/motion.dart';
 
 /// One realtime channel + one pair of count queries per signed-in user, shared by every mounted bell
 /// (each tab screen's header mounts one). autoDispose: the channel closes when the last bell unmounts.
-/// Inserts bump the badge from the payload (no query); updates/deletes (mark read, bulk "mark all read" =
-/// one event per row) coalesce into a single recount. No polling: one recount on app resume covers events
-/// missed while the socket was closed.
 class UnreadCountNotifier extends Notifier<int> {
   Timer? _timer;
-
-  /// Optimistic change from a screen that just marked rows read/unread; the realtime recount confirms it.
-  void adjust(int delta) {
-    if (delta != 0 && ref.mounted) state = math.max(0, state + delta);
-  }
 
   @override
   int build() {
@@ -47,18 +36,10 @@ class UnreadCountNotifier extends Notifier<int> {
       }
     }
 
-    void recountSoon([Duration after = const Duration(milliseconds: 1200)]) {
+    // Bulk "mark all read" fires one change event per row: coalesce into a single recount.
+    void refresh(PostgresChangePayload _) {
       _timer?.cancel();
-      _timer = Timer(after, fetchCount);
-    }
-
-    void onChange(PostgresChangePayload p) {
-      if (p.eventType == PostgresChangeEvent.insert && _timer?.isActive != true) {
-        final unread = p.table == 'messages' ? p.newRecord['is_read'] != true : p.newRecord['read'] != true;
-        if (unread && ref.mounted) state = state + 1;
-        return;
-      }
-      recountSoon();
+      _timer = Timer(const Duration(milliseconds: 300), fetchCount);
     }
 
     // Unique topic: a same-name channel still being removed would be reused and reject `.on()` after subscribe.
@@ -69,24 +50,18 @@ class UnreadCountNotifier extends Notifier<int> {
           schema: 'public',
           table: 'notifications',
           filter: PostgresChangeFilter(type: PostgresChangeFilterType.eq, column: 'user_id', value: uid),
-          callback: onChange,
+          callback: refresh,
         )
         .onPostgresChanges(
           event: PostgresChangeEvent.all,
           schema: 'public',
           table: 'messages',
           filter: PostgresChangeFilter(type: PostgresChangeFilterType.eq, column: 'receiver_id', value: uid),
-          callback: onChange,
+          callback: refresh,
         )
         .subscribe();
-    // Realtime rejoins on resume; give it (and the screen's own resume fetch) a moment, then recount once.
-    final lifecycle = AppLifecycleListener(onResume: () => recountSoon(const Duration(seconds: 2)));
-    // Foreground pushes become an in-app banner instead of a second system notification.
-    final pushes = foregroundPushes.listen(showInAppBanner);
     ref.onDispose(() {
       _timer?.cancel();
-      lifecycle.dispose();
-      pushes.cancel();
       supabase.removeChannel(channel);
     });
     fetchCount();
@@ -144,7 +119,7 @@ class NotificationBell extends HookConsumerWidget {
             Positioned(
               top: -5,
               right: -5,
-              child: _Badge(key: ValueKey(count), reduced: reduced, text: count > 99 ? '99+' : '$count'),
+              child: _Badge(key: ValueKey(count), reduced: reduced, text: count > 9 ? '9+' : '$count'),
             ),
         ],
       ),

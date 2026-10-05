@@ -16,8 +16,6 @@ import '../../hooks/use_windowed.dart';
 import '../../lib/confirm.dart';
 import '../../lib/isolates.dart';
 import '../../lib/date_utils.dart';
-import '../../lib/device_tier.dart' show downloadConcurrency;
-import '../../lib/pool.dart';
 import '../../lib/haptics.dart';
 import '../../lib/quiz_parse.dart';
 import '../../lib/share.dart';
@@ -26,7 +24,8 @@ import '../../shell/role_shell.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
 import '../../lib/my_batches.dart';
-import 'components/revision_quiz_schedule_card.dart';
+import 'components/question_bank_sheet.dart';
+import 'notify.dart';
 
 enum _Tab { create, tests }
 
@@ -36,7 +35,6 @@ enum _Status { done, timedOut, expired, inProgress, pending }
 
 // Scoped per user: on a shared staff device the next tutor must not inherit the previous tutor's draft.
 String _draftKeyFor(String userId) => 'svr-quiz-builder-draft-v2:$userId';
-const _letters = ['A', 'B', 'C', 'D', 'E', 'F'];
 const _placeholder = 'Paste questions & answers here…';
 
 final _rng = Random();
@@ -62,20 +60,27 @@ class _Q {
 
   factory _Q.blank() => _Q(id: _newId(), prompt: '', options: const ['', '', '', ''], correctIndex: -1, points: 1);
 
-  factory _Q.fromParsed(ParsedQuestion p) => _Q(id: _newId(), prompt: p.prompt, options: List.of(p.options), correctIndex: p.correctIndex, points: p.points, explanation: p.explanation);
+  factory _Q.fromParsed(ParsedQuestion p) => _Q.sanitized(id: _newId(), prompt: p.prompt, options: p.options, correctIndex: p.correctIndex, points: p.points, explanation: p.explanation);
+
+  /// Options capped at [kMaxQuizOptions] (min 2) and an out-of-range answer dropped, so a bad or old draft can
+  /// never crash the editor on reopen.
+  factory _Q.sanitized({required String id, required String prompt, required List<String> options, required int correctIndex, required int points, String? explanation}) {
+    final opts = capQuizOptions(options);
+    return _Q(id: id, prompt: prompt, options: opts, correctIndex: correctIndex >= 0 && correctIndex < opts.length ? correctIndex : -1, points: points < 1 ? 1 : points, explanation: explanation);
+  }
 
   _Q copyWith({String? prompt, List<String>? options, int? correctIndex, int? points, String? explanation}) =>
       _Q(id: id, prompt: prompt ?? this.prompt, options: options ?? this.options, correctIndex: correctIndex ?? this.correctIndex, points: points ?? this.points, explanation: explanation ?? this.explanation);
 
   Map<String, dynamic> toJson() => {'id': id, 'prompt': prompt, 'options': options, 'correctIndex': correctIndex, 'points': points, if (explanation != null) 'explanation': explanation};
 
-  factory _Q.fromJson(Map<String, dynamic> j) => _Q(
-        id: (j['id'] as String?) ?? _newId(),
-        prompt: (j['prompt'] as String?) ?? '',
-        options: [for (final o in (j['options'] as List? ?? const [])) o.toString()],
-        correctIndex: (j['correctIndex'] as num?)?.toInt() ?? -1,
-        points: (j['points'] as num?)?.toInt() ?? 1,
-        explanation: j['explanation'] as String?,
+  factory _Q.fromJson(Map<String, dynamic> j) => _Q.sanitized(
+        id: j['id'] is String ? j['id'] as String : _newId(),
+        prompt: j['prompt'] is String ? j['prompt'] as String : '',
+        options: [for (final o in (j['options'] is List ? j['options'] as List : const [])) '${o ?? ''}'],
+        correctIndex: j['correctIndex'] is num ? (j['correctIndex'] as num).toInt() : -1,
+        points: j['points'] is num ? (j['points'] as num).toInt() : 1,
+        explanation: j['explanation'] is String ? j['explanation'] as String : null,
       );
 }
 
@@ -199,8 +204,11 @@ class TutorQuizBuilderScreen extends HookConsumerWidget {
           rawText.value = (d['rawText'] as String?) ?? '';
           final qs = d['questions'];
           if (qs is List && qs.isNotEmpty) {
-            questions.value = [for (final q in qs) _Q.fromJson(Map<String, dynamic>.from(q as Map))];
-            showPaste.value = false;
+            final restored = [for (final q in qs) if (q is Map) _Q.fromJson(Map<String, dynamic>.from(q))];
+            if (restored.isNotEmpty) {
+              questions.value = restored;
+              showPaste.value = false;
+            }
           }
         }
         hydrated.value = true;
@@ -244,7 +252,8 @@ class TutorQuizBuilderScreen extends HookConsumerWidget {
     }
 
     Future<void> autoFormat() async {
-      final parsed = (await _parseQuizOffThread(rawText.value)).questions;
+      final result = await _parseQuizOffThread(rawText.value);
+      final parsed = result.questions;
       if (!context.mounted) return;
       if (parsed.isEmpty) {
         toast.error('No questions found');
@@ -256,6 +265,7 @@ class TutorQuizBuilderScreen extends HookConsumerWidget {
       haptics.successPattern();
       final needKey = parsed.where((p) => p.correctIndex < 0).length;
       toast.success('${parsed.length} questions formatted${needKey > 0 ? ' · $needKey missing answers' : ''}');
+      if (result.trimmed > 0) toast.info('Max $kMaxQuizOptions options per question', '${result.trimmed} question${result.trimmed == 1 ? '' : 's'} had extra options removed — check the answers.');
     }
 
     bool validate() {
@@ -378,9 +388,16 @@ class TutorQuizBuilderScreen extends HookConsumerWidget {
           'relatedId': created['id'],
           'link': '/student/quizzes/${created['id']}',
         };
-        // Per-student sends go out a few at a time (bounded by the device budget), not all at once.
-        final recipients = ids != null ? [for (final id in ids) 'student:$id'] : ['batch:${batch.id}'];
-        await runPool(recipients, downloadConcurrency, (r, _) => api<Object?>('/api/notifications/send', body: {...body, 'recipients': r}));
+        // One bulk call (identical message): the route merges targets and rate-limits per call.
+        try {
+          if (ids != null) {
+            await notifyStudents(ids, body);
+          } else {
+            await api<Object?>('/api/notifications/send', body: {...body, 'recipients': 'batch:${batch.id}'});
+          }
+        } catch (_) {
+          // The test is created; a failed alert must not report the assign as failed.
+        }
         haptics.successPattern();
         toast.success('Test assigned');
         title.value = '';
@@ -442,6 +459,17 @@ class TutorQuizBuilderScreen extends HookConsumerWidget {
       await data.refetch();
       return true;
     }
+
+    Future<void> openQuestionBank() => showQuestionBankSheet(
+          context,
+          existingPrompts: [for (final q in questions.value) q.prompt],
+          onAdd: (picked) {
+            questions.value = [...questions.value, ...picked.map(_Q.fromParsed)];
+            showPaste.value = false;
+            haptics.successPattern();
+            toast.success('${picked.length} question${picked.length == 1 ? '' : 's'} added from bank');
+          },
+        );
 
     Future<void> openDetailSheet(_Published q) => showAppSheet<void>(
           context,
@@ -533,18 +561,18 @@ class TutorQuizBuilderScreen extends HookConsumerWidget {
                     CardHeader(
                       title: 'Questions',
                       subtitle: questions.value.isNotEmpty ? '${questions.value.length} Qs · $maxScore pts' : null,
+                      // Icon buttons: two labelled buttons overflowed this header at 320 dp / 1.6x text.
                       right: Row(
                         mainAxisSize: MainAxisSize.min,
                         spacing: Spacing.xs,
                         children: [
                           if (questions.value.isNotEmpty)
-                            AppButton(title: 'Delete all', size: ButtonSize.sm, variant: ButtonVariant.destructive, onPressed: clearAllQuestions, icon: const Icon(LucideIcons.trash2, size: 13, color: Palette.white)),
-                          AppButton(
-                            title: showPaste.value ? 'Hide' : 'Paste',
-                            size: ButtonSize.sm,
-                            variant: showPaste.value ? ButtonVariant.secondary : ButtonVariant.outline,
+                            AppIconButton(label: 'Delete all questions', size: 40, onPressed: clearAllQuestions, icon: Icon(LucideIcons.trash2, size: 17, color: c.destructive)),
+                          AppIconButton(
+                            label: showPaste.value ? 'Hide paste box' : 'Paste questions',
+                            size: 40,
                             onPressed: () => showPaste.value = !showPaste.value,
-                            icon: Icon(LucideIcons.wandSparkles, size: 13, color: c.foreground),
+                            icon: Icon(showPaste.value ? LucideIcons.chevronUp : LucideIcons.clipboardPaste, size: 17, color: Palette.violet[600]),
                           ),
                         ],
                       ),
@@ -606,6 +634,14 @@ class TutorQuizBuilderScreen extends HookConsumerWidget {
                       },
                       icon: Icon(LucideIcons.plus, size: 16, color: c.foreground),
                     ),
+                    // Bank reads the quizzes table: hidden until it exists (same gate as publishing).
+                    if (data.data?.ready ?? false)
+                      AppButton(
+                        title: 'Add from question bank',
+                        variant: ButtonVariant.outline,
+                        onPressed: openQuestionBank,
+                        icon: Icon(LucideIcons.libraryBig, size: 16, color: c.foreground),
+                      ),
                   ],
                 ),
               ),
@@ -622,7 +658,6 @@ class TutorQuizBuilderScreen extends HookConsumerWidget {
               if (data.data?.warning != null) AppText(data.data!.warning!, variant: TextVariant.small, color: Palette.amber[600], textAlign: TextAlign.center),
               if (data.data != null && data.data!.batches.isEmpty) const AppText('No active batches found', variant: TextVariant.small, tone: TextTone.muted, textAlign: TextAlign.center),
             ] else ...[
-              RevisionQuizScheduleCard(batches: [for (final b in data.data?.batches ?? const <_BatchLite>[]) (id: b.id, name: b.name)]),
               if (data.data?.warning != null) AppText(data.data!.warning!, variant: TextVariant.small, color: Palette.amber[600]),
               if (data.loading && data.data == null)
                 const SkeletonList(count: 3)
@@ -751,7 +786,7 @@ class _QuestionEditor extends ConsumerWidget {
                 spacing: Spacing.sm,
                 children: [
                   Tap(
-                    semanticsLabel: 'Option ${_letters[oi]}',
+                    semanticsLabel: 'Option ${optionLetter(oi)}',
                     onTap: () {
                       haptics.selection();
                       onUpdate((x) => x.copyWith(correctIndex: oi));
@@ -764,12 +799,12 @@ class _QuestionEditor extends ConsumerWidget {
                         color: correct ? Palette.emerald[600] : c.card,
                         border: Border.all(color: correct ? Palette.emerald[600]! : c.inputBorder, width: 2),
                       ),
-                      child: Center(child: correct ? const Icon(LucideIcons.circleCheck, size: 16, color: Palette.white) : AppText(_letters[oi], variant: TextVariant.label)),
+                      child: Center(child: correct ? const Icon(LucideIcons.circleCheck, size: 16, color: Palette.white) : AppText(optionLetter(oi), variant: TextVariant.label)),
                     ),
                   ),
                   Expanded(
                     child: AppInput(
-                      placeholder: 'Option ${_letters[oi]}',
+                      placeholder: 'Option ${optionLetter(oi)}',
                       value: q.options[oi],
                       onChanged: (v) => onUpdate((x) => x.copyWith(options: [for (var k = 0; k < x.options.length; k++) k == oi ? v : x.options[k]])),
                     ),
@@ -791,9 +826,9 @@ class _QuestionEditor extends ConsumerWidget {
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             spacing: Spacing.sm,
             children: [
-              AppText(q.correctIndex >= 0 ? 'Ans: ${_letters[q.correctIndex]}' : 'Select answer', variant: TextVariant.small, tone: TextTone.muted),
-              if (q.options.length < 6)
-                AppButton(title: 'Add option', size: ButtonSize.sm, variant: ButtonVariant.ghost, onPressed: () => onUpdate((x) => x.copyWith(options: [...x.options, ''])), icon: Icon(LucideIcons.plus, size: 14, color: c.foreground)),
+              AppText(q.correctIndex >= 0 && q.correctIndex < q.options.length ? 'Ans: ${optionLetter(q.correctIndex)}' : 'Select answer', variant: TextVariant.small, tone: TextTone.muted),
+              if (q.options.length < kMaxQuizOptions)
+                AppButton(title: 'Add option', size: ButtonSize.sm, variant: ButtonVariant.ghost, onPressed: () => onUpdate((x) => x.options.length >= kMaxQuizOptions ? x : x.copyWith(options: [...x.options, ''])), icon: Icon(LucideIcons.plus, size: 14, color: c.foreground)),
             ],
           ),
           AppInput(placeholder: 'Explanation (optional)', value: q.explanation ?? '', onChanged: (v) => onUpdate((x) => x.copyWith(explanation: v))),
@@ -1005,20 +1040,18 @@ class _DetailSheet extends HookConsumerWidget {
 
     Future<void> remindPending() async {
       if (pending.isEmpty) return;
-      final results = await runPool(pending, downloadConcurrency, (r, _) => api<Object?>('/api/notifications/send', body: {
-            'title': 'Reminder: ${quiz.title}',
-            'message': 'Please attempt "${quiz.title}" · ${quiz.durationMinutes}m · ${quiz.maxScore} pts',
-            'recipients': 'student:${r.row.studentId}',
-            'type': 'test',
-            'priority': 'high',
-            'relatedId': quiz.id,
-            'link': '/student/quizzes/${quiz.id}',
-          }));
-      final ok = results.whereType<Fulfilled<Object?>>().length;
-      if (ok > 0) {
-        toast.success('Reminded $ok student${ok == 1 ? '' : 's'}');
-      } else {
-        toast.error('Could not send reminders');
+      try {
+        await notifyStudents([for (final r in pending) r.row.studentId], {
+          'title': 'Reminder: ${quiz.title}',
+          'message': 'Please attempt "${quiz.title}" · ${quiz.durationMinutes}m · ${quiz.maxScore} pts',
+          'type': 'test',
+          'priority': 'high',
+          'relatedId': quiz.id,
+          'link': '/student/quizzes/${quiz.id}',
+        });
+        toast.success('Reminded ${pending.length} student${pending.length == 1 ? '' : 's'}');
+      } catch (e) {
+        toast.error('Could not send reminders', errorMessage(e));
       }
     }
 

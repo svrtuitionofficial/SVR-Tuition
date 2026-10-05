@@ -1,15 +1,13 @@
 /// CSV export (port of web src/lib/csv-export.ts). Same queries, columns and
 /// filenames; the Blob download is replaced by the native share sheet.
 ///
-/// Rows are fetched 1000 at a time (PostgREST answers at most `max-rows` = 1000 per request, so the old single
-/// `.limit(5000)` silently stopped at 1000) with only the columns the CSV prints, and the CSV itself is built
-/// off the UI thread for big exports.
+/// Every export pages through PostgREST's 1000-row response cap ([selectAll]), so a large centre's
+/// attendance or payments are complete, not silently cut at the first 1000 rows. Dates are IST calendar
+/// dates (YYYY-MM-DD, sorts and parses in Excel in any locale); amounts are plain rupee numbers.
 library;
 
-import 'package:intl/intl.dart';
-import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestTransformBuilder;
-
 import '../core/supabase.dart';
+import '../screens/admin/components/paged_select.dart';
 import 'date_utils.dart';
 import 'isolates.dart';
 import 'share.dart';
@@ -17,28 +15,38 @@ import 'share.dart';
 enum ExportType { students, tutors, attendance, payments, marks, analytics }
 
 class ExportOptions {
+  /// YYYY-MM-DD, inclusive (IST calendar dates).
   final String? dateFrom;
   final String? dateTo;
   final String? batchId;
   final String? status;
   final int? month;
   final int? year;
-  /// Rows fetched so far (called after every page), for a progress label.
-  final void Function(int rows)? onProgress;
-  const ExportOptions({this.dateFrom, this.dateTo, this.batchId, this.status, this.month, this.year, this.onProgress});
+  const ExportOptions({this.dateFrom, this.dateTo, this.batchId, this.status, this.month, this.year});
 }
 
-/// `new Date(v).toLocaleDateString('en-IN')` → "5/1/2024" (device-local).
-String _dateIN(Object? v) {
-  if (v is! String || v.isEmpty) return '';
-  final d = DateTime.tryParse(v)?.toLocal();
-  return d == null ? 'Invalid Date' : DateFormat('d/M/y').format(d);
+// ponytail: one export holds at most this many rows in memory; past it the file is cut (a server-side
+// export job is the upgrade if a centre ever gets there).
+const exportRowCap = 100000;
+
+/// IST calendar date of a timestamp / date column, '' when empty or unparseable.
+String exportDate(Object? v) => v is String && v.trim().isNotEmpty && DateTime.tryParse(v.trim()) != null ? formatDateIST(v) : '';
+
+/// Paise → rupees as a plain number (Excel sums it; no '₹' text).
+num exportRupees(Object? paise) {
+  final r = (paise is num ? paise : 0) / 100;
+  return r == r.truncate() ? r.toInt() : r;
 }
+
+/// A date-only bound on a timestamp column: the whole IST day is included.
+String _dayStart(String d) => d.length == 10 ? '${d}T00:00:00+05:30' : d;
+String _dayEnd(String d) => d.length == 10 ? '${d}T23:59:59.999+05:30' : d;
 
 String _cap(String s) => s.isEmpty ? s : s[0].toUpperCase() + s.substring(1);
 String _str(Object? v) => v is String ? v : '';
 bool _has(String? s) => s != null && s.isNotEmpty;
 num _num(Object? v) => v is num ? v : 0;
+num _round1(num v) => num.parse(v.toStringAsFixed(1));
 
 String? _joinedBatchName(Object? e) {
   if (e is! Map) return null;
@@ -51,183 +59,155 @@ String _batchNames(Object? joins) {
   return names.isEmpty ? 'None' : names;
 }
 
-typedef _Rows = List<Map<String, dynamic>>;
+/// CSV text off the UI isolate once the export is large.
+Future<String> _csv(List<String> headers, List<List<Object?>> rows) => runHeavy(() => toCsv(headers, rows), size: rows.length * 120);
 
-const _pageSize = 1000;
-
-/// Every row up to [cap], one PostgREST page at a time. [page] rebuilds the query for each range.
-Future<List<Map<String, dynamic>>> fetchAllPages(PostgrestTransformBuilder<List<Map<String, dynamic>>> Function(int from, int to) page, {int cap = 50000, void Function(int rows)? onProgress}) async {
-  final out = <Map<String, dynamic>>[];
-  while (out.length < cap) {
-    final from = out.length;
-    final to = (from + _pageSize < cap ? from + _pageSize : cap) - 1;
-    final rows = await page(from, to);
-    out.addAll(rows);
-    onProgress?.call(out.length);
-    if (rows.length < to - from + 1) break;
-  }
-  return out;
-}
-
-/// Row → CSV (in an isolate once the export is big). [toRow] must be a top-level function.
-Future<String> _csv(List<String> headers, _Rows data, List<Object?> Function(Map<String, dynamic>) toRow) =>
-    runHeavy(() => toCsv(headers, data.map(toRow).toList()), size: data.length * 160);
-
-List<Object?> _personRow(Map<String, dynamic> s, String joins) =>
-    [s['full_name'], s['email'], s['phone'], s['is_active'] == true ? 'Yes' : 'No', _dateIN(s['created_at']), _batchNames(s[joins])];
-List<Object?> _studentRow(Map<String, dynamic> s) => _personRow(s, 'enrollments');
-List<Object?> _tutorRow(Map<String, dynamic> t) => _personRow(t, 'batch_tutors');
-
-Future<String> exportStudents([ExportOptions? options]) async {
-  final data = await fetchAllPages(
-    (from, to) => supabase
-        .from('profiles')
-        .select('full_name, email, phone, is_active, created_at, enrollments(batch:batches(name))')
-        .eq('role', 'student')
-        .order('full_name', ascending: true)
-        .order('id')
-        .range(from, to),
-    onProgress: options?.onProgress,
+Future<String> exportStudents() async {
+  final data = await selectAll(
+    (f, t) => supabase.from('profiles').select('id, full_name, email, phone, is_active, created_at, enrollments(batch:batches(name))').eq('role', 'student').order('full_name', ascending: true).order('id').range(f, t),
+    cap: exportRowCap,
   );
-  return _csv(['Name', 'Email', 'Phone', 'Active', 'Joined Date', 'Batches'], data, _studentRow);
+  final rows = data.map<List<Object?>>((s) => [s['full_name'], s['email'], s['phone'], s['is_active'] == true ? 'Yes' : 'No', exportDate(s['created_at']), _batchNames(s['enrollments'])]).toList();
+  return _csv(['Name', 'Email', 'Phone', 'Active', 'Joined Date', 'Batches'], rows);
 }
 
-Future<String> exportTutors([ExportOptions? options]) async {
-  final data = await fetchAllPages(
-    (from, to) => supabase
-        .from('profiles')
-        .select('full_name, email, phone, is_active, created_at, batch_tutors(batch:batches(name))')
-        .eq('role', 'tutor')
-        .order('full_name', ascending: true)
-        .order('id')
-        .range(from, to),
-    onProgress: options?.onProgress,
+Future<String> exportTutors() async {
+  final data = await selectAll(
+    (f, t) => supabase.from('profiles').select('id, full_name, email, phone, is_active, created_at, batch_tutors(batch:batches(name))').eq('role', 'tutor').order('full_name', ascending: true).order('id').range(f, t),
+    cap: exportRowCap,
   );
-  return _csv(['Name', 'Email', 'Phone', 'Active', 'Joined Date', 'Batches'], data, _tutorRow);
-}
-
-List<Object?> _attendanceRow(Map<String, dynamic> r) {
-  final student = (r['student'] as Map?)?['full_name'] as String?;
-  final batch = (r['batch'] as Map?)?['name'] as String?;
-  return [_has(student) ? student : 'Unknown', _has(batch) ? batch : 'Unknown', r['date'], _cap(_str(r['status'])), _str(r['notes'])];
+  final rows = data.map<List<Object?>>((t) => [t['full_name'], t['email'], t['phone'], t['is_active'] == true ? 'Yes' : 'No', exportDate(t['created_at']), _batchNames(t['batch_tutors'])]).toList();
+  return _csv(['Name', 'Email', 'Phone', 'Active', 'Joined Date', 'Batches'], rows);
 }
 
 Future<String> exportAttendance([ExportOptions? options]) async {
-  final data = await fetchAllPages((from, to) {
+  final data = await selectAll((f, t) {
     var query = supabase.from('attendance').select('date, status, notes, student:profiles!attendance_student_id_fkey(full_name), batch:batches(name)');
     if (_has(options?.dateFrom)) query = query.gte('date', options!.dateFrom!);
     if (_has(options?.dateTo)) query = query.lte('date', options!.dateTo!);
     if (_has(options?.batchId)) query = query.eq('batch_id', options!.batchId!);
-    return query.order('date', ascending: false).order('id').range(from, to);
-  }, cap: 5000, onProgress: options?.onProgress);
-  return _csv(['Student', 'Batch', 'Date', 'Status', 'Notes'], data, _attendanceRow);
-}
-
-List<Object?> _paymentRow(Map<String, dynamic> p) {
-  final student = p['student'] as Map?;
-  final name = student?['full_name'] as String?;
-  final month = p['month'] as num?, year = p['year'] as num?;
-  final hasPeriod = month != null && month != 0 && year != null && year != 0;
-  final method = p['payment_method'] as String?;
-  final txn = p['transaction_id'] as String?;
-  final desc = p['description'] as String?;
-  return [
-    _has(name) ? name : 'Unknown',
-    _str(student?['email']),
-    '₹${(_num(p['amount']) / 100).toStringAsFixed(2)}',
-    _cap(_str(p['status'])),
-    _has(method) ? _cap(method!) : 'Cash',
-    _has(txn) ? txn : 'N/A',
-    hasPeriod ? '${month.toInt()}/${year.toInt()}' : (year != null && year != 0 ? '${year.toInt()}' : 'N/A'),
-    _has(desc) ? desc : (hasPeriod ? 'Fee for ${month.toInt()}/${year.toInt()}' : 'Tuition Fee'),
-    _dateIN(p['due_date']),
-    _dateIN(p['paid_at']),
-    _has(p['proof_url'] as String?) ? 'Yes' : 'No',
-    _dateIN(p['created_at']),
-  ];
+    return query.order('date', ascending: false).order('id').range(f, t);
+  }, cap: exportRowCap);
+  final rows = data.map<List<Object?>>((r) {
+    final student = (r['student'] as Map?)?['full_name'] as String?;
+    final batch = (r['batch'] as Map?)?['name'] as String?;
+    return [_has(student) ? student : 'Unknown', _has(batch) ? batch : 'Unknown', r['date'], _cap(_str(r['status'])), _str(r['notes'])];
+  }).toList();
+  return _csv(['Student', 'Batch', 'Date', 'Status', 'Notes'], rows);
 }
 
 Future<String> exportPayments([ExportOptions? options]) async {
-  final data = await fetchAllPages((from, to) {
-    var query = supabase
-        .from('payments')
-        .select('amount, status, payment_method, transaction_id, month, year, description, due_date, paid_at, proof_url, created_at, student:profiles!payments_student_id_fkey(full_name, email)');
+  final data = await selectAll((f, t) {
+    var query = supabase.from('payments').select('*, student:profiles!payments_student_id_fkey(full_name, email)');
     if (_has(options?.status) && options!.status != 'all') query = query.eq('status', options.status!);
-    if (_has(options?.dateFrom)) query = query.gte('created_at', options!.dateFrom!);
-    if (_has(options?.dateTo)) query = query.lte('created_at', options!.dateTo!);
+    if (_has(options?.dateFrom)) query = query.gte('created_at', _dayStart(options!.dateFrom!));
+    if (_has(options?.dateTo)) query = query.lte('created_at', _dayEnd(options!.dateTo!));
     if (options?.month != null && options!.month != 0) query = query.eq('month', options.month!);
     if (options?.year != null && options!.year != 0) query = query.eq('year', options.year!);
-    return query.order('created_at', ascending: false).order('id').range(from, to);
-  }, cap: 5000, onProgress: options?.onProgress);
+    return query.order('created_at', ascending: false).order('id').range(f, t);
+  }, cap: exportRowCap);
+  final rows = data.map<List<Object?>>((p) {
+    final student = p['student'] as Map?;
+    final name = student?['full_name'] as String?;
+    final month = p['month'] as num?, year = p['year'] as num?;
+    final hasPeriod = month != null && month != 0 && year != null && year != 0;
+    final method = p['payment_method'] as String?;
+    final txn = p['transaction_id'] as String?;
+    final desc = p['description'] as String?;
+    return [
+      _has(name) ? name : 'Unknown',
+      _str(student?['email']),
+      exportRupees(p['amount']),
+      _cap(_str(p['status'])),
+      _has(method) ? _cap(method!) : 'Cash',
+      _has(txn) ? txn : 'N/A',
+      hasPeriod ? '${month.toInt()}/${year.toInt()}' : (year != null && year != 0 ? '${year.toInt()}' : 'N/A'),
+      _has(desc) ? desc : (hasPeriod ? 'Fee for ${month.toInt()}/${year.toInt()}' : 'Tuition Fee'),
+      exportDate(p['due_date']),
+      exportDate(p['paid_at']),
+      _has(p['proof_url'] as String?) ? 'Yes' : 'No',
+      exportDate(p['created_at']),
+    ];
+  }).toList();
   return _csv(
-    ['Student', 'Email', 'Amount', 'Status', 'Payment Method', 'Transaction ID / UTR', 'Period', 'Description', 'Due Date', 'Paid Date', 'Proof Attached', 'Created'],
-    data,
-    _paymentRow,
+    ['Student', 'Email', 'Amount (₹)', 'Status', 'Payment Method', 'Transaction ID / UTR', 'Period', 'Description', 'Due Date', 'Paid Date', 'Proof Attached', 'Created'],
+    rows,
   );
 }
 
-List<Object?> _markRow(Map<String, dynamic> m) {
-  final exam = m['exam'] as Map?;
-  final student = (m['student'] as Map?)?['full_name'] as String?;
-  final batch = (exam?['batch'] as Map?)?['name'] as String?;
-  final examName = exam?['name'] as String?;
-  final totalRaw = exam?['total_marks'] as num?;
-  final total = totalRaw != null && totalRaw != 0 ? totalRaw : 100;
-  return [
-    _has(student) ? student : 'Unknown',
-    _has(batch) ? batch : 'Unknown',
-    _has(examName) ? examName : 'Unknown',
-    _dateIN(exam?['exam_date']),
-    m['score'],
-    total,
-    '${((_num(m['score']) / total) * 100).toStringAsFixed(1)}%',
-    _str(m['remarks']),
-  ];
-}
-
 Future<String> exportMarks([ExportOptions? options]) async {
-  final data = await fetchAllPages((from, to) {
-    var query = supabase.from('marks').select('score, remarks, student:profiles!marks_student_id_fkey(full_name), exam:exams(name, total_marks, exam_date, batch:batches(name))');
-    if (_has(options?.batchId)) query = query.eq('exam.batch_id', options!.batchId!);
-    return query.order('created_at', ascending: false).order('id').range(from, to);
-  }, cap: 5000, onProgress: options?.onProgress);
-  return _csv(['Student', 'Batch', 'Exam', 'Date', 'Score', 'Total', 'Percentage', 'Remarks'], data, _markRow);
-}
-
-List<Object?> _analyticsRow(Map<String, dynamic> r) {
-  final rate = r['attendance_rate'] as num?;
-  return [
-    r['date'], r['active_students'], r['active_tutors'], r['active_batches'], '${rate == null ? 0 : rate.toStringAsFixed(1)}%',
-    '₹${(_num(r['payments_collected']) / 100).toStringAsFixed(2)}', '₹${(_num(r['payments_pending']) / 100).toStringAsFixed(2)}',
-    r['new_enrollments'], r['homework_submitted'], r['tests_taken'], r['messages_sent'],
-  ];
+  final byBatch = _has(options?.batchId);
+  final data = await selectAll((f, t) {
+    // A filter on an embedded table only blanks the embed unless the join is !inner: without it every
+    // batch's marks were exported with an empty exam.
+    var query = supabase.from('marks').select('id, score, remarks, created_at, student:profiles!marks_student_id_fkey(full_name), exam:exams${byBatch ? '!inner' : ''}(name, total_marks, exam_date, batch:batches(name))');
+    if (byBatch) query = query.eq('exam.batch_id', options!.batchId!);
+    return query.order('created_at', ascending: false).order('id').range(f, t);
+  }, cap: exportRowCap);
+  final rows = data.map<List<Object?>>((m) {
+    final exam = m['exam'] as Map?;
+    final student = (m['student'] as Map?)?['full_name'] as String?;
+    final batch = (exam?['batch'] as Map?)?['name'] as String?;
+    final examName = exam?['name'] as String?;
+    final totalRaw = exam?['total_marks'] as num?;
+    final total = totalRaw != null && totalRaw != 0 ? totalRaw : 100;
+    return [
+      _has(student) ? student : 'Unknown',
+      _has(batch) ? batch : 'Unknown',
+      _has(examName) ? examName : 'Unknown',
+      exportDate(exam?['exam_date']),
+      m['score'],
+      total,
+      _round1(_num(m['score']) / total * 100),
+      _str(m['remarks']),
+    ];
+  }).toList();
+  return _csv(['Student', 'Batch', 'Exam', 'Date', 'Score', 'Total', 'Percentage (%)', 'Remarks'], rows);
 }
 
 Future<String> exportAnalytics([ExportOptions? options]) async {
-  var query = supabase
-      .from('analytics_daily')
-      .select('date, active_students, active_tutors, active_batches, attendance_rate, payments_collected, payments_pending, new_enrollments, homework_submitted, tests_taken, messages_sent');
-  if (_has(options?.dateFrom)) query = query.gte('date', options!.dateFrom!);
-  if (_has(options?.dateTo)) query = query.lte('date', options!.dateTo!);
-  final data = await query.order('date', ascending: false).limit(365);
-  options?.onProgress?.call(data.length);
-  return _csv(['Date', 'Active Students', 'Active Tutors', 'Active Batches', 'Attendance Rate', 'Collected', 'Pending', 'New Enrollments', 'Homework', 'Tests', 'Messages'], data, _analyticsRow);
+  final data = await selectAll((f, t) {
+    var query = supabase.from('analytics_daily').select('*');
+    if (_has(options?.dateFrom)) query = query.gte('date', options!.dateFrom!);
+    if (_has(options?.dateTo)) query = query.lte('date', options!.dateTo!);
+    return query.order('date', ascending: false).range(f, t);
+  }, cap: exportRowCap);
+  final rows = data.map<List<Object?>>((r) {
+    final rate = r['attendance_rate'] as num?;
+    return [
+      r['date'], r['active_students'], r['active_tutors'], r['active_batches'], _round1(rate ?? 0),
+      exportRupees(r['payments_collected']), exportRupees(r['payments_pending']),
+      r['new_enrollments'], r['homework_submitted'], r['tests_taken'], r['messages_sent'],
+    ];
+  }).toList();
+  return _csv(['Date', 'Active Students', 'Active Tutors', 'Active Batches', 'Attendance Rate (%)', 'Collected (₹)', 'Pending (₹)', 'New Enrollments', 'Homework', 'Tests', 'Messages'], rows);
 }
 
+/// Which [ExportOptions] fields an export honours (the Export Data screen only offers those).
+const exportSupportsDates = {ExportType.attendance, ExportType.payments, ExportType.analytics};
+const exportSupportsBatch = {ExportType.attendance, ExportType.marks};
+
 const _exporters = <ExportType, ({Future<String> Function([ExportOptions? o]) run, String filename})>{
-  ExportType.students: (run: exportStudents, filename: 'students_export'),
-  ExportType.tutors: (run: exportTutors, filename: 'tutors_export'),
+  ExportType.students: (run: _students, filename: 'students_export'),
+  ExportType.tutors: (run: _tutors, filename: 'tutors_export'),
   ExportType.attendance: (run: exportAttendance, filename: 'attendance_export'),
   ExportType.payments: (run: exportPayments, filename: 'payments_export'),
   ExportType.marks: (run: exportMarks, filename: 'marks_export'),
   ExportType.analytics: (run: exportAnalytics, filename: 'analytics_export'),
 };
+Future<String> _students([ExportOptions? _]) => exportStudents();
+Future<String> _tutors([ExportOptions? _]) => exportTutors();
+
+/// The CSV text and file name of one export (no share sheet).
+Future<CsvFile> buildExport(ExportType type, [ExportOptions? options]) async {
+  final exporter = _exporters[type];
+  if (exporter == null) throw Exception('Unknown export type: ${type.name}');
+  return (content: await exporter.run(options), name: '${exporter.filename}_${getTodayIST()}.csv');
+}
 
 /// Build the CSV and open the native share sheet (replaces downloadCSV).
 /// Returns false when the user dismissed the share sheet, so screens stop claiming a successful export.
 Future<bool> exportData(ExportType type, [ExportOptions? options]) async {
-  final exporter = _exporters[type];
-  if (exporter == null) throw Exception('Unknown export type: ${type.name}');
-  final csv = await exporter.run(options);
-  return shareTextFile(csv, '${exporter.filename}_${getTodayIST()}.csv', 'text/csv');
+  final file = await buildExport(type, options);
+  return shareTextFile(file.content, file.name, 'text/csv');
 }

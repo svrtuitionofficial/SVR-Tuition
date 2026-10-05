@@ -1,7 +1,7 @@
 import 'package:flutter/cupertino.dart' show CupertinoPageTransitionsBuilder;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
-import 'package:flutter/services.dart' show SystemUiOverlayStyle;
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../core/storage.dart';
@@ -75,18 +75,6 @@ final themeProvider = NotifierProvider<ThemeNotifier, ThemeState>(ThemeNotifier.
 final colorsProvider = Provider<ThemeColors>((ref) => ref.watch(themeProvider).colors);
 final isDarkProvider = Provider<bool>((ref) => ref.watch(themeProvider).isDark);
 
-/// System bar icons follow the app's theme, not the phone's: dark icons on the light theme, light icons on the
-/// dark one, including when the user picks a theme that differs from the system setting. The status bar is
-/// transparent (the header draws under it); Android 15+ enforces edge-to-edge and ignores the bar colours, older
-/// versions paint the navigation bar in the card colour.
-SystemUiOverlayStyle systemOverlayFor(ThemeColors c, bool isDark) => SystemUiOverlayStyle(
-      statusBarColor: const Color(0x00000000),
-      statusBarIconBrightness: isDark ? Brightness.light : Brightness.dark,
-      statusBarBrightness: isDark ? Brightness.dark : Brightness.light,
-      systemNavigationBarColor: c.card,
-      systemNavigationBarIconBrightness: isDark ? Brightness.light : Brightness.dark,
-    );
-
 /// Material theme derived from our palette, so stock widgets (dialogs, pickers, text fields) match.
 ThemeData buildMaterialTheme(ThemeColors c, bool isDark, {bool liteMotion = false}) {
   final scheme = ColorScheme(
@@ -110,8 +98,9 @@ ThemeData buildMaterialTheme(ThemeColors c, bool isDark, {bool liteMotion = fals
     canvasColor: c.card,
     cardColor: c.card,
     dividerColor: c.border,
-    // InkSparkle is a fragment shader per splash; lite phones get the plain ripple.
-    splashFactory: liteMotion ? InkRipple.splashFactory : InkSparkle.splashFactory,
+    // iOS: no Material ink (press feedback comes from Tap's scale + haptics, as native iOS controls do).
+    // Android lite: InkRipple — InkSparkle runs a fragment shader per splash, costly on Android Go GPUs.
+    splashFactory: defaultTargetPlatform == TargetPlatform.iOS ? NoSplash.splashFactory : liteMotion ? InkRipple.splashFactory : InkSparkle.splashFactory,
     appBarTheme: AppBarTheme(
       backgroundColor: c.card,
       foregroundColor: c.foreground,
@@ -120,17 +109,15 @@ ThemeData buildMaterialTheme(ThemeColors c, bool isDark, {bool liteMotion = fals
       centerTitle: false,
       titleTextStyle: TextStyle(color: c.foreground, fontWeight: FontWeight.w700, fontSize: 17),
       iconTheme: IconThemeData(color: c.foreground),
-      systemOverlayStyle: systemOverlayFor(c, isDark),
     ),
     bottomSheetTheme: BottomSheetThemeData(backgroundColor: c.card, surfaceTintColor: Colors.transparent),
     dialogTheme: DialogThemeData(backgroundColor: c.card, surfaceTintColor: Colors.transparent),
     snackBarTheme: SnackBarThemeData(backgroundColor: c.surfaceElevated, contentTextStyle: TextStyle(color: c.foreground)),
     textTheme: Typography.material2021(platform: TargetPlatform.android).black.apply(bodyColor: c.foreground, displayColor: c.foreground),
-    // Android: the SDK's predictive-back builder — the page follows the back gesture on Android 14+ (the manifest
-    // opts in with enableOnBackInvokedCallback) and uses the Android 16 fade-forwards transition for pushes and
-    // button pops. lite: fade-upwards, one opacity + one translate for 300 ms (no gesture tracking, no scrim).
+    // lite: the Cupertino builder animates a full-height edge-shadow gradient plus the outgoing page's
+    // parallax for ~400 ms; the fade-upwards builder is one opacity + one translate for 300 ms.
     pageTransitionsTheme: PageTransitionsTheme(builders: {
-      TargetPlatform.android: liteMotion ? const FadeUpwardsPageTransitionsBuilder() : PredictiveBackPageTransitionsBuilder(fallbackColor: c.background),
+      TargetPlatform.android: liteMotion ? const FadeUpwardsPageTransitionsBuilder() : const CupertinoPageTransitionsBuilder(),
       TargetPlatform.iOS: const CupertinoPageTransitionsBuilder(),
     }),
   );

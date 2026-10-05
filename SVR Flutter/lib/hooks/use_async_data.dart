@@ -46,14 +46,6 @@ Future<T> sharedInflight<T>(String key, Future<T> Function() fetch) {
 // A refocus/resume within this window paints the cached data and skips the round trip.
 const _freshFor = 30 * 1000;
 
-// Connectivity came back (the shell's OfflineBanner calls [notifyReconnected]). Only hooks on the visible route
-// that are showing cached or failed data refetch, so a reconnect is a handful of requests through the request
-// gate, not one per mounted hook.
-final _reconnected = StreamController<void>.broadcast();
-
-/// Call when the network returns: screens that fell back to the cache, or to an error, reload by themselves.
-void notifyReconnected() => _reconnected.add(null);
-
 String _memKey(String k) => '${StorageKeys.cachePrefix}$k';
 
 /// Returned by [useAsyncData]. Mirrors the RN hook 1:1.
@@ -204,10 +196,7 @@ AsyncData<T> useAsyncData<T>(
   // the cache's `at`, and the parent's entry is older than the window by the time the user is back.
   bool fresh() {
     final e = cacheKey == null ? null : _mem[_memKey(cacheKey)];
-    if (e == null) return false;
-    // age < 0: the phone's clock was set back after this entry was written. Not fresh, or it never refetches.
-    final age = DateTime.now().millisecondsSinceEpoch - e.at;
-    return age >= 0 && age < _freshFor;
+    return e != null && DateTime.now().millisecondsSinceEpoch - e.at < _freshFor;
   }
 
   // Tab bodies stay mounted in the shell's IndexedStack, so without this every hook on every visited tab
@@ -237,15 +226,6 @@ AsyncData<T> useAsyncData<T>(
   useRouteRefocus(() {
     if (refetchOnFocus && hydrated.value && !fresh()) run(false);
   });
-  // Back online: what was painted from the cache, or failed, reloads without a pull-to-refresh.
-  final runRef = useRef(run);
-  runRef.value = run;
-  useEffect(() {
-    final sub = _reconnected.stream.listen((_) {
-      if ((fromCache.value || error.value != null) && mounted() && visible()) runRef.value(false);
-    });
-    return sub.cancel;
-  }, const []);
 
   final setData = useCallback((T? Function(T? prev) next) {
     final value = next(data.value);
@@ -286,16 +266,14 @@ class _ResumeObserver extends WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) onResume();
   }
-}
 
-/// Android trim-memory (and the Android 17 memory limiter): drop the screen LRU and decoded images rather than be
-/// killed. Disk copies remain, so the next paint of each screen hydrates from file instead of showing a spinner.
-/// Called once from the app shell's observer (it used to run once per mounted hook).
-void releaseMemoryCaches() {
-  _mem.clear();
-  PaintingBinding.instance.imageCache
-    ..clear()
-    ..clearLiveImages();
+  // Android trim-memory: drop the screen LRU and decoded images rather than be killed. Disk copies remain,
+  // so the next paint of each screen hydrates from file instead of showing a spinner.
+  @override
+  void didHaveMemoryPressure() {
+    _mem.clear();
+    PaintingBinding.instance.imageCache.clear();
+  }
 }
 
 /// Refetch when this screen becomes the visible location again: a pushed screen popped back to it, or the

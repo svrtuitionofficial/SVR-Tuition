@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show TextInput;
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -38,7 +37,6 @@ class ResetPasswordScreen extends HookConsumerWidget {
     }, [success.value]);
 
     Future<void> submit() async {
-      if (loading.value) return;
       error.value = null;
       if (password.value.length < 8) {
         error.value = 'Password must be at least 8 characters long.';
@@ -50,8 +48,6 @@ class ResetPasswordScreen extends HookConsumerWidget {
       }
       loading.value = true;
       final r = await ref.read(authProvider.notifier).updatePassword(password.value);
-      // Saved: let the phone's password manager replace the old password with this one.
-      if (r.error == null) TextInput.finishAutofillContext();
       if (!context.mounted) return;
       loading.value = false;
       if (r.error != null) {
@@ -112,35 +108,26 @@ class ResetPasswordScreen extends HookConsumerWidget {
                     ),
                     AppButton(title: 'Sign in with new password', fullWidth: true, onPressed: toLogin),
                   ] else ...[
-                    AutofillGroup(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        spacing: Spacing.md,
-                        children: [
-                          AppInput(
-                            label: 'New Password',
-                            value: password.value,
-                            onChanged: (v) => password.value = v,
-                            obscure: true,
-                            autofillHints: const [AutofillHints.newPassword],
-                            textInputAction: TextInputAction.next,
-                            hint: 'Minimum 8 characters',
-                            enabled: !loading.value,
-                            required: true,
-                          ),
-                          AppInput(
-                            label: 'Confirm New Password',
-                            value: confirm.value,
-                            onChanged: (v) => confirm.value = v,
-                            obscure: true,
-                            autofillHints: const [AutofillHints.newPassword],
-                            textInputAction: TextInputAction.go,
-                            onSubmitted: submit,
-                            enabled: !loading.value,
-                            required: true,
-                          ),
-                        ],
-                      ),
+                    AppInput(
+                      label: 'New Password',
+                      value: password.value,
+                      onChanged: (v) => password.value = v,
+                      obscure: true,
+                      autofillHints: const [AutofillHints.newPassword],
+                      hint: 'Minimum 8 characters',
+                      enabled: !loading.value,
+                      required: true,
+                    ),
+                    AppInput(
+                      label: 'Confirm New Password',
+                      value: confirm.value,
+                      onChanged: (v) => confirm.value = v,
+                      obscure: true,
+                      autofillHints: const [AutofillHints.newPassword],
+                      textInputAction: TextInputAction.go,
+                      onSubmitted: submit,
+                      enabled: !loading.value,
+                      required: true,
                     ),
                     AppButton(
                       title: loading.value ? 'Updating Password...' : 'Save New Password',

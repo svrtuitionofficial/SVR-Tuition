@@ -15,25 +15,19 @@ import 'notification_feed.dart';
 
 typedef KindVisual = ({Color bg, Color fg, IconData icon, String cta});
 
-KindVisual _visual(Map<int, Color> swatch, int darkAlphaRgb, bool isDark, IconData icon, String cta) =>
-    (bg: isDark ? Color(darkAlphaRgb) : swatch[100]!, fg: swatch[isDark ? 400 : 600]!, icon: icon, cta: cta);
-
 KindVisual kindVisual(NotificationKind kind, bool isDark) => switch (kind) {
-  NotificationKind.message => _visual(Palette.rose, 0x33f43f5e, isDark, LucideIcons.messageSquare, 'Reply'),
-  NotificationKind.homeworkDue => _visual(Palette.amber, 0x33f59e0b, isDark, LucideIcons.clock, 'Submit'),
-  NotificationKind.testDue => _visual(Palette.blue, 0x333b82f6, isDark, LucideIcons.fileText, 'View'),
-  NotificationKind.result => _visual(Palette.emerald, 0x3310b981, isDark, LucideIcons.award, 'Results'),
-  NotificationKind.academic => _visual(Palette.violet, 0x338b5cf6, isDark, LucideIcons.bookOpen, 'View'),
-  NotificationKind.attendance => _visual(Palette.teal, 0x3314b8a6, isDark, LucideIcons.userCheck, 'View'),
-  NotificationKind.fees => _visual(Palette.orange, 0x33f97316, isDark, LucideIcons.indianRupee, 'Pay'),
-  NotificationKind.announcement || NotificationKind.general => _visual(Palette.indigo, 0x336366f1, isDark, LucideIcons.bell, 'Open'),
+  NotificationKind.message => (bg: isDark ? const Color.fromRGBO(244, 63, 94, 0.2) : Palette.rose[100]!, fg: Palette.rose[isDark ? 400 : 600]!, icon: LucideIcons.messageSquare, cta: 'Reply'),
+  NotificationKind.homeworkDue => (bg: isDark ? const Color.fromRGBO(245, 158, 11, 0.2) : Palette.amber[100]!, fg: Palette.amber[isDark ? 400 : 600]!, icon: LucideIcons.clock, cta: 'Submit'),
+  NotificationKind.testDue => (bg: isDark ? const Color.fromRGBO(59, 130, 246, 0.2) : Palette.blue[100]!, fg: Palette.blue[isDark ? 400 : 600]!, icon: LucideIcons.fileText, cta: 'View'),
+  NotificationKind.result => (bg: isDark ? const Color.fromRGBO(16, 185, 129, 0.2) : Palette.emerald[100]!, fg: Palette.emerald[isDark ? 400 : 600]!, icon: LucideIcons.award, cta: 'Results'),
+  NotificationKind.announcement ||
+  NotificationKind.general => (bg: isDark ? const Color.fromRGBO(99, 102, 241, 0.2) : Palette.indigo[100]!, fg: Palette.indigo[isDark ? 400 : 600]!, icon: LucideIcons.bell, cta: 'Open'),
 };
 
 const _radius = Radius.circular(Radii.xl);
 
 /// One inbox row inside a grouped (inset) section. Swipe right toggles read state, swipe left dismisses;
-/// both are also exposed as semantics actions. Long-press starts multi-select ([selected] non-null = the
-/// inbox is in selection mode: swipes are off and the icon becomes a check).
+/// both are also exposed as semantics actions and via long-press for switch/screen-reader users.
 class NotificationTile extends HookConsumerWidget {
   final NotificationItem item;
   final bool first;
@@ -49,9 +43,6 @@ class NotificationTile extends HookConsumerWidget {
   final VoidCallback? onToggleRead;
   final VoidCallback onDismiss;
 
-  /// null = not selecting; true/false = selection mode, this row checked or not.
-  final bool? selected;
-
   const NotificationTile({
     super.key,
     required this.item,
@@ -62,7 +53,6 @@ class NotificationTile extends HookConsumerWidget {
     required this.onLongPress,
     required this.onToggleRead,
     required this.onDismiss,
-    this.selected,
   });
 
   @override
@@ -88,45 +78,14 @@ class NotificationTile extends HookConsumerWidget {
 
     final v = kindVisual(item.kind, isDark);
     final unread = item.isUnread;
-    final selecting = selected != null;
-    final checked = selected ?? false;
     final radius = BorderRadius.vertical(top: first ? _radius : Radius.zero, bottom: last ? _radius : Radius.zero);
     final accent = isDark ? Palette.indigo[400]! : Palette.indigo[600]!;
     final hairline = 1 / MediaQuery.devicePixelRatioOf(context);
 
-    final fill = checked
-        ? (isDark ? const Color.fromRGBO(99, 102, 241, 0.24) : Palette.indigo[100]!)
-        : unread
-        ? (isDark ? const Color.fromRGBO(99, 102, 241, 0.12) : Palette.indigo[50]!)
-        : c.card;
-
-    final leading = SizedBox(
-      width: 40,
-      height: 40,
-      child: AnimatedSwitcher(
-        duration: dur(160),
-        child: selecting
-            ? Container(
-                key: const ValueKey('check'),
-                decoration: BoxDecoration(
-                  color: checked ? accent : Colors.transparent,
-                  shape: BoxShape.circle,
-                  border: Border.all(color: checked ? accent : c.border, width: 2),
-                ),
-                child: checked ? const Icon(LucideIcons.check, size: 20, color: Palette.white) : null,
-              )
-            : Container(
-                key: const ValueKey('icon'),
-                decoration: BoxDecoration(color: v.bg, borderRadius: BorderRadius.circular(Radii.md)),
-                child: Icon(v.icon, size: 18, color: v.fg),
-              ),
-      ),
-    );
-
     final body = AnimatedContainer(
-      duration: dur(200),
+      duration: dur(240),
       curve: Curves.easeOut,
-      decoration: BoxDecoration(color: fill, borderRadius: radius),
+      decoration: BoxDecoration(color: unread ? (isDark ? const Color.fromRGBO(99, 102, 241, 0.12) : Palette.indigo[50]) : c.card, borderRadius: radius),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -137,7 +96,12 @@ class NotificationTile extends HookConsumerWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               spacing: Spacing.md,
               children: [
-                leading,
+                Container(
+                  width: 40,
+                  height: 40,
+                  decoration: BoxDecoration(color: v.bg, borderRadius: BorderRadius.circular(Radii.md)),
+                  child: Icon(v.icon, size: 18, color: v.fg),
+                ),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -149,41 +113,29 @@ class NotificationTile extends HookConsumerWidget {
                           Expanded(
                             child: AppText(item.title, variant: TextVariant.label, fontWeight: unread ? FontWeight.w800 : FontWeight.w600, maxLines: 1),
                           ),
-                          AppText(
-                            formatRelativeTime(item.createdAt),
-                            variant: TextVariant.small,
-                            fontWeight: unread ? FontWeight.w700 : FontWeight.w500,
-                            color: unread ? accent : c.mutedForeground,
-                          ),
+                          AppText(formatRelativeTime(item.createdAt), variant: TextVariant.small, fontWeight: unread ? FontWeight.w700 : FontWeight.w500, color: unread ? accent : c.mutedForeground),
                         ],
                       ),
-                      AppText(item.message, variant: TextVariant.caption, tone: unread ? TextTone.defaultTone : TextTone.muted, maxLines: 2),
+                      AppText(item.message, variant: TextVariant.caption, tone: TextTone.muted, maxLines: 2),
                       Padding(
                         padding: const EdgeInsets.only(top: 3),
                         child: Row(
                           spacing: 6,
                           children: [
-                            // Flex-weighted so the CTA wins the space and only ellipsises under an extreme squeeze.
-                            Flexible(
-                              flex: 4,
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                                decoration: BoxDecoration(color: v.bg, borderRadius: BorderRadius.circular(Radii.full)),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  spacing: 3,
-                                  children: [
-                                    Flexible(
-                                      child: AppText(v.cta, variant: TextVariant.small, fontWeight: FontWeight.w700, color: v.fg, maxLines: 1),
-                                    ),
-                                    Icon(LucideIcons.chevronRight, size: 12, color: v.fg),
-                                  ],
-                                ),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                              decoration: BoxDecoration(color: v.bg, borderRadius: BorderRadius.circular(Radii.full)),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                spacing: 3,
+                                children: [
+                                  AppText(v.cta, variant: TextVariant.small, fontWeight: FontWeight.w700, color: v.fg),
+                                  Icon(LucideIcons.chevronRight, size: 12, color: v.fg),
+                                ],
                               ),
                             ),
                             if (item.kind != NotificationKind.message && (item.senderName ?? '').isNotEmpty)
                               Flexible(
-                                flex: 3,
                                 child: AppText('From ${item.senderName}', variant: TextVariant.small, tone: TextTone.muted, maxLines: 1),
                               ),
                             const Spacer(),
@@ -242,20 +194,10 @@ class NotificationTile extends HookConsumerWidget {
 
     final toggleLabel = item.isRead ? 'Mark unread' : 'Mark read';
     final toggle = onToggleRead;
-    final semantic = Semantics(
-      selected: selecting ? checked : null,
-      label: unread ? 'Unread' : null,
-      customSemanticsActions: selecting ? null : {CustomSemanticsAction(label: toggleLabel): ?toggle, const CustomSemanticsAction(label: 'Dismiss'): onDismiss},
-      child: Tap(onTap: onTap, onLongPress: onLongPress, haptic: false, scale: 0.985, child: body),
-    );
 
     final row = Dismissible(
       key: ValueKey('swipe-${item.id}'),
-      direction: selecting
-          ? DismissDirection.none
-          : toggle != null
-          ? DismissDirection.horizontal
-          : DismissDirection.endToStart,
+      direction: toggle != null ? DismissDirection.horizontal : DismissDirection.endToStart,
       dismissThresholds: const {DismissDirection.startToEnd: 0.28, DismissDirection.endToStart: 0.4},
       movementDuration: dur(200),
       resizeDuration: still ? null : dur(220),
@@ -273,7 +215,13 @@ class NotificationTile extends HookConsumerWidget {
         return true;
       },
       onDismissed: (_) => onDismiss(),
-      child: semantic,
+      child: Semantics(
+        customSemanticsActions: {
+          CustomSemanticsAction(label: toggleLabel): ?toggle,
+          const CustomSemanticsAction(label: 'Dismiss'): onDismiss,
+        },
+        child: Tap(onTap: onTap, onLongPress: onLongPress, haptic: false, scale: 0.985, child: body),
+      ),
     );
     return animates
         ? FadeTransition(

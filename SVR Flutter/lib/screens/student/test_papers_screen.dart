@@ -7,6 +7,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../auth/auth_provider.dart';
 import '../../core/api.dart';
+import '../../core/supabase.dart';
 import '../../hooks/use_async_data.dart';
 import '../../hooks/use_layout.dart';
 import '../../lib/device_profile.dart';
@@ -19,13 +20,11 @@ import '../../theme/theme.dart';
 import '../../ui/ui.dart';
 import 'question_papers/illustrations.dart';
 import 'question_papers/papers_top_nav.dart';
-import 'paging/paged_by_ids.dart';
 import 'test_papers/paper_card.dart';
 import 'test_papers/paper_sheets.dart';
 import 'test_papers/papers_data.dart';
-import 'test_papers/papers_index.dart';
 
-typedef _Tab = PaperStatusTab;
+enum _Tab { all, pending, submitted }
 
 class _Section {
   final String title;
@@ -45,80 +44,43 @@ class StudentTestPapersScreen extends HookConsumerWidget {
     final layout = useLayout();
     final uid = ref.watch(profileProvider.select((p) => p!.id));
 
-    // Numbers (three metrics, tab counts, order) from the narrow index; cards a page of rows at a time.
-    final index = useAsyncData<PapersIndex>(
-      () => loadPapersIndex(uid),
-      cacheKey: 'student-test-papers-index:$uid',
+    final d = useAsyncData<PapersData>(
+      () => loadPapers(uid),
+      cacheKey: 'student-test-papers:$uid',
       keys: [uid],
       encode: (v) => v.toJson(),
-      decode: (j) => PapersIndex.fromJson(Map<String, dynamic>.from(j as Map)),
+      decode: (j) => PapersData.fromJson(Map<String, dynamic>.from(j as Map)),
     );
-    final idx = index.data;
+    final data = d.data;
 
     final tab = useState(_Tab.all);
     final search = useState('');
     final batchFilter = useState('all'); // 'all' | 'personal' | batchId
     final uploadingId = useState<String?>(null);
 
-    // Title / description are searched on the server once typing pauses; batch name and subject on the index.
-    final query = (useDebounced(search.value, const Duration(milliseconds: 350)) ?? search.value).trim().toLowerCase();
-    final found = useAsyncData<({String query, Set<String> ids})>(
-      () async => (query: query, ids: await searchPaperIds(uid, query)),
-      keys: [uid, query],
-      enabled: query.isNotEmpty,
-      refetchOnFocus: false,
-    );
-    final matchIds = query.isEmpty ? const <String>{} : (found.data?.query == query ? found.data!.ids : null);
+    final papers = data?.testPapers ?? const <Paper>[];
+    final batches = data?.batches ?? const <Batch>[];
+    final pendingCount = papers.where((p) => p.isPending).length;
+    final submittedCount = papers.where((p) => p.submission != null).length;
+    final hasPersonal = papers.any((p) => p.batchId == null);
 
-    final view = useMemoized(
-      () => idx == null ? PapersView.empty : buildPapersView(idx, tab: tab.value, batchFilter: batchFilter.value, query: query, matchIds: matchIds ?? const {}),
-      [idx, tab.value, batchFilter.value, query, matchIds],
-    );
-    final batches = idx?.batches ?? const <Batch>[];
-    final batchById = useMemoized(() => {for (final b in batches) b.id: b}, [idx]);
-    final filterKey = '${tab.value.name}:${batchFilter.value}';
-    final paged = usePagedByIds<Paper>(
-      view.ids,
-      (ids) => loadPaperRows(uid, ids, batchById),
-      idOf: (p) => p.id,
-      cacheKey: query.isEmpty ? 'student-test-papers:$uid:$filterKey' : null,
-      keys: [uid, filterKey, query],
-      enabled: idx != null && matchIds != null && view.ids.isNotEmpty,
-      decodeItem: (j) => Paper.fromJson(Map<String, dynamic>.from(j as Map)),
-      encodeItem: (p) => p.toJson(),
-    );
-    final papers = paged.items;
-    final pendingCount = view.pending;
-    final submittedCount = view.submitted;
-    final hasPersonal = view.hasPersonal;
-
-    // Rows arrive newest first, so the date sections only ever grow at the end as pages load.
     final sections = useMemoized(() {
+      final q = search.value.trim().toLowerCase();
+      final list = papers.where((p) {
+        if (batchFilter.value == 'personal' ? p.batchId != null : batchFilter.value != 'all' && p.batchId != batchFilter.value) return false;
+        if (q.isNotEmpty && ![p.title, p.description, p.batch?.name, p.batch?.subject].any((v) => (v ?? '').toLowerCase().contains(q))) return false;
+        if (tab.value == _Tab.pending) return p.isPending;
+        if (tab.value == _Tab.submitted) return p.submission != null;
+        return true;
+      });
       final groups = <String, List<Paper>>{};
-      for (final p in papers) {
+      for (final p in list) {
         (groups[p.testDate.isNotEmpty ? p.testDate : 'unscheduled'] ??= []).add(p);
       }
       final keys = groups.keys.toList()
         ..sort((a, b) => a == 'unscheduled' ? 1 : b == 'unscheduled' ? -1 : b.compareTo(a));
       return [for (final k in keys) _Section(dateHeader(k), groups[k]!)];
-    }, [papers]);
-
-    Future<void> refreshAll() => Future.wait([index.refresh(), paged.refresh()]);
-    // The latest pager for callbacks that finish after an upload: an older one would write back an older list.
-    final pagedRef = useRef(paged)..value = paged;
-
-    // An answer sheet that just went through: index and card are patched in place (counts move at once,
-    // loaded pages stay), then the index is re-read.
-    Future<void> markSubmitted(String paperId) async {
-      index.setData((prev) => prev == null ? prev : PapersIndex(batches: prev.batches, refs: prev.refs, submitted: {...prev.submitted, paperId}));
-      try {
-        final fresh = await loadPaperRows(uid, [paperId], batchById);
-        if (fresh.isNotEmpty && context.mounted) pagedRef.value.update((items) => [for (final p in items) p.id == paperId ? fresh.first : p]);
-      } catch (_) {
-        // The re-read below (or the next refresh) brings the row.
-      }
-      if (context.mounted) await index.refetch();
-    }
+    }, [papers, search.value, batchFilter.value, tab.value]);
 
     Future<void> downloadPaper(Paper p) async {
       try {
@@ -151,11 +113,9 @@ class StudentTestPapersScreen extends HookConsumerWidget {
       }
       uploadingId.value = p.id;
       try {
-        // The signed-in profile is already in memory; no round trip for the name.
-        final fullName = ref.read(profileProvider)?.fullName;
-        final studentName = fullName?.isNotEmpty == true ? fullName! : 'Student';
-        // A dropped connection mid-upload is tried once more before the student has to.
-        final up = await withRetry(() => uploadFile(file, UploadEntityType.testSubmission, subPath: '${p.title}/$studentName'), retries: 1);
+        final prof = await supabase.from('profiles').select('full_name').eq('id', uid).single();
+        final studentName = (prof['full_name'] as String?)?.isNotEmpty == true ? prof['full_name'] as String : 'Student';
+        final up = await uploadFile(file, UploadEntityType.testSubmission, subPath: '${p.title}/$studentName');
         final res = await api<Map<String, dynamic>?>(
           '/api/student/test-submissions/submit',
           method: 'POST',
@@ -169,7 +129,7 @@ class StudentTestPapersScreen extends HookConsumerWidget {
         ).catchError((_) => null);
         toast.success('Answer sheet submitted successfully!');
         if (sheetContext != null && sheetContext.mounted) Navigator.of(sheetContext).pop();
-        await markSubmitted(p.id);
+        await d.refetch();
       } catch (e) {
         toast.error(errorMessage(e, 'Failed to submit answer sheet'));
       } finally {
@@ -180,7 +140,7 @@ class StudentTestPapersScreen extends HookConsumerWidget {
     void openDetail(Paper p) => showPaperDetailSheet(context, detail: p, uploadingId: uploadingId, onUpload: uploadSheet, onDownload: downloadPaper);
 
     final tabs = [
-      (v: _Tab.all, label: 'All Tests', count: view.total, color: Palette.slate[900]!),
+      (v: _Tab.all, label: 'All Tests', count: papers.length, color: Palette.slate[900]!),
       (v: _Tab.pending, label: 'Pending Sheets', count: pendingCount, color: Palette.amber[600]!),
       (v: _Tab.submitted, label: 'Submitted', count: submittedCount, color: Palette.emerald[600]!),
     ];
@@ -242,7 +202,7 @@ class StudentTestPapersScreen extends HookConsumerWidget {
                       color: isDark ? const Color.fromRGBO(147, 51, 234, 0.16) : const Color(0xfffaf5ff),
                       borderRadius: BorderRadius.circular(16),
                       border: Border.all(color: isDark ? const Color.fromRGBO(147, 51, 234, 0.35) : Palette.purple[200]!),
-                      boxShadow: perf.shadows ? Shadows.card : null,
+                      boxShadow: Shadows.card,
                     ),
                     alignment: Alignment.center,
                     child: clipboardSvg(),
@@ -267,7 +227,7 @@ class StudentTestPapersScreen extends HookConsumerWidget {
                       border: isDark ? const Color.fromRGBO(99, 102, 241, 0.3) : Palette.indigo[200]!,
                       caption: 'TOTAL TESTS',
                       captionColor: Palette.indigo[isDark ? 300 : 700]!,
-                      number: '${view.total}',
+                      number: '${papers.length}',
                       numberColor: Palette.indigo[isDark ? 400 : 700]!,
                     ),
                     metricTile(
@@ -325,7 +285,7 @@ class StudentTestPapersScreen extends HookConsumerWidget {
                     color: batchFilter.value != 'all' ? Palette.indigo[600] : c.card,
                     borderRadius: BorderRadius.circular(Radii.xl),
                     border: Border.all(color: batchFilter.value != 'all' ? Palette.indigo[600]! : isDark ? c.cardBorder : Palette.slate[200]!),
-                    boxShadow: perf.shadows ? Shadows.card : null,
+                    boxShadow: Shadows.card,
                   ),
                   child: Icon(LucideIcons.slidersHorizontal, size: 17, color: batchFilter.value != 'all' ? Palette.white : c.mutedForeground),
                 ),
@@ -355,7 +315,7 @@ class StudentTestPapersScreen extends HookConsumerWidget {
                               color: selected ? t.color : isDark ? const Color.fromRGBO(255, 255, 255, 0.06) : Palette.slate[100],
                               borderRadius: BorderRadius.circular(Radii.full),
                               border: Border.all(color: selected ? t.color : isDark ? const Color.fromRGBO(255, 255, 255, 0.1) : Palette.slate[200]!),
-                              boxShadow: selected && perf.shadows ? Shadows.card : null,
+                              boxShadow: selected ? Shadows.card : null,
                             ),
                             child: Row(
                               mainAxisSize: MainAxisSize.min,
@@ -445,12 +405,8 @@ class StudentTestPapersScreen extends HookConsumerWidget {
         );
 
     Widget empty() {
-      if (index.loading && idx == null) return const SkeletonList(count: 3, lines: 2);
-      if (index.error != null && idx == null) return ErrorState(error: index.error, onRetry: index.refetch);
-      // Search still on its way, or the first page of this tab.
-      if (matchIds == null) return found.error != null ? ErrorState(error: found.error, onRetry: found.refetch) : const SkeletonList(count: 3, lines: 2);
-      if (paged.error != null) return ErrorState(error: paged.error, onRetry: paged.refetch);
-      if (paged.loading) return const SkeletonList(count: 3, lines: 2);
+      if (d.loading && data == null) return const SkeletonList(count: 3, lines: 2);
+      if (d.error != null && data == null) return ErrorState(error: d.error, onRetry: d.refetch);
       return GlowCard(
         color: c.card,
         borderColor: isDark ? c.border : Palette.slate[200]!,
@@ -466,11 +422,11 @@ class StudentTestPapersScreen extends HookConsumerWidget {
               decoration: BoxDecoration(color: isDark ? const Color.fromRGBO(147, 51, 234, 0.15) : Palette.purple[50], borderRadius: BorderRadius.circular(18)),
               child: Icon(LucideIcons.fileSpreadsheet, size: 28, color: Palette.purple[600]),
             ),
-            AppText(view.total == 0 ? 'No test papers assigned yet' : 'No test papers found', fontSize: 16, fontWeight: FontWeight.w900, color: c.foreground),
+            AppText(papers.isEmpty ? 'No test papers assigned yet' : 'No test papers found', fontSize: 16, fontWeight: FontWeight.w900, color: c.foreground),
             ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 260),
               child: AppText(
-                view.total == 0
+                papers.isEmpty
                     ? 'You are not enrolled in a batch with test papers yet. They appear here as soon as a tutor assigns one.'
                     : tab.value == _Tab.pending
                         ? 'All pending answer sheets have been submitted! 🎉'
@@ -480,15 +436,6 @@ class StudentTestPapersScreen extends HookConsumerWidget {
                 textAlign: TextAlign.center,
               ),
             ),
-            // What to do next: practise with a quiz while nothing is waiting here.
-            if (view.total == 0 || tab.value == _Tab.pending)
-              AppButton(
-                title: 'Practice a quiz',
-                size: ButtonSize.sm,
-                variant: ButtonVariant.outline,
-                onPressed: () => context.push('/student/quizzes'),
-                icon: Icon(LucideIcons.listChecks, size: 14, color: c.foreground),
-              ),
           ],
         ),
       );
@@ -504,8 +451,7 @@ class StudentTestPapersScreen extends HookConsumerWidget {
       }
       return out;
     }, [sections]);
-    // Header, then either the empty / loading / error block or the rows and the "next page" footer.
-    final itemCount = 1 + (rows.isEmpty ? 1 : rows.length + 1);
+    final itemCount = 1 + (rows.isEmpty ? 1 : rows.length);
 
     final uploading = uploadingId.value != null;
     return Scaffold(
@@ -520,7 +466,7 @@ class StudentTestPapersScreen extends HookConsumerWidget {
           scroll: false,
           padded: false,
           child: RefreshIndicator(
-            onRefresh: refreshAll,
+            onRefresh: d.refresh,
             color: c.primary,
             backgroundColor: c.card,
             child: ListView.separated(
@@ -534,7 +480,6 @@ class StudentTestPapersScreen extends HookConsumerWidget {
               itemBuilder: (_, i) {
                 if (i == 0) return header;
                 if (rows.isEmpty) return empty();
-                if (i > rows.length) return PagedFooter(data: paged);
                 final row = rows[i - 1];
                 if (row is String) return sectionHeader(row);
                 final p = row as Paper;

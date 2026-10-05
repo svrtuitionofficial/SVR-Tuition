@@ -1,6 +1,11 @@
 /// Port of RN `components/payments/PaymentConfirmationModal.tsx`: UPI app chooser (official logos), QR,
 /// UPI-ID copy, proof screenshot upload, UTR entry and the submit flow (RPC / API fallback), plus the
 /// process-death resume via `lib/upi_payment.dart`.
+///
+/// v4 fee automation: every payment carries our reference ("SVR-K7Q2-0926") in the UPI note + `tr` so the bank
+/// statement can be matched; on return from the UPI app the sheet jumps to the 12-digit UTR (validated, paste-able);
+/// the submission goes through `submit_fee_payment` (one call for all months, falls back to the old per-month RPC when
+/// the migration is not applied) and ends on a Paid → Verifying → Verified timeline.
 library;
 
 import 'dart:async';
@@ -15,8 +20,10 @@ import 'package:qr_flutter/qr_flutter.dart';
 
 import '../../core/api.dart';
 import '../../core/supabase.dart';
+import '../../hooks/use_async_data.dart' show useOnAppResume;
 import '../../lib/date_utils.dart' hide formatDateISO;
 import '../../lib/device_profile.dart';
+import '../../lib/fee_engine.dart';
 import '../../lib/images.dart';
 import '../../lib/file_validation.dart';
 import '../../lib/upi_payment.dart';
@@ -24,6 +31,7 @@ import '../../lib/upload.dart';
 import '../../lib/whatsapp.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
+import 'fee_status_timeline.dart';
 
 const _mono = TextStyle(fontFamily: 'monospace', fontFamilyFallback: ['Menlo', 'Courier']);
 
@@ -58,6 +66,8 @@ Future<void> showPaymentConfirmationModal(
   String? studentLabel,
   VoidCallback? onOpenGPayAgain,
   required VoidCallback onSaved,
+  String? detail,
+  bool allowPartial = false,
 }) async {
   await showAppSheet<void>(
     context,
@@ -73,13 +83,12 @@ Future<void> showPaymentConfirmationModal(
       studentLabel: studentLabel,
       onOpenGPayAgain: onOpenGPayAgain,
       onSaved: onSaved,
+      detail: detail,
+      allowPartial: allowPartial,
     ),
   );
   await clearPendingUpi();
 }
-
-/// Admin UPI accounts, read once per session window (see the modal's effect).
-({DateTime at, List<UpiAccount> accounts})? _upiAccountsCache;
 
 class PaymentConfirmationModal extends HookConsumerWidget {
   final String? paymentId;
@@ -91,8 +100,14 @@ class PaymentConfirmationModal extends HookConsumerWidget {
   final int dueAmountPaise;
   final String? studentLabel;
   final VoidCallback? onOpenGPayAgain;
-  /// Called after payment submission succeeds (after the sheet has popped).
+  /// Called after payment submission succeeds.
   final VoidCallback onSaved;
+
+  /// Price breakdown shown under the amount ("₹1,500 − ₹150 Sibling + ₹50 late fee", "Jul, Aug, Sep 2026").
+  final String? detail;
+
+  /// Fee rules allow part payments: the family may lower the amount (single month only).
+  final bool allowPartial;
 
   const PaymentConfirmationModal({
     super.key,
@@ -106,6 +121,8 @@ class PaymentConfirmationModal extends HookConsumerWidget {
     this.studentLabel,
     this.onOpenGPayAgain,
     required this.onSaved,
+    this.detail,
+    this.allowPartial = false,
   });
 
   @override
@@ -126,25 +143,42 @@ class PaymentConfirmationModal extends HookConsumerWidget {
     final uploadingProof = useState(false);
     final proofFile = useState<PickedFile?>(null);
     final proofUrl = useState<String?>(null);
-    final accounts = useState<List<UpiAccount>>(_upiAccountsCache?.accounts ?? defaultUpiAccounts);
+    final accounts = useState<List<UpiAccount>>(defaultUpiAccounts);
     final activeAccountIndex = useState(0);
     final copiedField = useState<_CopyField?>(null);
     final copyTimer = useRef<Timer?>(null);
+    final utrFocus = useFocusNode();
+    final utrKey = useMemoized(GlobalKey.new);
+    final utrError = useState<String?>(null);
+    final amountError = useState<String?>(null);
+    // Set when a UPI app was opened; the next app resume jumps to the UTR field.
+    final launched = useRef(false);
+    final backFromUpi = useState(false);
+    final submitted = useState<({String? ref, String? utr, int amountPaise})?>(null);
+
+    // The months this payment covers and its reference ("SVR-K7Q2-0926", or "SVR-K7Q2-0726M3" for several months).
+    final hasMonthYear = month != null && month != 0 && year != null && year != 0;
+    final months = <({int month, int year})>[
+      if (monthsList != null && monthsList!.isNotEmpty)
+        for (final m in monthsList!) (month: m.month, year: m.year)
+      else if (hasMonthYear)
+        (month: month!, year: year!),
+    ];
+    final sid = studentId;
+    final reference = sid == null || sid.isEmpty || months.isEmpty ? null : bundleReference(sid, months);
+    final canEditAmount = allowPartial && months.length <= 1;
 
     // Admin-configured UPI accounts (chat_settings.payment_upi_config); defaults otherwise.
-    // Cached for the session (10 min): reopening the modal paints the configured account at once, no re-read.
     useEffect(() {
-      final hit = _upiAccountsCache;
-      if (hit != null && DateTime.now().difference(hit.at) < const Duration(minutes: 10)) return null;
       var active = true;
       () async {
         try {
           final data = await supabase.from('chat_settings').select('setting_value').eq('setting_key', upiConfigSettingKey).maybeSingle();
           final val = data?['setting_value'];
-          final cfg = val is Map ? PaymentGatewaysConfig.fromJson(val.cast<String, dynamic>()) : null;
-          final list = cfg != null && cfg.accounts.isNotEmpty ? cfg.accounts : defaultUpiAccounts;
-          _upiAccountsCache = (at: DateTime.now(), accounts: list);
-          if (active && cfg != null && cfg.accounts.isNotEmpty) accounts.value = cfg.accounts;
+          if (active && val is Map) {
+            final cfg = PaymentGatewaysConfig.fromJson(val.cast<String, dynamic>());
+            if (cfg.accounts.isNotEmpty) accounts.value = cfg.accounts;
+          }
         } catch (_) {
           // use defaults
         }
@@ -178,11 +212,9 @@ class PaymentConfirmationModal extends HookConsumerWidget {
     // Generate deep links with real amount
     final custom = _parseFloat(paidAmount.value);
     final payRupees = custom != null && custom > 0 ? custom : rupees;
-    // "SVR <code> <MMM yy>" lands in the bank statement narration, so statement matching can pair this credit
-    // with the student even when the family never types the UTR.
-    final sid = studentId;
-    final note = sid != null && sid.isNotEmpty ? upiReference(studentId: sid, month: month, year: year) : 'Fee - $paymentLabel';
-    final opts = GPayDeepLinkOptions(amountRupees: payRupees, transactionNote: note);
+    // Reference first: banks and apps cut long notes, and the reference is what the statement matching reads.
+    final note = reference != null ? '$reference Tuition fee' : 'Fee - $paymentLabel';
+    final opts = GPayDeepLinkOptions(amountRupees: payRupees, transactionNote: note, transactionRef: reference);
     final gpayLink = buildGPayDeepLink(opts, activeAccount);
     final phonepeLink = buildPhonePeDeepLink(opts, activeAccount);
     final paytmLink = buildPaytmDeepLink(opts, activeAccount);
@@ -205,8 +237,10 @@ class PaymentConfirmationModal extends HookConsumerWidget {
             accountIndex: activeAccountIndex.value,
           );
         }
+        launched.value = true;
         if (!await openUpiLink(url)) throw Exception('launch failed');
       } catch (_) {
+        launched.value = false;
         toast.error('Could not launch $name. Please scan QR or copy UPI ID.');
       }
     }
@@ -219,6 +253,31 @@ class PaymentConfirmationModal extends HookConsumerWidget {
       copyTimer.value = Timer(const Duration(seconds: 2), () {
         if (context.mounted) copiedField.value = null;
       });
+    }
+
+    // Back from the UPI app: bring the UTR field into view and open the keyboard on it.
+    useOnAppResume(() {
+      if (!launched.value || !context.mounted) return;
+      launched.value = false;
+      backFromUpi.value = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final ctx = utrKey.currentContext;
+        if (ctx != null && ctx.mounted) Scrollable.ensureVisible(ctx, duration: const Duration(milliseconds: 250), alignment: 0.3);
+        utrFocus.requestFocus();
+      });
+    });
+
+    // Paste a UTR from anything the family copied: the UPI app's "copy details", an SMS, or an intent response.
+    Future<void> pasteUtr() async {
+      final text = (await Clipboard.getData(Clipboard.kTextPlain))?.text ?? '';
+      final utr = parseUpiResponse(text)?.utr ?? extractUtr(text);
+      if (!context.mounted) return;
+      if (utr == null) {
+        toast.info('No 12-digit UTR on the clipboard', 'In your UPI app open the payment, copy the "UPI Ref No." / UTR and tap Paste again.');
+        return;
+      }
+      transactionId.text = utr;
+      utrError.value = null;
     }
 
     void copyUpi() => handleCopy(activeAccount.upiId, _CopyField.upi);
@@ -257,10 +316,27 @@ class PaymentConfirmationModal extends HookConsumerWidget {
     }
 
     Future<void> onConfirmPayment() async {
-      final txn = transactionId.text.trim();
+      final txn = transactionId.text.replaceAll(RegExp(r'\s'), '');
+      final hasProof = proofUrl.value?.isNotEmpty == true;
+      if (txn.isNotEmpty && !isValidUtr(txn)) {
+        utrError.value = 'The UTR is 12 digits. Check "UPI Ref No." in your payment app.';
+        utrFocus.requestFocus();
+        return;
+      }
+      if (txn.isEmpty && !hasProof) {
+        utrError.value = 'Enter the 12-digit UTR (or attach the payment screenshot).';
+        utrFocus.requestFocus();
+        return;
+      }
       final enteredRupees = _parseFloat(paidAmount.value);
       if (enteredRupees == null || enteredRupees <= 0) {
+        amountError.value = 'Enter the amount you paid.';
         toast.error('Please enter a valid payment amount.');
+        return;
+      }
+      final amountPaise = (enteredRupees * 100).round();
+      if (canEditAmount && dueAmountPaise > 0 && amountPaise > dueAmountPaise) {
+        amountError.value = 'Only ₹$rupeesLabel is due here.';
         return;
       }
 
@@ -269,14 +345,14 @@ class PaymentConfirmationModal extends HookConsumerWidget {
         final paidAt = DateTime.parse('${paidDate.value}T${paidTime.value.isNotEmpty ? paidTime.value : '12:00'}:00');
         final paidAtIso = paidAt.toUtc().toIso8601String();
         final notesParts = [
+          if (reference != null) 'Ref $reference',
           'Via UPI to ${activeAccount.label} (${activeAccount.upiId})',
           'Amount: INR ${formatIndianNumber(enteredRupees)}',
+          if (detail != null && detail!.isNotEmpty) detail!,
+          if (txn.isNotEmpty) 'UTR: $txn',
         ];
-        if (txn.isNotEmpty) notesParts.add('UTR: $txn');
-
-        final finalTxn = txn.isNotEmpty ? '$txn${activeAccountIndex.value > 0 ? ' (Backup UPI)' : ''}' : 'UPI-${activeAccount.id.toUpperCase()}';
-        final amountPaise = (enteredRupees * 100).round();
-        final hasMonthYear = month != null && month != 0 && year != null && year != 0;
+        // Old RPC / attempt route need a transaction id: a screenshot-only submission keeps the account tag.
+        final finalTxn = txn.isNotEmpty ? txn : 'UPI-${activeAccount.id.toUpperCase()}';
 
         Future<void> submitRpc({required int m, required int y, required int amount, required String notes}) => supabase.rpc('submit_student_payment', params: {
               'p_student_id': studentId,
@@ -284,29 +360,53 @@ class PaymentConfirmationModal extends HookConsumerWidget {
               'p_year': y,
               'p_amount': amount,
               'p_transaction_id': finalTxn,
-              'p_proof_url': proofUrl.value?.isNotEmpty == true ? proofUrl.value : null,
+              'p_proof_url': hasProof ? proofUrl.value : null,
               'p_paid_at': paidAtIso,
               'p_notes': notes,
             });
 
-        final months = monthsList;
-        if (months != null && months.isNotEmpty && studentId != null) {
-          // Multi-month or bulk dues payment: submit each month with the same transaction & proof
-          var submittedAny = false;
-          final failedMonths = <String>[];
-          for (final item in months) {
-            try {
-              await submitRpc(m: item.month, y: item.year, amount: item.amountPaise, notes: '$paymentLabel • ${notesParts.join(' • ')}');
-              submittedAny = true;
-            } catch (itemErr) {
-              debugPrint('[PaymentModal] submit failed for ${item.month}/${item.year}: $itemErr');
-              failedMonths.add('${item.month}/${item.year}');
-            }
+        // What each month row gets. A part payment (single month) uses the amount typed in.
+        final perMonth = <PendingUpiMonth>[
+          if (monthsList != null && monthsList!.isNotEmpty)
+            ...(canEditAmount ? [PendingUpiMonth(month: monthsList!.first.month, year: monthsList!.first.year, amountPaise: amountPaise)] : monthsList!)
+          else if (paymentId == null && hasMonthYear)
+            PendingUpiMonth(month: month!, year: year!, amountPaise: amountPaise),
+        ];
+
+        if (sid != null && perMonth.isNotEmpty) {
+          var done = false;
+          try {
+            // One call for every month: all rows or none, each with its own month reference + the bundle reference.
+            await supabase.rpc('submit_fee_payment', params: {
+              'p_student_id': sid,
+              'p_items': [for (final m in perMonth) {'month': m.month, 'year': m.year, 'amount': m.amountPaise, 'ref': feeReference(sid, m.month, m.year)}],
+              'p_bundle_ref': perMonth.length > 1 ? reference : null,
+              'p_transaction_id': txn.isEmpty ? null : txn,
+              'p_proof_url': hasProof ? proofUrl.value : null,
+              'p_paid_at': paidAtIso,
+              'p_notes': '$paymentLabel • ${notesParts.join(' • ')}',
+            });
+            done = true;
+          } catch (e) {
+            // Fee automation migration not applied yet: the per-month RPC below is the old, still-working path.
+            if (!isMissingSchema(e)) rethrow;
           }
-          if (!submittedAny) throw Exception('Failed to record fee submission');
-          if (failedMonths.isNotEmpty) {
-            // Some months are recorded, some are not: say exactly which, instead of "Payment submitted!" for all.
-            throw Exception('Recorded ${months.length - failedMonths.length} of ${months.length} months. Not recorded: ${failedMonths.join(', ')}. Please submit those months again.');
+          if (!done) {
+            final failedMonths = <String>[];
+            for (final item in perMonth) {
+              try {
+                await submitRpc(m: item.month, y: item.year, amount: item.amountPaise, notes: '$paymentLabel • ${notesParts.join(' • ')}');
+              } catch (itemErr) {
+                debugPrint('[PaymentModal] submit failed for ${item.month}/${item.year}: $itemErr');
+                if (perMonth.length == 1) rethrow;
+                failedMonths.add('${item.month}/${item.year}');
+              }
+            }
+            if (failedMonths.length == perMonth.length) throw Exception('Failed to record fee submission');
+            if (failedMonths.isNotEmpty) {
+              // Some months are recorded, some are not: say exactly which, instead of "Payment submitted!" for all.
+              throw Exception('Recorded ${perMonth.length - failedMonths.length} of ${perMonth.length} months. Not recorded: ${failedMonths.join(', ')}. Please submit those months again.');
+            }
           }
         } else if (paymentId != null) {
           try {
@@ -315,7 +415,7 @@ class PaymentConfirmationModal extends HookConsumerWidget {
               'transactionId': finalTxn,
               'amountPaid': amountPaise,
               'paidAt': paidAtIso,
-              if (proofUrl.value != null && proofUrl.value!.isNotEmpty) 'proofUrl': proofUrl.value,
+              if (hasProof) 'proofUrl': proofUrl.value,
             });
           } catch (e) {
             // Only an unreachable server falls back to the RPC. A 4xx is the server rejecting this attempt
@@ -324,16 +424,15 @@ class PaymentConfirmationModal extends HookConsumerWidget {
             if (!isNetworkError(e) || studentId == null || !hasMonthYear) rethrow;
             await submitRpc(m: month!, y: year!, amount: amountPaise, notes: notesParts.join(' • '));
           }
-        } else if (studentId != null && hasMonthYear) {
-          await submitRpc(m: month!, y: year!, amount: amountPaise, notes: notesParts.join(' • '));
         } else {
           toast.error('Unable to match fee period.');
           return;
         }
 
-        toast.success('Payment submitted! Awaiting verification.');
         await clearPendingUpi();
-        if (context.mounted) Navigator.of(context).pop();
+        if (!context.mounted) return;
+        submitted.value = (ref: reference, utr: txn.isEmpty ? null : txn, amountPaise: amountPaise);
+        toast.success('Payment submitted', 'It will be verified against the bank statement.');
         onSaved();
       } catch (e) {
         toast.error(errorMessage(e, 'Failed to save payment'));
@@ -420,7 +519,9 @@ class PaymentConfirmationModal extends HookConsumerWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        AppText(paymentLabel, variant: TextVariant.label, fontSize: 13, fontWeight: FontWeight.w700, maxLines: 1),
+                        AppText(paymentLabel, variant: TextVariant.label, fontSize: 13, fontWeight: FontWeight.w700, maxLines: 2),
+                        if (detail != null && detail!.isNotEmpty)
+                          Padding(padding: const EdgeInsets.only(top: 2), child: AppText(detail!, variant: TextVariant.caption, tone: TextTone.muted, fontSize: 11, maxLines: 3)),
                         if (studentLabel != null && studentLabel!.isNotEmpty)
                           Padding(
                             padding: const EdgeInsets.only(top: 2),
@@ -435,9 +536,28 @@ class PaymentConfirmationModal extends HookConsumerWidget {
                       ],
                     ),
                   ),
-                  Text('₹$rupeesLabel', style: TextStyle(fontSize: 26, fontWeight: FontWeight.w900, letterSpacing: -0.5, color: emerald)),
+                  ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * 0.45),
+                    child: FittedBox(fit: BoxFit.scaleDown, child: Text('₹$rupeesLabel', style: TextStyle(fontSize: 26, fontWeight: FontWeight.w900, letterSpacing: -0.5, color: emerald))),
+                  ),
                 ],
               ),
+              if (reference != null)
+                Tap(
+                  onTap: () async {
+                    await Clipboard.setData(ClipboardData(text: reference));
+                    toast.success('Reference copied', 'Add it to the payment note if you pay another way.');
+                  },
+                  semanticsLabel: 'Copy payment reference $reference',
+                  child: Row(
+                    spacing: 6,
+                    children: [
+                      Icon(LucideIcons.hash, size: 12, color: c.mutedForeground),
+                      Flexible(child: AppText('Ref $reference', variant: TextVariant.caption, fontWeight: FontWeight.w700, fontSize: 11, maxLines: 1, style: _mono)),
+                      Icon(LucideIcons.copy, size: 11, color: c.mutedForeground),
+                    ],
+                  ),
+                ),
               // Minimalist Account Row
               Container(
                 padding: const EdgeInsets.only(top: Spacing.xs + 2),
@@ -618,7 +738,45 @@ class PaymentConfirmationModal extends HookConsumerWidget {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             spacing: Spacing.sm,
             children: [
-              const AppText('Confirm Payment', variant: TextVariant.label, fontWeight: FontWeight.w700, fontSize: 13),
+              const AppText('After paying: confirm here', variant: TextVariant.label, fontWeight: FontWeight.w700, fontSize: 13),
+              if (backFromUpi.value)
+                Container(
+                  padding: const EdgeInsets.all(Spacing.sm),
+                  decoration: BoxDecoration(
+                    color: isDark ? const Color.fromRGBO(59, 130, 246, 0.12) : Palette.blue[50],
+                    borderRadius: BorderRadius.circular(Radii.md),
+                    border: Border.all(color: isDark ? const Color.fromRGBO(59, 130, 246, 0.35) : Palette.blue[200]!),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    spacing: Spacing.sm,
+                    children: [
+                      Icon(LucideIcons.info, size: 15, color: Palette.blue[600]),
+                      Expanded(
+                        child: AppText(
+                          'Payment done? Open it in your UPI app, copy the 12-digit "UPI Ref No." (UTR) and paste it below. If it failed, just pay again above.',
+                          variant: TextVariant.caption,
+                          fontSize: 12,
+                          color: isDark ? Palette.blue[200] : Palette.blue[800],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              if (canEditAmount)
+                AppInput(
+                  label: 'Amount you are paying (₹)',
+                  value: paidAmount.value,
+                  onChanged: (v) {
+                    paidAmount.value = v;
+                    amountError.value = null;
+                  },
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[0-9.]'))],
+                  enabled: !busy,
+                  error: amountError.value,
+                  hint: 'Part payments are allowed. The rest stays due.',
+                ),
 
               // Screenshot Uploader or Preview
               if (proofFile.value != null && proofUrl.value != null)
@@ -660,7 +818,7 @@ class PaymentConfirmationModal extends HookConsumerWidget {
                 )
               else
                 AppButton(
-                  title: uploadingProof.value ? 'Uploading Receipt...' : 'Attach Receipt Screenshot (Optional)',
+                  title: uploadingProof.value ? 'Uploading Screenshot...' : 'Attach Screenshot (Optional)',
                   variant: ButtonVariant.outline,
                   size: ButtonSize.sm,
                   onPressed: handlePickProof,
@@ -669,11 +827,30 @@ class PaymentConfirmationModal extends HookConsumerWidget {
                   icon: Icon(LucideIcons.camera, size: 14, color: c.foreground),
                 ),
 
-              AppInput(
-                placeholder: '12-digit UTR Number',
-                controller: transactionId,
-                enabled: !busy,
-                textCapitalization: TextCapitalization.characters,
+              KeyedSubtree(
+                key: utrKey,
+                child: AppInput(
+                  label: 'UPI Ref No. / UTR',
+                  placeholder: '12-digit number',
+                  controller: transactionId,
+                  focusNode: utrFocus,
+                  enabled: !busy,
+                  keyboardType: TextInputType.number,
+                  inputFormatters: [FilteringTextInputFormatter.digitsOnly, LengthLimitingTextInputFormatter(12)],
+                  error: utrError.value,
+                  hint: utrError.value == null ? 'Shown as "UPI Ref No." / "UTR" in GPay, PhonePe and Paytm after paying.' : null,
+                  onChanged: (_) {
+                    if (utrError.value != null) utrError.value = null;
+                  },
+                  right: Tap(
+                    onTap: busy ? null : pasteUtr,
+                    semanticsLabel: 'Paste UTR',
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: Spacing.sm, vertical: Spacing.xs),
+                      child: AppText('Paste', variant: TextVariant.caption, color: Palette.blue[600], fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                ),
               ),
 
               Row(
@@ -726,6 +903,49 @@ class PaymentConfirmationModal extends HookConsumerWidget {
       ],
     );
 
+    final done = submitted.value;
+    final successBody = done == null
+        ? null
+        : Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: Spacing.md,
+            children: [
+              Center(
+                child: Container(
+                  width: 56,
+                  height: 56,
+                  decoration: BoxDecoration(color: emerald.withValues(alpha: 0.14), shape: BoxShape.circle),
+                  child: Icon(LucideIcons.circleCheck, size: 30, color: emerald),
+                ),
+              ),
+              Column(
+                spacing: 4,
+                children: [
+                  const AppText('Payment submitted', variant: TextVariant.heading, textAlign: TextAlign.center),
+                  AppText('${formatRupees(done.amountPaise)} · $paymentLabel', variant: TextVariant.body, tone: TextTone.muted, textAlign: TextAlign.center, maxLines: 3),
+                ],
+              ),
+              const FeeStatusSteps(stage: FeeStage.verifying),
+              AppCard(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  spacing: Spacing.xs,
+                  children: [
+                    if (done.ref != null) KeyValue(label: 'Reference', value: done.ref),
+                    if (done.utr != null) KeyValue(label: 'UTR', value: done.utr),
+                  ],
+                ),
+              ),
+              const AppText(
+                'We match it with the bank statement and verify it, usually within 1–2 working days. You get a notification, and the receipt appears on this screen.',
+                variant: TextVariant.caption,
+                tone: TextTone.muted,
+                textAlign: TextAlign.center,
+              ),
+              AppButton(title: 'Done', onPressed: () => Navigator.of(context).pop(), fullWidth: true),
+            ],
+          );
+
     // RN Sheet: `onClose` is a no-op while saving/uploading (back, barrier and the X are all blocked).
     // Back + barrier go through `maybePop` (PopScope); the sheet's swipe-down calls `Navigator.pop`
     // directly, so claim the vertical drag ourselves while busy.
@@ -744,12 +964,12 @@ class PaymentConfirmationModal extends HookConsumerWidget {
               child: Row(
                 spacing: Spacing.md,
                 children: [
-                  const Expanded(child: AppText('Pay Tuition Fee', variant: TextVariant.heading)),
+                  Expanded(child: AppText(done != null ? 'Thank you!' : 'Pay Tuition Fee', variant: TextVariant.heading)),
                   AppIconButton(label: 'Close', size: 40, onPressed: busy ? null : () => Navigator.of(context).pop(), icon: Icon(LucideIcons.x, size: 20, color: c.mutedForeground)),
                 ],
               ),
             ),
-            Flexible(child: SingleChildScrollView(keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag, child: body)),
+            Flexible(child: SingleChildScrollView(keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag, child: successBody ?? body)),
           ],
         ),
       ),

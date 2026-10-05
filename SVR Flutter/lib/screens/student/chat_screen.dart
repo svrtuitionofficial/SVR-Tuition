@@ -79,15 +79,8 @@ class StudentChatScreen extends HookConsumerWidget {
       onError: () => toast.error('Failed to load messages'),
     );
 
-    // Receipts and delete-for-everyone arrive one event per row: patched in one pass, untouched rows keep their
-    // bubbles. Delivered/read stamps for a burst of incoming messages go out once, not twice per message.
-    final patch = useMessagePatcher(thread);
-    final stamp = useCoalesced(() {
-      markDelivered();
-      markRead();
-    });
-
     useEffect(() {
+      void update(ChatMessage x, Map<String, dynamic> m) => thread.messages = thread.messages.map((y) => y.id == x.id ? applyMessageUpdate(y, m) : y).toList();
       final channel = supabase
           .channel('chat_${me}_$tutorId')
           .onPostgresChanges(
@@ -99,7 +92,8 @@ class StudentChatScreen extends HookConsumerWidget {
               final m = ChatMessage.fromJson(payload.newRecord);
               if (m.senderId != tutorId) return;
               if (!thread.messages.any((x) => x.id == m.id)) thread.messages = [...thread.messages, m];
-              stamp();
+              markDelivered();
+              markRead();
             },
           )
           // Peer stamped delivered/read on my messages → ticks update live.
@@ -108,7 +102,11 @@ class StudentChatScreen extends HookConsumerWidget {
             schema: 'public',
             table: 'messages',
             filter: PostgresChangeFilter(type: PostgresChangeFilterType.eq, column: 'sender_id', value: me),
-            callback: (payload) => patch(payload.newRecord),
+            callback: (payload) {
+              final m = payload.newRecord;
+              final id = (m['id'] ?? '').toString();
+              thread.messages = thread.messages.map((x) => x.id == id ? applyMessageUpdate(x, m) : x).toList();
+            },
           )
           // Tutor deleted one of their own messages for everyone.
           .onPostgresChanges(
@@ -117,12 +115,16 @@ class StudentChatScreen extends HookConsumerWidget {
             table: 'messages',
             filter: PostgresChangeFilter(type: PostgresChangeFilterType.eq, column: 'receiver_id', value: me),
             callback: (payload) {
-              if (payload.newRecord['deleted_at'] != null) patch(payload.newRecord);
+              final m = payload.newRecord;
+              if (m['deleted_at'] == null) return;
+              final id = (m['id'] ?? '').toString();
+              final x = thread.messages.where((y) => y.id == id).firstOrNull;
+              if (x != null) update(x, m);
             },
           )
           .subscribe();
       return () => supabase.removeChannel(channel);
-    }, [me, tutorId]);
+    }, [me, tutorId, markDelivered, markRead]);
 
     // Offline queue: resolve/fail optimistic bubbles
     useEffect(
@@ -139,7 +141,7 @@ class StudentChatScreen extends HookConsumerWidget {
       const [],
     );
 
-    Future<void> send({String? text, String? attachmentUrl, String? attachmentName, String? replyToId, String? existingId}) async {
+    Future<void> send({String? text, String? attachmentUrl, String? attachmentName, String? existingId}) async {
       if ((text ?? '').trim().isEmpty && attachmentUrl == null) return;
       // Suspended / payment-locked: the DB trigger rejects the insert anyway; fail fast instead of queueing.
       final restricted = chatRestriction(profile);
@@ -157,12 +159,11 @@ class StudentChatScreen extends HookConsumerWidget {
         attachmentName: attachmentName,
         isRead: false,
         createdAt: DateTime.now().toUtc().toIso8601String(),
-        replyToId: replyToId,
         isPending: true,
       );
       thread.messages = existingId != null ? thread.messages.map((m) => m.id == existingId ? optimistic : m).toList() : [...thread.messages, optimistic];
       sending.value = true;
-      final body = <String, dynamic>{'receiver_id': tutorId, 'text': ?text, 'attachment_url': ?attachmentUrl, 'attachment_name': ?attachmentName, 'reply_to_id': ?replyToId};
+      final body = <String, dynamic>{'receiver_id': tutorId, 'text': ?text, 'attachment_url': ?attachmentUrl, 'attachment_name': ?attachmentName};
       try {
         final snippet = text != null
             ? '“${text.length > 40 ? '${text.substring(0, 40)}…' : text}”'
@@ -181,22 +182,15 @@ class StudentChatScreen extends HookConsumerWidget {
           // Fallback exists for an unreachable/missing route only. A 4xx is the server enforcing chat discipline or
           // validation; bypassing it with a direct insert would defeat the rule.
           if (apiErr is ApiError && apiErr.status >= 400 && apiErr.status < 500 && apiErr.status != 404) rethrow;
-          Future<Map<String, dynamic>> insert(String? reply) => supabase
-              .from('messages')
-              .insert({'sender_id': me, 'receiver_id': tutorId, 'text': text, 'attachment_url': attachmentUrl, 'attachment_name': attachmentName, 'reply_to_id': ?reply})
-              .select()
-              .single();
           Map<String, dynamic> directMsg;
           try {
-            directMsg = await insert(replyToId);
+            directMsg = await supabase
+                .from('messages')
+                .insert({'sender_id': me, 'receiver_id': tutorId, 'text': text, 'attachment_url': attachmentUrl, 'attachment_name': attachmentName})
+                .select()
+                .single();
           } catch (_) {
-            // Before the reply_to_id migration the column is missing: send without the quote.
-            if (replyToId == null) throw apiErr;
-            try {
-              directMsg = await insert(null);
-            } catch (_) {
-              throw apiErr;
-            }
+            throw apiErr;
           }
           if (!context.mounted) return;
           final row = ChatMessage.fromJson(directMsg);
@@ -262,9 +256,9 @@ class StudentChatScreen extends HookConsumerWidget {
           quickPrompts: studentQuickPrompts,
           accent: roleTheme[UserRole.student]!.primary,
           emptyCopy: const EmptyCopy(title: 'Start a conversation', subtitle: 'Ask questions about homework, test prep, or class schedules.'),
-          onSendText: (text, replyToId) => send(text: text, replyToId: replyToId),
+          onSendText: (text) => send(text: text),
           onPickAttachment: pickFile,
-          onRetry: (m) => send(text: m.text, attachmentUrl: m.attachmentUrl, attachmentName: m.attachmentName, replyToId: m.replyToId, existingId: m.id),
+          onRetry: (m) => send(text: m.text, attachmentUrl: m.attachmentUrl, attachmentName: m.attachmentName, existingId: m.id),
           onDiscard: (m) => thread.messages = thread.messages.where((x) => x.id != m.id).toList(),
           onRefresh: thread.reload,
           // Cold-start deep link (`/student/chat/<id>` from a push): nothing to pop, so fall back to the tab.

@@ -4,10 +4,8 @@ import '../../models/profile.dart';
 import 'components/user_manager.dart';
 
 class AdminStudentsScreen extends StatelessWidget {
-  /// Search the list opens with (`/admin/students?q=`).
-  final String? initialQuery;
-  const AdminStudentsScreen({super.key, this.initialQuery});
+  const AdminStudentsScreen({super.key});
 
   @override
-  Widget build(BuildContext context) => UserManager(role: UserRole.student, initialQuery: initialQuery);
+  Widget build(BuildContext context) => const UserManager(role: UserRole.student);
 }

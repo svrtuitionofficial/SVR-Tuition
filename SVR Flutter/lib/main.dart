@@ -9,15 +9,15 @@ import 'core/storage.dart';
 import 'core/supabase.dart';
 import 'lib/background_sync.dart';
 import 'lib/device_profile.dart';
+import 'lib/error_reporter.dart';
 import 'lib/monitoring.dart';
-import 'lib/orientation.dart';
 import 'lib/push.dart';
 
 Future<void> main() async {
-  // Sentry's binding when monitoring is on (slow/frozen frame tracking); the plain binding otherwise.
-  ensureMonitoringBinding();
-  // Phones portrait, tablets/unfolded foldables free rotation (re-checked on fold/unfold).
-  initOrientationPolicy();
+  WidgetsFlutterBinding.ensureInitialized();
+  // No orientation lock (Flutter adaptive guidance; Android 16 ignores locks on large screens anyway): every
+  // layout reads the live window size (useLayout / MediaQuery.sizeOf) and the shell switches to a side rail
+  // in landscape.
   await Storage.init();
   // Fast parallel startup with timeouts so native platform checks or slow network never freeze the cold start
   await Future.wait([
@@ -35,5 +35,9 @@ Future<void> main() async {
     });
   });
   // Crash reporting wraps runApp so even provider-mount errors are captured. No-op without SENTRY_DSN.
-  await runWithMonitoring(() async => runApp(const ProviderScope(child: SvrApp())));
+  await runWithMonitoring(() async {
+    // After Sentry (when enabled) so both receive uncaught errors; the admin's Health screen gets them either way.
+    initErrorReporting();
+    runApp(const ProviderScope(child: SvrApp()));
+  });
 }

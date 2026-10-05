@@ -7,13 +7,11 @@ import '../theme/theme.dart';
 
 enum AvatarShape { circle, rounded }
 
-final _whitespace = RegExp(r'\s+');
-
 String initialsOf(String? name, String? email) {
   var src = (name ?? '').trim();
   if (src.isEmpty) src = (email ?? '').trim();
   if (src.isEmpty) return '?';
-  final parts = src.split(_whitespace).where((p) => p.isNotEmpty).toList();
+  final parts = src.split(RegExp(r'\s+')).where((p) => p.isNotEmpty).toList();
   if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
   return src.substring(0, src.length < 2 ? src.length : 2).toUpperCase();
 }

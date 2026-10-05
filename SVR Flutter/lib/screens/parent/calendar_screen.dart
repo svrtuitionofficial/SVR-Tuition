@@ -2,7 +2,6 @@ import 'package:collection/collection.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
-import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 
 import '../../components/calendar/calendar_agenda.dart';
 import '../../core/supabase.dart';
@@ -57,40 +56,16 @@ Future<List<_FamilyEvent>> _loadEvents(List<Profile> students) async {
   if (studentIds.isEmpty) return [];
   final today = getTodayIST();
   final nameById = {for (final s in students) s.id: _str(s.fullName) ?? 'Student'};
-  // The two child-scoped reads do not need the batch ids: they start with the enrollments read, not after it.
-  final directPapersF = supabase.from('test_papers').select('id, title, description, test_date, batch_id, student_id').inFilter('student_id', studentIds).gte('test_date', today).order('test_date', ascending: true).then((r) => r); // .then starts the request now
-  final paymentsF = supabase.from('payments').select('id, student_id, description, due_date, amount, status').inFilter('student_id', studentIds).eq('status', 'pending').not('due_date', 'is', null).order('due_date', ascending: true).then((r) => r);
-  // If the enrollments read fails first, these two are never awaited: don't report their errors as unhandled.
-  directPapersF.ignore();
-  paymentsF.ignore();
-  // The batches ride on the enrollments read (embed), so the second wave is three requests, not four: with the
-  // two child-scoped reads above that is 3 + 3, exactly two waves under the lite request cap.
-  List<_Row> enrollments;
-  List<_Row>? embedded;
-  try {
-    enrollments = await supabase.from('enrollments').select('student_id, batch_id, batch:batches(id, name, subject, schedule, is_active)').inFilter('student_id', studentIds).eq('is_active', true);
-    final seen = <Object?>{};
-    embedded = [
-      for (final e in enrollments)
-        if (e['batch'] case final Map b when b['is_active'] == true && seen.add(b['id'])) b.cast<String, dynamic>(),
-    ];
-  } on PostgrestException {
-    // Embed refused (relationship not in the schema cache): the plain read, batches fetched below as before.
-    enrollments = await supabase.from('enrollments').select('student_id, batch_id').inFilter('student_id', studentIds).eq('is_active', true);
-  }
+  final enrollments = await supabase.from('enrollments').select('student_id, batch_id').inFilter('student_id', studentIds).eq('is_active', true);
   final batchIds = enrollments.map((e) => e['batch_id'] as String).toSet().toList();
   final none = Future<List<_Row>>.value(const []);
   final results = await Future.wait<List<_Row>>([
-    embedded != null
-        ? Future.value(embedded)
-        : batchIds.isNotEmpty
-            ? supabase.from('batches').select('id, name, subject, schedule').inFilter('id', batchIds).eq('is_active', true)
-            : none,
+    batchIds.isNotEmpty ? supabase.from('batches').select('id, name, subject, schedule').inFilter('id', batchIds).eq('is_active', true) : none,
     batchIds.isNotEmpty ? supabase.from('exams').select('id, name, description, batch_id, category, exam_date, start_time, end_time').inFilter('batch_id', batchIds).gte('exam_date', today).order('exam_date', ascending: true) : none,
     batchIds.isNotEmpty ? supabase.from('homework').select('id, title, description, due_date, batch_id').inFilter('batch_id', batchIds).not('due_date', 'is', null).gte('due_date', today).order('due_date', ascending: true) : none,
     batchIds.isNotEmpty ? supabase.from('test_papers').select('id, title, description, test_date, batch_id, student_id').inFilter('batch_id', batchIds).gte('test_date', today).order('test_date', ascending: true) : none,
-    directPapersF,
-    paymentsF,
+    supabase.from('test_papers').select('id, title, description, test_date, batch_id, student_id').inFilter('student_id', studentIds).gte('test_date', today).order('test_date', ascending: true),
+    supabase.from('payments').select('id, student_id, description, due_date, amount, status').inFilter('student_id', studentIds).eq('status', 'pending').not('due_date', 'is', null).order('due_date', ascending: true),
   ]);
   final [batches, exams, homework, batchPapers, directPapers, payments] = results;
 

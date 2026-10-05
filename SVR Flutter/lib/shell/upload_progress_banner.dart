@@ -22,11 +22,10 @@ class UploadProgressBanner extends ConsumerWidget {
     final accent = isDark ? Palette.indigo[400]! : Palette.indigo[600]!;
     final shadows = ref.watch(perfProvider.select((p) => p.shadows));
 
-    final insets = MediaQuery.paddingOf(context);
     return Positioned(
-      top: insets.top + 64,
-      left: insets.left + Spacing.lg,
-      right: insets.right + Spacing.lg,
+      top: MediaQuery.paddingOf(context).top + 64,
+      left: Spacing.lg,
+      right: Spacing.lg,
       child: Column(
         spacing: Spacing.sm,
         children: [
@@ -35,15 +34,9 @@ class UploadProgressBanner extends ConsumerWidget {
               final pct = uploadPercent(j);
               final indeterminate = j.totalBytes == 0;
               // Own layer per card: byte-progress ticks repaint the bar, not the screen underneath.
-              // Tablets: a progress card, not a 1248 dp bar.
-              return ConstrainedBox(
+              return RepaintBoundary(
                 key: ValueKey(j.id),
-                constraints: const BoxConstraints(maxWidth: 560),
-                child: RepaintBoundary(
                 child: Semantics(
-                  // Its own node: without it the card merged with "Cancel upload", and a screen-reader
-                  // double tap anywhere on the card cancelled the upload.
-                  container: true,
                   liveRegion: true,
                   label: 'Uploading ${j.name}',
                   value: '$pct%',
@@ -89,7 +82,7 @@ class UploadProgressBanner extends ConsumerWidget {
                           child: Container(
                             height: 6,
                             color: c.muted,
-                            alignment: AlignmentDirectional.centerStart,
+                            alignment: Alignment.centerLeft,
                             child: FractionallySizedBox(
                               widthFactor: (indeterminate ? 30 : pct.clamp(2, 100)) / 100,
                               child: DecoratedBox(decoration: BoxDecoration(color: accent, borderRadius: BorderRadius.circular(3))),
@@ -99,7 +92,6 @@ class UploadProgressBanner extends ConsumerWidget {
                       ],
                     ),
                   ),
-                ),
                 ),
               );
             }(),

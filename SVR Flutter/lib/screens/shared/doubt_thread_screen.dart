@@ -1,17 +1,14 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
-import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 
 import '../../auth/auth_provider.dart';
 import '../../auth/roles.dart';
+import '../../components/doubts/batch_faq.dart';
 import '../../core/api.dart';
 import '../../core/supabase.dart';
 import '../../hooks/use_async_data.dart';
-import '../../lib/ai_doubts.dart';
 import '../../lib/date_utils.dart';
 import '../../lib/file_validation.dart';
 import '../../lib/files.dart';
@@ -40,42 +37,6 @@ class _Data {
   }
 }
 
-/// Sender names from the `student` / `sender` embeds. A profile RLS hides embeds as null: that sender falls
-/// back to a role label, exactly like a lookup that returned no row.
-Map<String, String> threadNames(Doubt doubt, Iterable<DoubtReply> replies) => {
-      if (doubt.student?['full_name'] case final String n) doubt.studentId: n,
-      for (final r in replies)
-        if (r.sender?['full_name'] case final String n) r.senderId: n,
-    };
-
-// ponytail: every reply of one doubt in a single read. A thread is a handful of replies (the AI is capped at 3,
-// resolving closes it); switch to keyset pages on `created_at` if threads ever run to hundreds.
-Future<_Data> _loadThread(String id) async {
-  try {
-    // One round trip: the doubt and its replies in parallel, names embedded on both.
-    final results = await Future.wait<Object>([
-      supabase.from('doubts').select('*, student:profiles!student_id(full_name)').eq('id', id).single(),
-      supabase.from('doubt_replies').select('*, sender:profiles!sender_id(full_name)').eq('doubt_id', id).order('created_at', ascending: true),
-    ]);
-    final doubt = Doubt.fromJson(results[0] as Map<String, dynamic>);
-    final replies = (results[1] as List).map((e) => DoubtReply.fromJson(e as Map<String, dynamic>)).toList();
-    return _Data(doubt: doubt, replies: replies, names: threadNames(doubt, replies));
-  } on PostgrestException catch (e) {
-    // PGRST116 = the doubt itself is gone / not visible: the plain read below would fail the same way.
-    if (e.code == 'PGRST116') rethrow;
-    // Embed refused (relationship not in the schema cache): the original read + name lookup.
-  }
-  final results = await Future.wait<Object>([
-    supabase.from('doubts').select('*').eq('id', id).single(),
-    supabase.from('doubt_replies').select('*').eq('doubt_id', id).order('created_at', ascending: true),
-  ]);
-  final doubt = Doubt.fromJson(results[0] as Map<String, dynamic>);
-  final replies = (results[1] as List).map((e) => DoubtReply.fromJson(e as Map<String, dynamic>)).toList();
-  // Students may not be allowed to read tutor profiles; unknown senders fall back to a role label.
-  final profs = await supabase.from('profiles').select('id, full_name').inFilter('id', senderIdsToResolve(doubt.studentId, replies));
-  return _Data(doubt: doubt, replies: replies, names: {for (final p in profs) p['id'] as String: (p['full_name'] as String?) ?? ''});
-}
-
 class DoubtThreadScreen extends HookConsumerWidget {
   final String id;
   const DoubtThreadScreen({super.key, required this.id});
@@ -88,10 +49,24 @@ class DoubtThreadScreen extends HookConsumerWidget {
     final profile = ref.watch(profileProvider)!;
     final uid = profile.id;
     final isStaff = profile.role == UserRole.tutor || profile.role == UserRole.admin;
+    final text = useState('');
+    final file = useState<PickedFile?>(null);
+    final sending = useState(false);
     final updating = useState(false);
 
     final state = useAsyncData<_Data>(
-      () => _loadThread(id),
+      () async {
+        final results = await Future.wait([
+          supabase.from('doubts').select('*').eq('id', id).single(),
+          supabase.from('doubt_replies').select('*').eq('doubt_id', id).order('created_at', ascending: true),
+        ]);
+        final doubt = Doubt.fromJson(results[0] as Map<String, dynamic>);
+        final replies = (results[1] as List).map((e) => DoubtReply.fromJson(e as Map<String, dynamic>)).toList();
+        final ids = {doubt.studentId, ...replies.map((r) => r.senderId)}.toList();
+        // Students may not be allowed to read tutor profiles; unknown senders fall back to a role label.
+        final profs = await supabase.from('profiles').select('id, full_name').inFilter('id', ids);
+        return _Data(doubt: doubt, replies: replies, names: {for (final p in profs) p['id'] as String: (p['full_name'] as String?) ?? ''});
+      },
       cacheKey: 'doubt:$id',
       keys: [id],
       encode: (d) => d.toJson(),
@@ -99,22 +74,10 @@ class DoubtThreadScreen extends HookConsumerWidget {
     );
     final data = state.data;
     final doubt = data?.doubt;
-
-    // The AI answer landed (or failed): reload the thread the same way it first loaded. A listener, not a
-    // watched value: the "thinking" state lives in the composer, so it never rebuilds the replies.
-    final refetch = useRef(state.refetch);
-    refetch.value = state.refetch;
-    useEffect(() {
-      var was = aiPendingDoubts.value.contains(id);
-      void onChange() {
-        final now = aiPendingDoubts.value.contains(id);
-        if (was && !now) unawaited(refetch.value());
-        was = now;
-      }
-
-      aiPendingDoubts.addListener(onChange);
-      return () => aiPendingDoubts.removeListener(onChange);
-    }, [id]);
+    // Staff only; `available: false` (table not deployed) or a failed lookup hides every FAQ action.
+    final faqState = useAsyncData(() => fetchDoubtFaq(id), keys: [id], enabled: isStaff);
+    final pinned = faqState.data?.faq;
+    final canPin = isStaff && (faqState.data?.available ?? false);
 
     String nameOf(String senderId) {
       if (senderId == uid) return 'You';
@@ -123,17 +86,53 @@ class DoubtThreadScreen extends HookConsumerWidget {
       return senderId == doubt?.studentId ? 'Student' : 'Tutor';
     }
 
-    void onReply(DoubtReply reply) {
-      state.setData((prev) => prev == null
-          ? prev
-          : prev.copyWith(
-              replies: [...prev.replies, reply],
-              doubt: isStaff && prev.doubt.firstResponseAt == null ? Doubt.fromJson({...prev.doubt.raw, 'first_response_at': reply.createdAt}) : prev.doubt,
-            ));
+    Future<void> send() async {
+      if (doubt == null || (text.value.trim().isEmpty && file.value == null)) return;
+      final restricted = chatRestriction(profile);
+      if (restricted != null) {
+        toast.error(restricted);
+        return;
+      }
+      sending.value = true;
+      try {
+        final upload = file.value != null ? await uploadFile(file.value!, UploadEntityType.chatAttachment, subPath: 'doubts/${doubt.studentId}') : null;
+        final row = await supabase.from('doubt_replies').insert({
+          'doubt_id': doubt.id,
+          'sender_id': uid,
+          'text': text.value.trim().isEmpty ? null : text.value.trim(),
+          'attachment_url': upload?.url,
+          'attachment_name': upload?.fileName,
+        }).select('*').single();
+        final reply = DoubtReply.fromJson(row);
+        state.setData((prev) => prev == null
+            ? prev
+            : prev.copyWith(
+                replies: [...prev.replies, reply],
+                doubt: isStaff && prev.doubt.firstResponseAt == null ? Doubt.fromJson({...prev.doubt.raw, 'first_response_at': reply.createdAt}) : prev.doubt,
+              ));
+        if (isStaff) {
+          api<dynamic>('/api/notifications/send', body: {
+            'title': 'Your doubt got a reply',
+            'message': text.value.trim().isNotEmpty ? text.value.trim().substring(0, text.value.trim().length.clamp(0, 200)) : 'Your tutor sent an attachment',
+            'recipients': 'student:${doubt.studentId}',
+            'type': 'class',
+            'relatedId': doubt.id,
+            'link': '/student/doubts/${doubt.id}',
+          }).catchError((_) => null);
+        }
+        text.value = '';
+        file.value = null;
+      } on UploadCancelledError {
+        // user cancelled
+      } catch (e) {
+        toast.error(errorMessage(e, 'Could not send reply'));
+      } finally {
+        if (context.mounted) sending.value = false;
+      }
     }
 
     Future<void> setStatus(DoubtStatus status) async {
-      if (doubt == null || updating.value) return;
+      if (doubt == null) return;
       updating.value = true;
       final patch = status == DoubtStatus.resolved
           ? {'status': status.name, 'resolved_at': DateTime.now().toUtc().toIso8601String(), 'resolved_by': uid}
@@ -151,6 +150,32 @@ class DoubtThreadScreen extends HookConsumerWidget {
       toast.success(status == DoubtStatus.resolved ? 'Marked resolved' : 'Doubt reopened');
     }
 
+    Future<void> editFaq() async {
+      if (doubt == null || data == null) return;
+      // Prefill with the latest staff explanation so pinning is usually one tap.
+      final latest = data.replies.where((r) => r.senderId != doubt.studentId && (r.text?.trim().isNotEmpty ?? false)).lastOrNull;
+      final res = await showFaqEditor(
+        context,
+        batchId: doubt.batchId,
+        doubtId: doubt.id,
+        subject: doubt.subject,
+        chapter: doubt.chapter,
+        question: pinned?.question ?? doubt.question,
+        answer: pinned?.answer ?? latest?.text?.trim() ?? '',
+        existing: pinned,
+        offerResolve: pinned == null && doubt.status == DoubtStatus.open,
+      );
+      if (res == null || !context.mounted) return;
+      faqState.setData((_) => (available: true, faq: res.faq));
+      if (res.resolve) await setStatus(DoubtStatus.resolved);
+    }
+
+    void unpin() {
+      final f = pinned;
+      if (f == null) return;
+      unpinFaq(context, ref, f, onRemove: () => faqState.setData((_) => (available: true, faq: null)), onRestore: () => faqState.setData((_) => (available: true, faq: f)));
+    }
+
     Future<void> open(String url) async {
       try {
         await openFile(url);
@@ -159,7 +184,23 @@ class DoubtThreadScreen extends HookConsumerWidget {
       }
     }
 
-    final appBar = stackAppBar(context, ref, 'Doubt');
+    final appBar = stackAppBar(context, ref, 'Doubt', actions: [
+      if (canPin && doubt != null)
+        PopupMenuButton<String>(
+          tooltip: pinned == null ? 'Pin as batch FAQ' : 'Batch FAQ options',
+          icon: Icon(pinned == null ? LucideIcons.ellipsisVertical : LucideIcons.pin, size: 20, color: pinned == null ? c.foreground : (isDark ? Palette.amber[400] : Palette.amber[600])),
+          color: c.card,
+          onSelected: (v) => v == 'unpin' ? unpin() : editFaq(),
+          itemBuilder: (_) => [
+            if (pinned == null)
+              PopupMenuItem(value: 'pin', child: Row(spacing: Spacing.sm, children: [Icon(LucideIcons.pin, size: 16, color: c.foreground), const AppText('Pin as batch FAQ')]))
+            else ...[
+              PopupMenuItem(value: 'edit', child: Row(spacing: Spacing.sm, children: [Icon(LucideIcons.squarePen, size: 16, color: c.foreground), const AppText('Edit FAQ')])),
+              PopupMenuItem(value: 'unpin', child: Row(spacing: Spacing.sm, children: [Icon(LucideIcons.pinOff, size: 16, color: c.destructive), AppText('Unpin', color: c.destructive)])),
+            ],
+          ],
+        ),
+    ]);
     if (state.loading && data == null) return Scaffold(appBar: appBar, body: const AppScreen(child: LoadingState()));
     if (state.error != null && data == null) return Scaffold(appBar: appBar, body: AppScreen(child: ErrorState(error: state.error, onRetry: state.refetch)));
     if (doubt == null) return Scaffold(appBar: appBar, body: const SizedBox.shrink());
@@ -167,11 +208,14 @@ class DoubtThreadScreen extends HookConsumerWidget {
     final accent = isDark ? Palette.teal[500]! : Palette.teal[600]!;
     final subjectLine = [doubt.subject, doubt.chapter].where((s) => s != null && s.isNotEmpty).join(' · ');
 
+    Widget attachmentButton(String url, String? name, String fallback) => Align(
+          alignment: Alignment.centerLeft,
+          child: AppButton(title: name ?? fallback, size: ButtonSize.sm, variant: ButtonVariant.outline, onPressed: () => open(url), icon: Icon(LucideIcons.paperclip, size: 14, color: c.foreground)),
+        );
+
     return Scaffold(
       appBar: appBar,
       body: AppScreen(
-        onRefresh: state.refresh,
-        refreshing: state.refreshing,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           spacing: Spacing.md,
@@ -181,20 +225,20 @@ class DoubtThreadScreen extends HookConsumerWidget {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 spacing: Spacing.sm,
                 children: [
-                  Wrap(
-                    alignment: WrapAlignment.spaceBetween,
-                    crossAxisAlignment: WrapCrossAlignment.center,
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     spacing: Spacing.sm,
-                    runSpacing: Spacing.xs,
                     children: [
-                      AppBadge(label: st.label, tone: st.tone),
+                      Flexible(
+                        child: Wrap(spacing: 6, runSpacing: 6, children: [AppBadge(label: st.label, tone: st.tone), if (canPin && pinned != null) const AppBadge(label: 'In batch FAQ', tone: BadgeTone.info)]),
+                      ),
                       AppText(formatDateTime(doubt.createdAt), variant: TextVariant.small, tone: TextTone.muted),
                     ],
                   ),
                   if (subjectLine.isNotEmpty) AppText(subjectLine, variant: TextVariant.small, color: accent, fontWeight: FontWeight.w700),
                   AppText(doubt.question, variant: TextVariant.subheading),
                   AppText('Asked by ${nameOf(doubt.studentId)}', variant: TextVariant.small, tone: TextTone.muted),
-                  if (doubt.attachmentUrl != null) DoubtAttachmentButton(title: doubt.attachmentName ?? 'Open attachment', onPressed: () => open(doubt.attachmentUrl!)),
+                  if (doubt.attachmentUrl != null) attachmentButton(doubt.attachmentUrl!, doubt.attachmentName, 'Open attachment'),
                   Align(
                     alignment: Alignment.centerLeft,
                     child: doubt.status == DoubtStatus.open
@@ -211,292 +255,84 @@ class DoubtThreadScreen extends HookConsumerWidget {
               )
             else
               for (final r in data.replies)
-                if (isAiReply(r))
-                  AiTutorReplyBubble(key: ValueKey(r.id), text: r.text ?? '', createdAt: r.createdAt)
-                else
-                  DoubtReplyBubble(key: ValueKey(r.id), reply: r, mine: r.senderId == uid, name: nameOf(r.senderId), onOpenAttachment: open),
-            DoubtComposer(doubt: doubt, profile: profile, aiReplies: aiReplyCount(data.replies), onReply: onReply),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/// Outline button that opens a doubt / reply attachment. Long file names shrink to one line instead of overflowing.
-class DoubtAttachmentButton extends ConsumerWidget {
-  final String title;
-  final VoidCallback onPressed;
-  const DoubtAttachmentButton({super.key, required this.title, required this.onPressed});
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final c = ref.watch(colorsProvider);
-    return Align(
-      alignment: Alignment.centerLeft,
-      child: AppButton(title: title, size: ButtonSize.sm, variant: ButtonVariant.outline, onPressed: onPressed, icon: Icon(LucideIcons.paperclip, size: 14, color: c.foreground)),
-    );
-  }
-}
-
-/// One human reply (student follow-up or staff answer).
-class DoubtReplyBubble extends ConsumerWidget {
-  final DoubtReply reply;
-  final bool mine;
-  final String name;
-  final void Function(String url) onOpenAttachment;
-  const DoubtReplyBubble({super.key, required this.reply, required this.mine, required this.name, required this.onOpenAttachment});
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final c = ref.watch(colorsProvider);
-    final isDark = ref.watch(isDarkProvider);
-    final accent = isDark ? Palette.teal[500]! : Palette.teal[600]!;
-    final r = reply;
-    return Align(
-      alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
-      child: FractionallySizedBox(
-        widthFactor: 0.88,
-        child: Align(
-          alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
-          child: Container(
-            padding: const EdgeInsets.all(Spacing.md),
-            decoration: BoxDecoration(
-              color: mine ? (isDark ? const Color.fromRGBO(20, 184, 166, 0.2) : Palette.teal[50]) : c.card,
-              border: Border.all(color: mine ? (isDark ? const Color.fromRGBO(20, 184, 166, 0.35) : Palette.teal[100]!) : c.cardBorder),
-              borderRadius: BorderRadius.circular(Radii.lg),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              spacing: 4,
-              children: [
-                AppText(name, variant: TextVariant.small, fontWeight: FontWeight.w700, color: mine ? accent : c.foreground),
-                if (r.text != null && r.text!.isNotEmpty) AppText(r.text!),
-                if (r.attachmentUrl != null) DoubtAttachmentButton(title: r.attachmentName ?? 'Attachment', onPressed: () => onOpenAttachment(r.attachmentUrl!)),
-                AppText(formatDateTime(r.createdAt), variant: TextVariant.small, tone: TextTone.muted),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Reply box + "Ask AI Tutor". Owns the draft, the picked file and the AI "thinking" state, so typing or an AI
-/// call rebuilds this card only — never the replies above it.
-class DoubtComposer extends HookConsumerWidget {
-  final Doubt doubt;
-  final Profile profile;
-  final int aiReplies;
-  final void Function(DoubtReply reply) onReply;
-  const DoubtComposer({super.key, required this.doubt, required this.profile, required this.aiReplies, required this.onReply});
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final c = ref.watch(colorsProvider);
-    final isDark = ref.watch(isDarkProvider);
-    final toast = ref.read(toastProvider);
-    final isStaff = profile.role == UserRole.tutor || profile.role == UserRole.admin;
-    final isStudent = profile.role == UserRole.student;
-    final text = useTextEditingController();
-    // Only "is there anything to send" matters to the buttons: one rebuild when the draft goes empty ↔ non-empty.
-    final hasText = useListenableSelector(text, () => text.text.trim().isNotEmpty);
-    final file = useState<PickedFile?>(null);
-    final sending = useState(false);
-    final aiPending = useListenableSelector(aiPendingDoubts, () => aiPendingDoubts.value.contains(doubt.id));
-    final aiAvailable = useValueListenable(aiTutorAvailable);
-    final accent = isDark ? Palette.teal[500]! : Palette.teal[600]!;
-
-    Future<bool> send() async {
-      final body = text.text.trim();
-      if (sending.value || (body.isEmpty && file.value == null)) return false;
-      final restricted = chatRestriction(profile);
-      if (restricted != null) {
-        toast.error(restricted);
-        return false;
-      }
-      sending.value = true;
-      try {
-        final upload = file.value != null ? await uploadFile(file.value!, UploadEntityType.chatAttachment, subPath: 'doubts/${doubt.studentId}') : null;
-        final row = await supabase.from('doubt_replies').insert({
-          'doubt_id': doubt.id,
-          'text': body.isEmpty ? null : body,
-          'attachment_url': upload?.url,
-          'attachment_name': upload?.fileName,
-        }).select('*').single();
-        onReply(DoubtReply.fromJson(row));
-        if (isStaff) {
-          api<dynamic>('/api/notifications/send', body: {
-            'title': 'Your doubt got a reply',
-            'message': body.isNotEmpty ? body.substring(0, body.length.clamp(0, 200)) : 'Your tutor sent an attachment',
-            'recipients': 'student:${doubt.studentId}',
-            'type': 'class',
-            'relatedId': doubt.id,
-            'link': '/student/doubts/${doubt.id}',
-          }).catchError((_) => null);
-        }
-        if (context.mounted) {
-          text.clear();
-          file.value = null;
-        }
-        return true;
-      } on UploadCancelledError {
-        return false;
-      } catch (e) {
-        toast.error(errorMessage(e, 'Could not send reply'));
-        return false;
-      } finally {
-        if (context.mounted) sending.value = false;
-      }
-    }
-
-    /// Sends anything typed as the student's follow-up first, then asks the AI Tutor (the thread refetches when it answers).
-    Future<void> askAi() async {
-      if ((hasText || file.value != null) && !await send()) return;
-      try {
-        final reply = await askAiTutor(doubt.id);
-        if (reply == null && !aiTutorAvailable.value) toast.error('AI Tutor is not available right now');
-      } catch (e) {
-        toast.error(errorMessage(e, 'The AI Tutor could not answer right now'));
-      }
-    }
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: Spacing.md,
-      children: [
-        if (aiPending) const AiTutorThinking(),
-        AppCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            spacing: Spacing.sm,
-            children: [
-              AppInput(placeholder: isStaff ? 'Write the explanation…' : 'Add a follow-up…', controller: text, multiline: true, minLines: 2, textCapitalization: TextCapitalization.sentences),
-              if (file.value != null)
-                Container(
-                  padding: const EdgeInsets.all(Spacing.xs),
-                  decoration: BoxDecoration(border: Border.all(color: c.inputBorder), borderRadius: BorderRadius.circular(Radii.md)),
-                  child: Row(
+                () {
+                  final mine = r.senderId == uid;
+                  return Align(
+                    alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
+                    child: FractionallySizedBox(
+                      widthFactor: 0.88,
+                      child: Align(
+                        alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
+                        child: Container(
+                          padding: const EdgeInsets.all(Spacing.md),
+                          decoration: BoxDecoration(
+                            color: mine ? (isDark ? const Color.fromRGBO(20, 184, 166, 0.2) : Palette.teal[50]) : c.card,
+                            border: Border.all(color: mine ? Palette.teal[100]! : c.cardBorder),
+                            borderRadius: BorderRadius.circular(Radii.lg),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            spacing: 4,
+                            children: [
+                              AppText(nameOf(r.senderId), variant: TextVariant.small, fontWeight: FontWeight.w700, color: mine ? accent : c.foreground),
+                              if (r.text != null && r.text!.isNotEmpty) AppText(r.text!),
+                              if (r.attachmentUrl != null) attachmentButton(r.attachmentUrl!, r.attachmentName, 'Attachment'),
+                              AppText(formatDateTime(r.createdAt), variant: TextVariant.small, tone: TextTone.muted),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                }(),
+            AppCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: Spacing.sm,
+                children: [
+                  AppInput(placeholder: isStaff ? 'Write the explanation…' : 'Add a follow-up…', value: text.value, onChanged: (v) => text.value = v, multiline: true, minLines: 2),
+                  if (file.value != null)
+                    Container(
+                      padding: const EdgeInsets.all(Spacing.xs),
+                      decoration: BoxDecoration(border: Border.all(color: c.inputBorder), borderRadius: BorderRadius.circular(Radii.md)),
+                      child: Row(
+                        spacing: Spacing.sm,
+                        children: [
+                          Expanded(child: AppText(file.value!.name, variant: TextVariant.small, maxLines: 1)),
+                          AppIconButton(label: 'Remove attachment', onPressed: () => file.value = null, size: 32, icon: Icon(LucideIcons.x, size: 16, color: c.foreground)),
+                        ],
+                      ),
+                    ),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     spacing: Spacing.sm,
                     children: [
-                      Expanded(child: AppText(file.value!.name, variant: TextVariant.small, maxLines: 1)),
-                      AppIconButton(label: 'Remove attachment', onPressed: () => file.value = null, icon: Icon(LucideIcons.x, size: 16, color: c.foreground)),
+                      AppButton(
+                        title: 'Attach',
+                        size: ButtonSize.sm,
+                        variant: ButtonVariant.outline,
+                        disabled: sending.value,
+                        onPressed: () async {
+                          final f = await pickAttachment(context, allowDocuments: true, documentExtensions: const ['pdf']);
+                          if (f != null) file.value = f;
+                        },
+                        icon: Icon(LucideIcons.paperclip, size: 14, color: c.foreground),
+                      ),
+                      AppButton(
+                        title: sending.value ? 'Sending…' : 'Send',
+                        size: ButtonSize.sm,
+                        onPressed: send,
+                        loading: sending.value,
+                        disabled: sending.value || (text.value.trim().isEmpty && file.value == null),
+                        color: accent,
+                        icon: const Icon(LucideIcons.send, size: 14, color: Palette.white),
+                      ),
                     ],
-                  ),
-                ),
-              // Wrap: "Attach" and "Sending…" do not share one line on a 320 dp phone at 1.6× text.
-              Wrap(
-                alignment: WrapAlignment.spaceBetween,
-                spacing: Spacing.sm,
-                runSpacing: Spacing.sm,
-                children: [
-                  AppButton(
-                    title: 'Attach',
-                    size: ButtonSize.sm,
-                    variant: ButtonVariant.outline,
-                    disabled: sending.value,
-                    onPressed: () async {
-                      final f = await pickAttachment(context, allowDocuments: true, documentExtensions: const ['pdf']);
-                      if (f != null) file.value = f;
-                    },
-                    icon: Icon(LucideIcons.paperclip, size: 14, color: c.foreground),
-                  ),
-                  AppButton(
-                    title: sending.value ? 'Sending…' : 'Send',
-                    size: ButtonSize.sm,
-                    onPressed: send,
-                    loading: sending.value,
-                    disabled: sending.value || (!hasText && file.value == null),
-                    color: accent,
-                    icon: const Icon(LucideIcons.send, size: 14, color: Palette.white),
                   ),
                 ],
               ),
-              if (isStudent && aiAvailable && doubt.status == DoubtStatus.open)
-                AppButton(
-                  title: aiPending
-                      ? 'AI Tutor is thinking…'
-                      : aiReplies >= kMaxAiRepliesPerDoubt
-                          ? 'AI follow-ups used ($kMaxAiRepliesPerDoubt/$kMaxAiRepliesPerDoubt)'
-                          : aiReplies == 0
-                              ? 'Ask AI Tutor'
-                              : 'Ask AI a follow-up',
-                  size: ButtonSize.sm,
-                  variant: ButtonVariant.outline,
-                  onPressed: askAi,
-                  loading: aiPending,
-                  disabled: sending.value || !canAskAi(isStudent: isStudent, status: doubt.status, aiReplies: aiReplies, pending: aiPending),
-                  icon: Icon(LucideIcons.sparkles, size: 14, color: isDark ? Palette.violet[400] : Palette.violet[600]),
-                ),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-// An AI Tutor reply in the doubt thread: badge + disclaimer so nobody mistakes it for the tutor's answer.
-class AiTutorReplyBubble extends ConsumerWidget {
-  final String text;
-  final String? createdAt;
-  const AiTutorReplyBubble({super.key, required this.text, this.createdAt});
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final c = ref.watch(colorsProvider);
-    final isDark = ref.watch(isDarkProvider);
-    final violet = badgeColors(BadgeTone.violet, isDark).fg;
-    return Align(
-      alignment: Alignment.centerLeft,
-      child: FractionallySizedBox(
-        widthFactor: 0.88,
-        child: Align(
-          alignment: Alignment.centerLeft,
-          child: Container(
-            padding: const EdgeInsets.all(Spacing.md),
-            decoration: BoxDecoration(
-              color: c.card,
-              border: Border.all(color: isDark ? const Color.fromRGBO(139, 92, 246, 0.35) : Palette.violet[200]!),
-              borderRadius: BorderRadius.circular(Radii.lg),
             ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              spacing: 4,
-              children: [
-                AppBadge(label: 'AI Tutor', tone: BadgeTone.violet, icon: Icon(LucideIcons.sparkles, size: 12, color: violet)),
-                AppText(text),
-                AppText(kAiDisclaimer, variant: TextVariant.small, tone: TextTone.muted),
-                if (createdAt != null) AppText(formatDateTime(createdAt), variant: TextVariant.small, tone: TextTone.muted),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Subtle "thinking…" row while the AI Tutor's answer is in flight (the pulse is perf-gated inside [Pulse]).
-class AiTutorThinking extends ConsumerWidget {
-  const AiTutorThinking({super.key});
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final violet = badgeColors(BadgeTone.violet, ref.watch(isDarkProvider)).fg;
-    return Semantics(
-      liveRegion: true,
-      label: 'AI Tutor is thinking',
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: Spacing.sm),
-        child: Row(
-          spacing: Spacing.sm,
-          children: [
-            RepaintBoundary(child: Pulse(child: Icon(LucideIcons.sparkles, size: 16, color: violet))),
-            const Flexible(child: AppText('AI Tutor is thinking…', variant: TextVariant.caption, tone: TextTone.muted)),
           ],
         ),
       ),

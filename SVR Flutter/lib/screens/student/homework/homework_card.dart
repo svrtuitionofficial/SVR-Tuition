@@ -4,17 +4,12 @@ import 'package:intl/intl.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../../core/retry.dart';
-import '../../../lib/date_utils.dart' show getTodayIST;
 import '../../../lib/device_profile.dart';
 import '../../../lib/files.dart';
 import '../../../theme/theme.dart';
 import '../../../ui/ui.dart';
-import 'due_soon.dart' show urgencyColor;
-import 'homework_index.dart';
 import 'homework_item.dart';
 import 'homework_shared.dart';
-
-final _fmtSubmitted = DateFormat('MMM d, hh:mm a');
 
 /// One assignment card in the student Homework list (RN `renderCard`).
 class HomeworkCard extends ConsumerWidget {
@@ -36,12 +31,7 @@ class HomeworkCard extends ConsumerWidget {
     final sub = hw.submission;
     final due = getDueStatus(hw.dueDate);
     final subTheme = getSubjectTheme(hw.batch?.subject, isDark);
-    // Red = overdue, amber = due within two days (unsubmitted only): the border and the due badge say it.
-    final urgency = homeworkUrgency(submitted: sub != null, dueDate: hw.dueDate, today: getTodayIST());
-    final soonColor = urgencyColor(urgency, isDark);
-    final dueColors = urgency == HomeworkUrgency.soon && !due.isToday
-        ? (bg: isDark ? const Color.fromRGBO(245, 158, 11, 0.18) : const Color(0xFFFFFBEB), border: isDark ? const Color.fromRGBO(245, 158, 11, 0.35) : const Color(0xFFFDE68A), fg: soonColor!)
-        : dueBadgeColors(due, isDark, c.mutedForeground);
+    final dueColors = dueBadgeColors(due, isDark, c.mutedForeground);
     final indigoIcon = isDark ? const Color(0xFF818CF8) : const Color(0xFF4F46E5);
     final indigoText = isDark ? const Color(0xFFA5B4FC) : const Color(0xFF4338CA);
 
@@ -63,13 +53,7 @@ class HomeworkCard extends ConsumerWidget {
         decoration: BoxDecoration(
           color: c.card,
           borderRadius: BorderRadius.circular(Radii.xl),
-          border: Border.all(
-            color: due.isOverdue && sub == null
-                ? const Color.fromRGBO(244, 63, 94, 0.35)
-                : urgency == HomeworkUrgency.soon
-                    ? const Color.fromRGBO(245, 158, 11, 0.45)
-                    : c.cardBorder,
-          ),
+          border: Border.all(color: due.isOverdue && sub == null ? const Color.fromRGBO(244, 63, 94, 0.35) : c.cardBorder),
           boxShadow: shadows ? Shadows.card : null,
         ),
         child: Stack(
@@ -244,7 +228,7 @@ class _SubmissionBox extends ConsumerWidget {
         ? 'Queued for sync (Offline)'
         : sub.isFailed
             ? 'Sync failed - resubmit needed'
-            : 'Submitted on ${submittedAt == null ? sub.submittedAt : _fmtSubmitted.format(submittedAt.toLocal())}';
+            : 'Submitted on ${submittedAt == null ? sub.submittedAt : DateFormat('MMM d, hh:mm a').format(submittedAt.toLocal())}';
     final settled = !sub.isPending && !sub.isFailed;
 
     return Container(

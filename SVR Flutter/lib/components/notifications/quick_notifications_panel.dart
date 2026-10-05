@@ -8,8 +8,6 @@ import '../../lib/date_utils.dart';
 import '../../lib/device_profile.dart';
 import '../../navigation/role_nav.dart';
 import '../../navigation/router.dart';
-import '../../screens/shared/notifications/notification_feed.dart' show NotificationKind, kindFor;
-import '../../screens/shared/notifications/notification_tile.dart' show kindVisual;
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
 
@@ -26,17 +24,12 @@ class QuickNotificationItem {
 
 const _pageSize = 4;
 
-/// The dashboard shows a glance, not the inbox: past this many rows "View all" opens the full screen.
-const _maxShown = 12;
-
-/// Same icon/colour language as the inbox rows. Stored rows arrive as 'announcement' and are refined from
-/// their link (attendance, fees, results…).
-NotificationKind _kindOf(QuickNotificationItem n) => switch (n.kind) {
-  'message' => NotificationKind.message,
-  'homework-due' => NotificationKind.homeworkDue,
-  'test-due' => NotificationKind.testDue,
-  _ => kindFor(null, n.link),
-};
+({IconData icon, Color color, Color soft}) _kindStyle(String? kind) => switch (kind) {
+      'message' => (icon: LucideIcons.messageSquare, color: Palette.rose[500]!, soft: const Color.fromRGBO(244, 63, 94, 0.15)),
+      'homework-due' => (icon: LucideIcons.bookOpen, color: Palette.amber[500]!, soft: const Color.fromRGBO(245, 158, 11, 0.15)),
+      'test-due' => (icon: LucideIcons.fileText, color: Palette.blue[500]!, soft: const Color.fromRGBO(59, 130, 246, 0.15)),
+      _ => (icon: LucideIcons.bell, color: Palette.indigo[600]!, soft: const Color.fromRGBO(79, 70, 229, 0.15)),
+    };
 
 class QuickNotificationsPanel extends HookConsumerWidget {
   final List<QuickNotificationItem> items;
@@ -60,11 +53,7 @@ class QuickNotificationsPanel extends HookConsumerWidget {
               width: 56,
               height: 56,
               margin: const EdgeInsets.only(bottom: Spacing.xs),
-              decoration: BoxDecoration(
-                color: isDark ? const Color.fromRGBO(99, 102, 241, 0.15) : Palette.indigo[50],
-                borderRadius: BorderRadius.circular(18),
-                boxShadow: shadows ? Shadows.card : null,
-              ),
+              decoration: BoxDecoration(color: isDark ? const Color.fromRGBO(99, 102, 241, 0.15) : Palette.indigo[50], borderRadius: BorderRadius.circular(18), boxShadow: shadows ? Shadows.card : null),
               child: Stack(
                 alignment: Alignment.center,
                 children: [
@@ -78,12 +67,7 @@ class QuickNotificationsPanel extends HookConsumerWidget {
               padding: const EdgeInsets.only(top: 2),
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 280),
-                child: AppText(
-                  'New tutor messages, homework reminders, and exam schedules will appear here.',
-                  variant: TextVariant.caption,
-                  tone: TextTone.muted,
-                  textAlign: TextAlign.center,
-                ),
+                child: AppText('New tutor messages, homework reminders, and exam schedules will appear here.', variant: TextVariant.caption, tone: TextTone.muted, textAlign: TextAlign.center),
               ),
             ),
           ],
@@ -91,158 +75,103 @@ class QuickNotificationsPanel extends HookConsumerWidget {
       );
     }
 
-    final cap = visible.value.clamp(0, _maxShown);
-    final shown = items.take(cap).toList();
+    final shown = items.take(visible.value).toList();
     final remaining = items.length - shown.length;
-    final canGrow = remaining > 0 && cap < _maxShown;
-    final accent = isDark ? Palette.indigo[400]! : Palette.indigo[600]!;
-    final hairline = 1 / MediaQuery.devicePixelRatioOf(context);
-
-    Widget row(QuickNotificationItem n, bool last) {
-      final v = kindVisual(_kindOf(n), isDark);
-      final target = roleTarget(n.link, role);
-      final isUnread = n.isRead == false;
-      final content = Container(
-        color: isUnread ? (isDark ? const Color.fromRGBO(99, 102, 241, 0.1) : Palette.indigo[50]) : null,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Padding(
-              padding: const EdgeInsets.all(Spacing.md),
-              child: Row(
-                spacing: Spacing.md,
-                children: [
-                  Container(
-                    width: 38,
-                    height: 38,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(color: v.bg, borderRadius: BorderRadius.circular(Radii.md)),
-                    child: Icon(v.icon, size: 18, color: v.fg),
-                  ),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      spacing: 2,
-                      children: [
-                        Row(
-                          spacing: Spacing.xs,
-                          children: [
-                            Expanded(
-                              flex: 3,
-                              child: AppText(n.title, variant: TextVariant.label, maxLines: 1, fontWeight: isUnread ? FontWeight.w800 : FontWeight.w600),
-                            ),
-                            // Large text on a narrow phone: the time yields (ellipsis) before the row overflows.
-                            Flexible(
-                              flex: 2,
-                              child: AppText(
-                                formatNotificationTime(n.createdAt),
-                                variant: TextVariant.small,
-                                fontWeight: isUnread ? FontWeight.w700 : FontWeight.w500,
-                                fontSize: 11,
-                                color: isUnread ? accent : c.mutedForeground,
-                                maxLines: 1,
-                                textAlign: TextAlign.end,
-                              ),
-                            ),
-                          ],
-                        ),
-                        Row(
-                          spacing: Spacing.sm,
-                          children: [
-                            Expanded(
-                              child: AppText(
-                                n.message == null || n.message!.isEmpty ? 'No description provided.' : n.message!,
-                                variant: TextVariant.caption,
-                                tone: TextTone.muted,
-                                maxLines: 2,
-                                style: const TextStyle(height: 17 / 14),
-                              ),
-                            ),
-                            if (isUnread)
-                              Container(
-                                width: 8,
-                                height: 8,
-                                decoration: BoxDecoration(color: accent, shape: BoxShape.circle),
-                              ),
-                            if (!isUnread && target != null) Icon(LucideIcons.chevronRight, size: 16, color: c.mutedForeground),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            if (!last)
-              Padding(
-                padding: const EdgeInsets.only(left: 62),
-                child: SizedBox(
-                  height: hairline,
-                  child: ColoredBox(color: c.border),
-                ),
-              ),
-          ],
-        ),
-      );
-      if (target == null) return content;
-      return Tap(onTap: () => openWebPath(ref, n.link), semanticsLabel: '${isUnread ? 'Unread: ' : ''}${n.title}', scale: 0.985, child: content);
-    }
+    final indigoFg = isDark ? Palette.indigo[300]! : Palette.indigo[700]!;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       spacing: Spacing.sm,
       children: [
-        // One inset group, like the inbox: rows separated by hairlines instead of a card per row.
-        Container(
-          clipBehavior: Clip.antiAlias,
-          decoration: BoxDecoration(
-            color: c.surface,
-            border: Border.all(color: c.cardBorder),
-            borderRadius: BorderRadius.circular(Radii.xl),
-            boxShadow: shadows ? Shadows.card : null,
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [for (var i = 0; i < shown.length; i++) row(shown[i], i == shown.length - 1)],
-          ),
-        ),
+        for (final n in shown)
+          () {
+            final ks = _kindStyle(n.kind);
+            final target = roleTarget(n.link, role);
+            final isUnread = n.isRead == false;
+            final content = Container(
+              clipBehavior: Clip.antiAlias,
+              decoration: BoxDecoration(
+                color: isUnread ? (isDark ? const Color.fromRGBO(99, 102, 241, 0.1) : const Color(0xfff6f8ff)) : c.surface,
+                border: Border.all(color: isUnread ? (isDark ? const Color.fromRGBO(99, 102, 241, 0.35) : Palette.indigo[200]!) : c.cardBorder),
+                borderRadius: BorderRadius.circular(Radii.xl),
+                boxShadow: shadows ? Shadows.card : null,
+              ),
+              child: Stack(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.all(Spacing.md),
+                    child: Row(
+                      spacing: Spacing.md,
+                      children: [
+                        Container(
+                          width: 38,
+                          height: 38,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(color: ks.color, borderRadius: BorderRadius.circular(12), boxShadow: shadows ? Shadows.card : null),
+                          child: Icon(ks.icon, size: 18, color: Palette.white),
+                        ),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            spacing: 2,
+                            children: [
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                spacing: Spacing.xs,
+                                children: [
+                                  Flexible(child: AppText(n.title, variant: TextVariant.label, maxLines: 1, fontWeight: FontWeight.w700)),
+                                  AppText(formatNotificationTime(n.createdAt), variant: TextVariant.small, tone: TextTone.muted, fontWeight: FontWeight.w500, fontSize: 11),
+                                ],
+                              ),
+                              AppText(n.message == null || n.message!.isEmpty ? 'No description provided.' : n.message!, variant: TextVariant.caption, tone: TextTone.muted, maxLines: 2, style: const TextStyle(height: 17 / 14)),
+                            ],
+                          ),
+                        ),
+                        if (n.link != null && target != null)
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                            decoration: BoxDecoration(
+                              color: isDark ? const Color.fromRGBO(99, 102, 241, 0.2) : Palette.indigo[50],
+                              border: Border.all(color: isDark ? Palette.indigo[700]! : Palette.indigo[200]!),
+                              borderRadius: BorderRadius.circular(Radii.full),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              spacing: 2,
+                              children: [
+                                AppText('View', variant: TextVariant.small, color: indigoFg, fontWeight: FontWeight.w700, fontSize: 11),
+                                Icon(LucideIcons.chevronRight, size: 12, color: indigoFg),
+                              ],
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  // Unread indicator dot
+                  if (isUnread) Positioned(top: 6, left: 6, child: Container(width: 6, height: 6, decoration: BoxDecoration(color: Palette.indigo[500], shape: BoxShape.circle))),
+                ],
+              ),
+            );
+            if (target == null) return content;
+            return Tap(onTap: () => openWebPath(ref, n.link), semanticsLabel: 'View ${n.title}', child: content);
+          }(),
         if (remaining > 0)
           Padding(
             padding: const EdgeInsets.only(top: Spacing.xs),
             child: Tap(
-              onTap: canGrow ? () => visible.value += _pageSize : () => context.pushShared('notifications'),
+              onTap: () => visible.value += _pageSize,
               child: Container(
                 constraints: const BoxConstraints(minHeight: 46),
-                decoration: BoxDecoration(
-                  color: c.surface,
-                  border: Border.all(color: c.border),
-                  borderRadius: BorderRadius.circular(Radii.full),
-                ),
+                decoration: BoxDecoration(color: c.surface, border: Border.all(color: c.border), borderRadius: BorderRadius.circular(Radii.full)),
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.center,
                   spacing: Spacing.sm,
                   children: [
-                    Flexible(
-                      child: AppText(
-                        canGrow ? 'Show more notifications' : 'View all notifications',
-                        variant: TextVariant.label,
-                        fontWeight: FontWeight.w700,
-                        maxLines: 1,
-                      ),
-                    ),
+                    const AppText('Show more notifications', variant: TextVariant.label, fontWeight: FontWeight.w700),
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: isDark ? const Color.fromRGBO(99, 102, 241, 0.2) : Palette.indigo[100],
-                        borderRadius: BorderRadius.circular(Radii.full),
-                      ),
-                      child: AppText(
-                        '+$remaining',
-                        variant: TextVariant.small,
-                        color: isDark ? Palette.indigo[300]! : Palette.indigo[700]!,
-                        fontWeight: FontWeight.w700,
-                      ),
+                      decoration: BoxDecoration(color: isDark ? const Color.fromRGBO(99, 102, 241, 0.2) : Palette.indigo[100], borderRadius: BorderRadius.circular(Radii.full)),
+                      child: AppText('+$remaining', variant: TextVariant.small, color: indigoFg, fontWeight: FontWeight.w700),
                     ),
                   ],
                 ),

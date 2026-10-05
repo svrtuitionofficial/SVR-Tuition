@@ -5,7 +5,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:svr_tuition/lib/churn_risk.dart';
-import 'package:svr_tuition/lib/fee_summary.dart';
 import 'package:svr_tuition/models/batch.dart';
 import 'package:svr_tuition/models/enums.dart';
 import 'package:svr_tuition/models/payment.dart';
@@ -26,7 +25,7 @@ import 'package:svr_tuition/ui/ui.dart' show AppButton;
 const _long = 'Venkatasubramaniam Krishnamoorthy Iyengar';
 const _email = 'venkatasubramaniam.krishnamoorthy@example.com';
 
-const _sizes = [(size: Size(320, 568), scale: 1.6), (size: Size(360, 780), scale: 1.0), (size: Size(800, 1280), scale: 1.0)];
+const _sizes = [(size: Size(320, 568), scale: 1.6), (size: Size(360, 780), scale: 1.0), (size: Size(800, 1280), scale: 1.0), (size: Size(780, 360), scale: 1.0), (size: Size(1280, 800), scale: 1.0)];
 
 Future<void> _pump(WidgetTester tester, Widget child, ({Size size, double scale}) v) async {
   tester.view.physicalSize = v.size;
@@ -114,21 +113,6 @@ void main() {
         v,
       );
       expect(find.textContaining('GPay'), findsOneWidget);
-    });
-
-    testWidgets('fee month summary fits ${v.size.width}dp @${v.scale}x', (tester) async {
-      await _pump(
-        tester,
-        FeeMonthSummaryCard(
-          label: 'September 2026',
-          summary: const FeeMonthSummary(collectedPaise: 12345600, collectedCount: 82, awaitingPaise: 450000, awaitingCount: 3, dueStudents: 17),
-          canGoForward: false,
-          onPrev: _noop,
-          onNext: _noop,
-        ),
-        v,
-      );
-      expect(find.text('Still due'), findsOneWidget);
     });
 
     testWidgets('fee approval row fits ${v.size.width}dp @${v.scale}x', (tester) async {

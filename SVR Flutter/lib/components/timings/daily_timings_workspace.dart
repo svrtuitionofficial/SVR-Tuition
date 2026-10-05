@@ -99,20 +99,23 @@ class DailyTimingsWorkspace extends HookConsumerWidget {
     final monthEndIso = useMemoized(() => getEndOfMonthIST(DateTime(selectedYear, selectedMonth, 1)), [selectedYear, selectedMonth]);
     final batch = selectedBatchId.value;
 
+    // Flicking months fires overlapping fetches: only the latest one may write the grid.
+    final runId = useRef(0);
     final fetchMonthlyTimings = useCallback(() async {
+      final run = ++runId.value;
       loading.value = true;
       try {
         final base = supabase.from('tuition_timings').select().gte('date', monthStartIso).lte('date', monthEndIso);
         final query = batch != null ? base.eq('batch_id', batch) : base.isFilter('batch_id', null);
         final data = await query.order('date', ascending: true);
-        if (!context.mounted) return;
+        if (!context.mounted || run != runId.value) return;
         timings.value = data.map(TuitionTiming.fromJson).toList();
       } catch (err, st) {
         captureException(err, stack: st);
-        if (!context.mounted) return;
+        if (!context.mounted || run != runId.value) return;
         timings.value = const [];
       } finally {
-        if (context.mounted) loading.value = false;
+        if (context.mounted && run == runId.value) loading.value = false;
       }
     }, [monthStartIso, monthEndIso, batch]);
 
@@ -122,9 +125,7 @@ class DailyTimingsWorkspace extends HookConsumerWidget {
     }, [batches, preferBatchScope]);
 
     useEffect(() {
-      // The effect above may just have switched scope (first open with a batch default): this build's callback is
-      // for the old scope, so skip that throw-away read; the rebuild re-runs this effect for the new scope.
-      if (batch == selectedBatchId.value) fetchMonthlyTimings();
+      fetchMonthlyTimings();
       return null;
     }, [fetchMonthlyTimings]);
 
@@ -229,6 +230,7 @@ class DailyTimingsWorkspace extends HookConsumerWidget {
         existingTiming: existing ?? timingsMap[dateStr],
         onSave: (payload, bulk) => handleSaveTiming(payload, bulk, dateStr),
         onDelete: handleDeleteTiming,
+        allowCenterWide: !preferBatchScope,
       );
     }
 
@@ -460,7 +462,7 @@ class DailyTimingsWorkspace extends HookConsumerWidget {
                           style: textStyleFor(TextVariant.label, c).copyWith(color: amberFg),
                           children: [TextSpan(text: hasMorning ? formatTimeRange(t.morningStartTime, t.morningEndTime) : 'No morning session', style: textStyleFor(TextVariant.caption, c).copyWith(color: amberFg))],
                         )),
-                        if ((t?.morningNotes ?? '').isNotEmpty) Opacity(opacity: 0.8, child: AppText(t!.morningNotes!, variant: TextVariant.small, color: amberFg, maxLines: 1)),
+                        if ((t?.morningNotes ?? '').isNotEmpty) AppText(t!.morningNotes!, variant: TextVariant.small, color: amberFg.withValues(alpha: 0.8), maxLines: 1),
                       ],
                     ),
                   ),
@@ -480,7 +482,7 @@ class DailyTimingsWorkspace extends HookConsumerWidget {
                           style: textStyleFor(TextVariant.label, c).copyWith(color: indigoFg),
                           children: [TextSpan(text: hasEvening ? formatTimeRange(t.eveningStartTime, t.eveningEndTime) : 'No evening session', style: textStyleFor(TextVariant.caption, c).copyWith(color: indigoFg))],
                         )),
-                        if ((t?.eveningNotes ?? '').isNotEmpty) Opacity(opacity: 0.8, child: AppText(t!.eveningNotes!, variant: TextVariant.small, color: indigoFg, maxLines: 1)),
+                        if ((t?.eveningNotes ?? '').isNotEmpty) AppText(t!.eveningNotes!, variant: TextVariant.small, color: indigoFg.withValues(alpha: 0.8), maxLines: 1),
                       ],
                     ),
                   ),
@@ -493,7 +495,8 @@ class DailyTimingsWorkspace extends HookConsumerWidget {
     }
 
     final batchOptions = [
-      const SelectOption<String>(value: _center, label: '🏫 Center-Wide (General Daily Schedule)'),
+      // Tutors cannot write the centre-wide schedule (RLS), so they are not offered it.
+      if (!preferBatchScope || batches.isEmpty) const SelectOption<String>(value: _center, label: '🏫 Center-Wide (General Daily Schedule)'),
       for (final b in batches) SelectOption<String>(value: b.id, label: '📚 ${b.name} - ${b.subject}'),
     ];
 

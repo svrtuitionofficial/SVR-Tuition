@@ -11,6 +11,7 @@ import '../../lib/confirm.dart';
 import '../../shell/role_shell.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
+import 'components/paged_select.dart';
 
 typedef _Row = Map<String, dynamic>;
 
@@ -50,7 +51,7 @@ class AdminQuestionPapersScreen extends HookConsumerWidget {
         final results = await Future.wait<Object?>([
           api<Map<String, dynamic>?>('/api/admin/question-papers/assignments'),
           supabase.from('batches').select('id, name').eq('is_active', true).order('name'),
-          supabase.from('profiles').select('id, full_name, email').eq('role', 'student').eq('is_active', true).order('full_name'),
+          selectAll((f, t) => supabase.from('profiles').select('id, full_name, email').eq('role', 'student').eq('is_active', true).order('full_name').order('id').range(f, t)),
         ]);
         final assign = results[0] as Map<String, dynamic>?;
         if (assign?['error'] != null) throw Exception(assign!['error'].toString());
@@ -72,11 +73,21 @@ class AdminQuestionPapersScreen extends HookConsumerWidget {
       decode: (j) => _Data._rows(j),
     );
 
+    final syncing = useState(false);
+    // Asks Drive directly (the hook's refetch swallows errors into state) so the admin gets a real verdict.
     Future<void> syncDrive() async {
+      syncing.value = true;
       try {
-        await folders.refetch();
+        final res = await api<Map<String, dynamic>?>('/api/admin/drive/folders');
+        if (res?['error'] != null) throw Exception(res!['error'].toString());
+        final rows = _Data._rows(res?['folders']);
+        folders.setData((_) => rows);
+        toast.success('Drive synced', '${rows.length} folder${rows.length == 1 ? '' : 's'} available');
       } catch (e) {
-        toast.error(_msg(e, 'Failed to fetch Drive folders'));
+        toast.error('Drive sync failed', _msg(e, 'Could not reach Google Drive'));
+        await folders.refetch();
+      } finally {
+        if (context.mounted) syncing.value = false;
       }
     }
 
@@ -100,7 +111,7 @@ class AdminQuestionPapersScreen extends HookConsumerWidget {
         context,
         title: 'New Folder Assignment',
         scroll: false,
-        builder: (_) => _AssignSheet(folders: folders.data ?? const [], batches: data.data?.batches ?? const [], students: data.data?.students ?? const [], foldersError: foldersError),
+        builder: (_) => _AssignSheet(folders: folders.data ?? const [], batches: data.data?.batches ?? const [], students: data.data?.students ?? const [], foldersError: foldersError, existing: data.data?.assignments ?? const []),
       );
       if (created == true) await data.refetch();
     }
@@ -139,7 +150,7 @@ class AdminQuestionPapersScreen extends HookConsumerWidget {
                   variant: ButtonVariant.outline,
                   size: ButtonSize.sm,
                   onPressed: syncDrive,
-                  loading: folders.loading || folders.refreshing,
+                  loading: syncing.value || folders.loading || folders.refreshing,
                   icon: Icon(LucideIcons.refreshCw, size: 14, color: c.foreground),
                 ),
                 AppButton(
@@ -176,7 +187,7 @@ class AdminQuestionPapersScreen extends HookConsumerWidget {
               ),
             ),
             if (data.loading && d == null)
-              const LoadingState(label: 'Loading assignments...')
+              const SkeletonList(count: 3)
             else if (data.error != null && d == null)
               ErrorState(error: data.error, onRetry: data.refetch)
             else
@@ -278,7 +289,9 @@ class _AssignSheet extends HookConsumerWidget {
   final List<_Row> students;
   /// Why the Drive folder list is empty, when it failed to load.
   final String? foldersError;
-  const _AssignSheet({required this.folders, required this.batches, required this.students, this.foldersError});
+  /// Current assignments: a repeat of one of them is reported as "already assigned", not "created".
+  final List<_Row> existing;
+  const _AssignSheet({required this.folders, required this.batches, required this.students, this.foldersError, this.existing = const []});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -291,6 +304,12 @@ class _AssignSheet extends HookConsumerWidget {
     Future<void> assign() async {
       if (folderId.value.isEmpty || targetId.value.isEmpty) {
         toast.error('Please select both folder and target');
+        return;
+      }
+      final dup = existing.any((a) =>
+          _map(a['folder'])?['drive_folder_id'] == folderId.value && (targetType.value == 'batch' ? a['batch_id'] == targetId.value && a['student_id'] == null : a['student_id'] == targetId.value && a['batch_id'] == null));
+      if (dup) {
+        toast.info('Already assigned', 'This folder is already shared with that ${targetType.value}. Nothing changed.');
         return;
       }
       assigning.value = true;
@@ -306,13 +325,18 @@ class _AssignSheet extends HookConsumerWidget {
             'targetId': targetId.value,
           },
         );
-        toast.success('Assignment created successfully');
+        final folderName = (folder?['name'] as String?)?.isNotEmpty == true ? folder!['name'] as String : 'Folder';
+        final target = targetType.value == 'batch'
+            ? (batches.where((b) => b['id'] == targetId.value).firstOrNull?['name'] as String? ?? 'the batch')
+            : (students.where((s) => s['id'] == targetId.value).firstOrNull?['full_name'] as String? ?? 'the student');
+        toast.success('Folder assigned', '$folderName is now visible to $target');
         if (context.mounted) Navigator.of(context).pop(true);
       } catch (e) {
-        toast.error(_msg(e, 'Failed to create assignment'));
+        toast.error('Failed to create assignment', _msg(e, 'Unknown error'));
       } finally {
-        assigning.value = false;
+        if (context.mounted) assigning.value = false;
       }
+
     }
 
     final isBatch = targetType.value == 'batch';

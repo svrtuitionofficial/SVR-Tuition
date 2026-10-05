@@ -19,6 +19,7 @@ import 'device_tier.dart';
 import 'pool.dart';
 
 const _kSaveDir = 'svr:save-dir';
+const _idleTimeout = Duration(seconds: 45);
 
 class DownloadItem {
   final String url;
@@ -79,17 +80,6 @@ Future<File?> cachedFile(String url) async {
   }
 }
 
-/// The per-URL cache folder [cachedFile] reads from (may not exist yet).
-Future<Directory> cacheDirFor(String url) => _cacheDir(url);
-
-/// Drop the cached copy of [url] (its whole per-URL folder). Missing is fine.
-Future<void> deleteCached(String url) async {
-  try {
-    final dir = await _cacheDir(url);
-    if (dir.existsSync()) await dir.delete(recursive: true);
-  } catch (_) {}
-}
-
 /// Download into the persistent cache (Bearer auth on our backend). Reuses an existing copy unless `force`.
 Future<File> downloadToCache(
   DownloadItem item, {
@@ -126,7 +116,9 @@ Future<File> downloadToCache(
     final total = res.contentLength ?? 0;
     var written = 0;
     sink = target.openWrite();
-    await for (final chunk in res.stream) {
+    // Idle timeout between chunks: a stalled connection fails (and drops the partial file) instead of spinning
+    // forever; a slow-but-moving download on 2G is never cut off.
+    await for (final chunk in res.stream.timeout(_idleTimeout, onTimeout: (s) => s.addError(TimeoutException('Download stalled — no data for ${_idleTimeout.inSeconds}s. Check the connection and try again.', _idleTimeout)))) {
       if (signal?.aborted == true) throw Exception('Aborted');
       sink.add(chunk);
       written += chunk.length;

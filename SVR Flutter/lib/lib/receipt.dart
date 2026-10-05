@@ -1,9 +1,17 @@
-/// Pure receipt helpers from RN `components/payments/ReceiptSheet.tsx` (the sheet widget lives in components/).
+/// Fee receipts: pure helpers from RN `components/payments/ReceiptSheet.tsx` plus the branded receipt PDF
+/// (package:pdf widgets, built on a background isolate — no HTML conversion, so nothing can hang a WebView).
 library;
 
+import 'dart:isolate';
+import 'dart:typed_data';
+
 import 'package:intl/intl.dart';
+import 'package:pdf/pdf.dart';
+import 'package:pdf/widgets.dart' as pw;
 
 import 'date_utils.dart';
+import 'payment_status.dart';
+import 'pdf_brand.dart';
 
 class ReceiptData {
   final String receiptNumber;
@@ -41,6 +49,68 @@ class ReceiptData {
   });
 }
 
+/// Receipt number for a payment: its server `reference_id` (SVR1727…) when it has one, else a stable short id from
+/// the row id (`SVR-1A2B3C4D`), so the same payment always prints the same number. A UUID reference (the app's
+/// idempotency key) is shortened the same way.
+String receiptNumberFor({required String id, String? referenceId}) {
+  String short(String uuid) {
+    final hex = uuid.replaceAll('-', '');
+    return 'SVR-${(hex.length > 8 ? hex.substring(0, 8) : hex).toUpperCase()}';
+  }
+
+  final ref = (referenceId ?? '').trim();
+  if (ref.isEmpty) return short(id);
+  return RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-').hasMatch(ref) ? short(ref) : ref.toUpperCase();
+}
+
+const _ones = [
+  '',
+  'One',
+  'Two',
+  'Three',
+  'Four',
+  'Five',
+  'Six',
+  'Seven',
+  'Eight',
+  'Nine',
+  'Ten',
+  'Eleven',
+  'Twelve',
+  'Thirteen',
+  'Fourteen',
+  'Fifteen',
+  'Sixteen',
+  'Seventeen',
+  'Eighteen',
+  'Nineteen',
+];
+const _tens = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
+String _two(int n) => n < 20 ? _ones[n] : '${_tens[n ~/ 10]}${n % 10 > 0 ? ' ${_ones[n % 10]}' : ''}';
+String _three(int n) => n >= 100 ? '${_ones[n ~/ 100]} Hundred${n % 100 > 0 ? ' ${_two(n % 100)}' : ''}' : _two(n);
+
+/// Indian numbering in words: 1,25,000 → "One Lakh Twenty Five Thousand".
+String indianNumberWords(int n) {
+  if (n == 0) return 'Zero';
+  final parts = <String>[];
+  final crore = n ~/ 10000000;
+  final lakh = n % 10000000 ~/ 100000;
+  final thousand = n % 100000 ~/ 1000;
+  final rest = n % 1000;
+  if (crore > 0) parts.add('${indianNumberWords(crore)} Crore');
+  if (lakh > 0) parts.add('${_two(lakh)} Lakh');
+  if (thousand > 0) parts.add('${_two(thousand)} Thousand');
+  if (rest > 0) parts.add(_three(rest));
+  return parts.join(' ');
+}
+
+/// "Rupees One Thousand Five Hundred and Fifty Paise Only" (the line every Indian fee receipt carries).
+String amountInWords(int paise) {
+  final p = paise.abs();
+  final rupees = p ~/ 100, rest = p % 100;
+  return 'Rupees ${indianNumberWords(rupees)}${rest > 0 ? ' and ${_two(rest)} Paise' : ''} Only';
+}
+
 String formatAmount(int amountPaise) => 'INR ${formatIndianNumber(amountPaise / 100, minFractionDigits: 2, maxFractionDigits: 2)}';
 
 /// "15 Jan 2024, 10:05 am" (device-local, en-IN style)
@@ -56,248 +126,262 @@ String formatReceiptDate(String? dateValue) {
 }
 
 String getBillingPeriod(int? month, int? year) {
-  if (month == null || month == 0 || year == null || year == 0) return 'Tuition Fee';
+  if (month == null || month < 1 || month > 12 || year == null || year == 0) return 'Tuition Fee';
   return '${DateFormat('MMMM').format(DateTime(year, month, 1))} $year';
 }
 
+bool _isOnline(String? m) => m != null && m.isNotEmpty && m.toLowerCase() != 'cash' && m.toLowerCase() != 'offline';
+
 String buildReceiptText(ReceiptData r) {
-  final isOnline = r.paymentMethod != null && r.paymentMethod!.isNotEmpty && r.paymentMethod!.toLowerCase() != 'cash';
   final rupees = formatIndianNumber(r.amountPaise / 100);
+  final status = (normalizePaymentStatus(r.paymentStatus) ?? r.paymentStatus).toUpperCase();
   return [
     '========================================',
-    '       SVR TUITION ACADEMY              ',
+    '       SVR TUITION                      ',
     '          FEE RECEIPT                   ',
     '========================================',
-    'Receipt ID   : ${r.receiptNumber}',
+    'Receipt No.  : ${r.receiptNumber}',
     'Date & Time  : ${formatReceiptDate(r.paidAt ?? r.createdAt)}',
     'Student Name : ${r.studentName}',
     'Billing Month: ${getBillingPeriod(r.month, r.year)}',
     'Amount Paid  : ₹$rupees (${formatAmount(r.amountPaise)})',
-    'Payment Mode : ${(r.paymentMethod ?? 'UPI').toUpperCase()}',
-    if (isOnline && r.transactionId != null && r.transactionId!.isNotEmpty) 'Transaction  : ${r.transactionId}',
-    'Status       : PAID ✓',
+    'In words     : ${amountInWords(r.amountPaise)}',
+    'Payment Mode : ${paymentMethodLabel(r.paymentMethod)}',
+    if (_isOnline(r.paymentMethod) && r.transactionId != null && r.transactionId!.isNotEmpty) 'UTR / Txn ID : ${r.transactionId}',
+    'Status       : $status${status == 'PAID' ? ' ✓' : ''}',
     '========================================',
-    'Computer-Generated Receipt',
+    'Computer-generated receipt',
     'Thank you for your payment.',
   ].join('\n');
 }
 
-String buildReceiptHtml(ReceiptData r) {
-  final rupees = formatIndianNumber(r.amountPaise / 100, minFractionDigits: 2, maxFractionDigits: 2);
-  final isOnline = r.paymentMethod != null && r.paymentMethod!.isNotEmpty && r.paymentMethod!.toLowerCase() != 'cash';
-  final billingMonth = getBillingPeriod(r.month, r.year);
-  final paidDate = formatReceiptDate(r.paidAt ?? r.createdAt);
-  final method = (r.paymentMethod == null || r.paymentMethod!.isEmpty ? 'UPI' : r.paymentMethod!).toUpperCase();
-  final txn = (r.transactionId == null || r.transactionId!.isEmpty) ? 'N/A' : r.transactionId!;
+/// The branded A4 receipt as PDF bytes. Loads the logo / fonts here, then lays out and encodes the document on a
+/// background isolate so the viewer's spinner never freezes on a low-end phone.
+Future<Uint8List> receiptPdfBytes(ReceiptData r, {DateTime? issuedAt}) async {
+  final assets = await loadPdfAssets();
+  final issued = issuedAt ?? DateTime.now();
+  return Isolate.run(() => buildReceiptPdf(r, assets, issuedAt: issued));
+}
 
-  return '''
+PdfColor _statusColor(String? s) => switch (s) {
+  'paid' => Brand.good,
+  'pending' => Brand.warn,
+  'failed' => Brand.bad,
+  _ => Brand.info,
+};
 
-<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="utf-8" />
-  <title>Receipt ${r.receiptNumber}</title>
-  <style>
-    body {
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-      color: #0f172a;
-      margin: 0;
-      padding: 36px 32px;
-      background: #ffffff;
-      font-size: 14px;
-      line-height: 1.5;
-    }
-    .header {
-      border-bottom: 2px solid #0f172a;
-      padding-bottom: 16px;
-      margin-bottom: 24px;
-      display: flex;
-      justify-content: space-between;
-      align-items: flex-start;
-    }
-    .brand-title {
-      font-size: 22px;
-      font-weight: 800;
-      color: #0f172a;
-      letter-spacing: 0.5px;
-      margin: 0;
-    }
-    .brand-sub {
-      font-size: 12px;
-      color: #64748b;
-      margin-top: 2px;
-    }
-    .voucher-title {
-      text-align: right;
-    }
-    .voucher-title h2 {
-      margin: 0;
-      font-size: 18px;
-      font-weight: 700;
-      color: #2563eb;
-    }
-    .voucher-no {
-      font-family: monospace;
-      font-size: 13px;
-      font-weight: 700;
-      color: #334155;
-      margin-top: 4px;
-    }
-    .grid {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 16px;
-      margin-bottom: 28px;
-    }
-    .card {
-      border: 1px solid #e2e8f0;
-      border-radius: 8px;
-      padding: 12px 14px;
-      background: #f8fafc;
-    }
-    .label {
-      font-size: 11px;
-      text-transform: uppercase;
-      color: #64748b;
-      font-weight: 700;
-      letter-spacing: 0.5px;
-      margin-bottom: 2px;
-    }
-    .val {
-      font-size: 14px;
-      font-weight: 700;
-      color: #0f172a;
-    }
-    .subval {
-      font-size: 12px;
-      color: #64748b;
-    }
-    table {
-      width: 100%;
-      border-collapse: collapse;
-      margin-bottom: 28px;
-    }
-    th {
-      background: #f1f5f9;
-      color: #334155;
-      font-weight: 700;
-      font-size: 12px;
-      text-transform: uppercase;
-      letter-spacing: 0.5px;
-      padding: 10px 14px;
-      text-align: left;
-      border-top: 1px solid #cbd5e1;
-      border-bottom: 1px solid #cbd5e1;
-    }
-    td {
-      padding: 12px 14px;
-      border-bottom: 1px solid #e2e8f0;
-      font-size: 13px;
-    }
-    .total-row {
-      font-weight: 800;
-      background: #f8fafc;
-    }
-    .total-row td {
-      border-top: 2px solid #0f172a;
-      border-bottom: 2px solid #0f172a;
-      font-size: 15px;
-    }
-    .footer {
-      margin-top: 36px;
-      border-top: 1px solid #e2e8f0;
-      padding-top: 16px;
-      display: flex;
-      justify-content: space-between;
-      align-items: flex-end;
-    }
-    .footer-note {
-      font-size: 11px;
-      color: #64748b;
-      max-width: 360px;
-    }
-    .sign-box {
-      text-align: right;
-    }
-    .sign-line {
-      font-weight: 700;
-      font-size: 12px;
-      color: #0f172a;
-    }
-    .sign-desk {
-      font-size: 11px;
-      color: #64748b;
-    }
-  </style>
-</head>
-<body>
-  <div class="header">
-    <div>
-      <h1 class="brand-title">SVR TUITION ACADEMY</h1>
-      <div class="brand-sub">Academic Mentorship & Board Coaching</div>
-    </div>
-    <div class="voucher-title">
-      <h2>FEE RECEIPT</h2>
-      <div class="voucher-no">ID: ${r.receiptNumber}</div>
-    </div>
-  </div>
+/// Lays out the receipt (pure: safe inside `Isolate.run`, testable without a device).
+Future<Uint8List> buildReceiptPdf(ReceiptData r, PdfAssets assets, {DateTime? issuedAt}) {
+  final k = PdfKit(assets);
+  final status = normalizePaymentStatus(r.paymentStatus);
+  final statusLabel = (status ?? (r.paymentStatus.isEmpty ? 'unknown' : r.paymentStatus)).toUpperCase();
+  final period = getBillingPeriod(r.month, r.year);
+  final online = _isOnline(r.paymentMethod);
+  final hasUtr = r.transactionId != null && r.transactionId!.trim().isNotEmpty;
+  final issued = DateFormat('d MMM y').format(issuedAt ?? DateTime.now());
+  final desc = (r.description ?? '').trim();
+  final doc = pw.Document(
+    title: k.t('SVR Tuition fee receipt ${r.receiptNumber}'),
+    author: 'SVR Tuition',
+    creator: 'SVR Tuition',
+    subject: k.t('Fee receipt · ${r.studentName} · $period'),
+  );
 
-  <div class="grid">
-    <div class="card">
-      <div class="label">Student Name</div>
-      <div class="val">${r.studentName}</div>
-      ${r.studentEmail != null && r.studentEmail!.isNotEmpty ? '<div class="subval">${r.studentEmail}</div>' : ''}
-    </div>
-    <div class="card">
-      <div class="label">Payment Date & Time</div>
-      <div class="val">$paidDate</div>
-      <div class="subval">Timestamp</div>
-    </div>
-    <div class="card">
-      <div class="label">Payment Mode</div>
-      <div class="val">$method</div>
-      ${isOnline ? '<div class="subval">Online Banking / UPI</div>' : ''}
-    </div>
-    <div class="card">
-      <div class="label">Transaction / UTR Reference</div>
-      <div class="val" style="font-family: monospace;">$txn</div>
-      <div class="subval">Status: Paid</div>
-    </div>
-  </div>
+  pw.Widget pair(pw.Widget a, pw.Widget b) => pw.Padding(
+    padding: const pw.EdgeInsets.only(bottom: 8),
+    child: pw.Row(
+      crossAxisAlignment: pw.CrossAxisAlignment.start,
+      children: [
+        pw.Expanded(child: a),
+        pw.SizedBox(width: 8),
+        pw.Expanded(child: b),
+      ],
+    ),
+  );
 
-  <table>
-    <thead>
-      <tr>
-        <th>Fee Particulars</th>
-        <th style="text-align: center;">Billing Month</th>
-        <th style="text-align: right;">Amount (INR)</th>
-      </tr>
-    </thead>
-    <tbody>
-      <tr>
-        <td>
-          <strong>Tuition & Academic Mentoring</strong>
-        </td>
-        <td style="text-align: center;">$billingMonth</td>
-        <td style="text-align: right; font-weight: 700;">₹$rupees</td>
-      </tr>
-      <tr class="total-row">
-        <td colspan="2">Amount Paid</td>
-        <td style="text-align: right; color: #047857;">₹$rupees</td>
-      </tr>
-    </tbody>
-  </table>
+  pw.Widget cell(String s, {bool head = false, bool bold = false, pw.TextAlign align = pw.TextAlign.left, PdfColor? color}) => pw.Padding(
+    padding: const pw.EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+    child: k.text(s, head ? 8 : 10, color: color ?? (head ? Brand.gold : Brand.ink), bold: head || bold, letterSpacing: head ? 0.6 : null, align: align),
+  );
 
-  <div class="footer">
-    <div class="footer-note">
-      This is a system-generated tuition fee receipt from SVR Tuition Academy. Valid for academic records.
-    </div>
-    <div class="sign-box">
-      <div class="sign-line">Accounts Desk</div>
-      <div class="sign-desk">SVR Tuition Academy</div>
-    </div>
-  </div>
-</body>
-</html>
-  ''';
+  int? firstPage;
+  doc.addPage(
+    pw.MultiPage(
+      pageTheme: k.pageTheme(),
+      header: (ctx) {
+        firstPage ??= ctx.pageNumber;
+        return ctx.pageNumber == firstPage
+            ? k.headerBand(
+                subtitle: 'Fee Receipt',
+                tagline: 'Tuition & Academic Mentorship',
+                rightTitle: 'RECEIPT',
+                rightLines: ['No. ${r.receiptNumber}', 'Issued $issued'],
+              )
+            : k.slimBand('Receipt ${r.receiptNumber}');
+      },
+      footer: (ctx) => k.footer(ctx, 'SVR Tuition · Receipt ${r.receiptNumber} · valid without signature'),
+      build: (ctx) => [
+        pw.SizedBox(height: 18),
+        k.body(
+          pw.Row(
+            crossAxisAlignment: pw.CrossAxisAlignment.start,
+            children: [
+              pw.Expanded(
+                child: pw.Column(
+                  crossAxisAlignment: pw.CrossAxisAlignment.start,
+                  children: [
+                    k.text('RECEIVED FROM', 7.5, color: Brand.muted, bold: true, letterSpacing: 0.8),
+                    pw.SizedBox(height: 3),
+                    k.text(r.studentName, 16, bold: true, maxLines: 2),
+                    if ((r.studentEmail ?? '').isNotEmpty) ...[pw.SizedBox(height: 2), k.text(r.studentEmail!, 9, color: Brand.muted)],
+                  ],
+                ),
+              ),
+              k.pill(statusLabel, _statusColor(status)),
+            ],
+          ),
+        ),
+        pw.SizedBox(height: 12),
+        k.body(
+          k.card(
+            pw.Row(
+              crossAxisAlignment: pw.CrossAxisAlignment.end,
+              children: [
+                pw.Expanded(
+                  child: pw.Column(
+                    crossAxisAlignment: pw.CrossAxisAlignment.start,
+                    children: [
+                      k.text(status == 'paid' ? 'AMOUNT RECEIVED' : 'AMOUNT', 7.5, color: Brand.muted, bold: true, letterSpacing: 0.8),
+                      pw.SizedBox(height: 4),
+                      k.text(k.money(r.amountPaise, decimals: true), 26, bold: true),
+                      pw.SizedBox(height: 4),
+                      k.text(amountInWords(r.amountPaise), 9, color: Brand.body),
+                    ],
+                  ),
+                ),
+                pw.SizedBox(width: 12),
+                pw.Column(
+                  crossAxisAlignment: pw.CrossAxisAlignment.end,
+                  children: [
+                    k.text('FEE PERIOD', 7.5, color: Brand.muted, bold: true, letterSpacing: 0.8),
+                    pw.SizedBox(height: 4),
+                    k.text(period, 14, bold: true, align: pw.TextAlign.right),
+                  ],
+                ),
+              ],
+            ),
+            fill: Brand.goldSoft,
+            border: Brand.goldLight,
+            padding: const pw.EdgeInsets.all(14),
+          ),
+        ),
+        k.body(k.heading('Payment details')),
+        k.body(
+          pw.Column(
+            children: [
+              pair(
+                k.tile('Paid on', formatReceiptDate(r.paidAt ?? r.createdAt)),
+                k.tile('Payment mode', paymentMethodLabel(r.paymentMethod), sub: online ? 'UPI / bank transfer' : 'Received at the desk'),
+              ),
+              pair(
+                k.tile('UTR / Transaction ID', hasUtr ? r.transactionId!.trim() : (online ? 'Not provided' : 'Not applicable (cash)')),
+                k.tile('Receipt no.', r.receiptNumber, sub: (r.payerName ?? '').isNotEmpty ? 'Paid by ${r.payerName}' : null),
+              ),
+            ],
+          ),
+        ),
+        k.body(k.heading('Particulars')),
+        k.body(
+          pw.Container(
+            decoration: pw.BoxDecoration(
+              borderRadius: pw.BorderRadius.circular(8),
+              border: pw.Border.all(color: Brand.line, width: 0.8),
+            ),
+            child: pw.ClipRRect(
+              horizontalRadius: 8,
+              verticalRadius: 8,
+              child: pw.Table(
+                columnWidths: const {0: pw.FixedColumnWidth(28), 1: pw.FlexColumnWidth(3), 2: pw.FlexColumnWidth(1.6), 3: pw.FlexColumnWidth(1.6)},
+                children: [
+                  pw.TableRow(
+                    decoration: const pw.BoxDecoration(color: Brand.black),
+                    children: [
+                      cell('#', head: true),
+                      cell('PARTICULARS', head: true),
+                      cell('FEE MONTH', head: true),
+                      cell('AMOUNT', head: true, align: pw.TextAlign.right),
+                    ],
+                  ),
+                  pw.TableRow(
+                    verticalAlignment: pw.TableCellVerticalAlignment.middle,
+                    children: [
+                      cell('1'),
+                      pw.Padding(
+                        padding: const pw.EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+                        child: pw.Column(
+                          crossAxisAlignment: pw.CrossAxisAlignment.start,
+                          children: [
+                            k.text('Tuition & academic mentoring', 10, bold: true),
+                            if (desc.isNotEmpty && desc.toLowerCase() != 'tuition fee') ...[
+                              pw.SizedBox(height: 2),
+                              k.text(desc, 8, color: Brand.muted, maxLines: 3),
+                            ],
+                          ],
+                        ),
+                      ),
+                      cell(period),
+                      cell(k.money(r.amountPaise, decimals: true), align: pw.TextAlign.right),
+                    ],
+                  ),
+                  pw.TableRow(
+                    decoration: const pw.BoxDecoration(
+                      color: Brand.goldSoft,
+                      border: pw.Border(top: pw.BorderSide(color: Brand.gold, width: 1)),
+                    ),
+                    children: [
+                      cell(''),
+                      cell(status == 'paid' ? 'Total received' : 'Total', bold: true),
+                      cell(''),
+                      cell(k.money(r.amountPaise, decimals: true), bold: true, align: pw.TextAlign.right, color: status == 'paid' ? Brand.good : Brand.ink),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        pw.SizedBox(height: 26),
+        k.body(
+          pw.Row(
+            crossAxisAlignment: pw.CrossAxisAlignment.end,
+            children: [
+              pw.Expanded(
+                child: k.text(
+                  status == 'paid'
+                      ? 'Received with thanks. This receipt confirms the fee for $period. Please keep it for your records.'
+                      : 'This payment is $statusLabel. It is not a confirmation of fee received.',
+                  8.5,
+                  color: Brand.body,
+                ),
+              ),
+              pw.SizedBox(width: 24),
+              pw.SizedBox(
+                width: 150,
+                child: pw.Column(
+                  crossAxisAlignment: pw.CrossAxisAlignment.center,
+                  children: [
+                    pw.Container(height: 0.8, color: Brand.ink),
+                    pw.SizedBox(height: 4),
+                    k.text('Accounts Desk', 9, bold: true),
+                    k.text('SVR Tuition', 8, color: Brand.muted),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    ),
+  );
+  return doc.save();
 }

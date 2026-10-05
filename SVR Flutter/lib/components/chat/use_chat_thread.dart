@@ -66,9 +66,6 @@ class ChatThread {
   void update(List<ChatMessage> Function(List<ChatMessage> prev) fn) => _messages.value = fn(_messages.value);
 }
 
-/// PostgREST `or` filter for both directions of one 1:1 conversation.
-String chatPairFilter(String me, String peerId) => 'and(sender_id.eq.$me,receiver_id.eq.$peerId),and(sender_id.eq.$peerId,receiver_id.eq.$me)';
-
 int _ms(ChatMessage m) => DateTime.tryParse(m.createdAt)?.millisecondsSinceEpoch ?? 0;
 
 /// Loading, paging and caching for one 1:1 conversation. Realtime and sending stay with the screen;
@@ -85,10 +82,12 @@ ChatThread useChatThread(String me, String peerId, {required void Function(List<
   onErrorRef.value = onError;
   final context = useContext();
 
+  String pairFilter() => 'and(sender_id.eq.$me,receiver_id.eq.$peerId),and(sender_id.eq.$peerId,receiver_id.eq.$me)';
+
   final reload = useCallback(() async {
     try {
       // '*' so deleted_at (delete for everyone) is picked up when present without failing where it is absent.
-      final rows = await supabase.from('messages').select('*').or(chatPairFilter(me, peerId)).order('created_at', ascending: false).limit(kChatPage);
+      final rows = await supabase.from('messages').select('*').or(pairFilter()).order('created_at', ascending: false).limit(kChatPage);
       if (!context.mounted) return;
       final fresh = [for (final r in rows.reversed) ChatMessage.fromJson(r)];
       final ids = {for (final m in fresh) m.id};
@@ -117,7 +116,7 @@ ChatThread useChatThread(String me, String peerId, {required void Function(List<
     if (oldest == null) return;
     loadingOlder.value = true;
     try {
-      final rows = await supabase.from('messages').select('*').or(chatPairFilter(me, peerId)).lt('created_at', oldest.createdAt).order('created_at', ascending: false).limit(kChatPage);
+      final rows = await supabase.from('messages').select('*').or(pairFilter()).lt('created_at', oldest.createdAt).order('created_at', ascending: false).limit(kChatPage);
       if (!context.mounted) return;
       if (rows.length < kChatPage) hasMore.value = false;
       final known = {for (final m in messages.value) m.id};
@@ -154,65 +153,4 @@ ChatThread useChatThread(String me, String peerId, {required void Function(List<
   }, [messages.value]);
 
   return ChatThread(messages, loading: loading.value, loadingOlder: loadingOlder.value, hasMore: hasMore.value, reload: reload, loadOlder: loadOlder);
-}
-
-/// Apply realtime row patches (ticks, delete-for-everyone) in one pass; returns [prev] itself when no loaded
-/// message changed, so the thread does not rebuild for another conversation's receipts.
-List<ChatMessage> patchMessages(List<ChatMessage> prev, Map<String, Map<String, dynamic>> rowsById) {
-  if (rowsById.isEmpty) return prev;
-  var changed = false;
-  final next = [
-    for (final m in prev)
-      if (rowsById[m.id] case final row?)
-        () {
-          final n = applyMessageUpdate(m, row);
-          if (!identical(n, m)) changed = true;
-          return n;
-        }()
-      else
-        m,
-  ];
-  return changed ? next : prev;
-}
-
-/// Realtime UPDATE rows for [thread], coalesced: the peer opening the chat stamps a whole page read, which
-/// replicates as one event per row — they land as a single list update after [window].
-void Function(Map<String, dynamic> row) useMessagePatcher(ChatThread thread, {Duration window = const Duration(milliseconds: 150)}) {
-  final threadRef = useRef(thread);
-  threadRef.value = thread;
-  final pending = useRef(<String, Map<String, dynamic>>{});
-  final timer = useRef<Timer?>(null);
-  useEffect(() => () => timer.value?.cancel(), const []);
-  return useCallback((Map<String, dynamic> row) {
-    final id = (row['id'] ?? '').toString();
-    if (id.isEmpty) return;
-    pending.value[id] = row;
-    timer.value ??= Timer(window, () {
-      timer.value = null;
-      final rows = Map.of(pending.value);
-      pending.value.clear();
-      threadRef.value.update((prev) => patchMessages(prev, rows));
-    });
-  }, const []);
-}
-
-/// [fn] at most once per [delay] burst (e.g. delivered/read stamps for a flurry of incoming messages). A call
-/// still pending when the screen closes runs immediately instead of being lost.
-VoidCallback useCoalesced(VoidCallback fn, {Duration delay = const Duration(milliseconds: 700)}) {
-  final fnRef = useRef(fn);
-  fnRef.value = fn;
-  final timer = useRef<Timer?>(null);
-  useEffect(
-    () => () {
-      if (timer.value?.isActive ?? false) {
-        timer.value!.cancel();
-        fnRef.value();
-      }
-    },
-    const [],
-  );
-  return useCallback(() {
-    timer.value?.cancel();
-    timer.value = Timer(delay, () => fnRef.value());
-  }, const []);
 }

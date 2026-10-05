@@ -76,7 +76,7 @@ class Reveal extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final perf = ref.watch(perfProvider.select((p) => (motionScale: p.motionScale, lite: p.level == PerfLevel.lite)));
+    final perf = ref.watch(perfProvider.select((p) => (motionScale: p.motionScale)));
     final repeat = useMemoized(() => once != null && _alreadyRevealed(once!));
     final instant = useReducedMotion() || repeat || perf.motionScale == 0;
     int scaled(int base) => (base * perf.motionScale).round();
@@ -107,13 +107,13 @@ class Reveal extends HookConsumerWidget {
       RevealDirection.right => Offset(-from * (1 - t), 0),
       RevealDirection.none => Offset.zero,
     };
-    final moved = Transform.translate(
-      offset: offset,
-      child: Transform.scale(scale: scale, child: kept),
+    return Opacity(
+      opacity: t.clamp(0, 1),
+      child: Transform.translate(
+        offset: offset,
+        child: Transform.scale(scale: scale, child: kept),
+      ),
     );
-    // Lite: slide and settle only. A fade is an offscreen layer for the whole card on every frame of the
-    // entrance, the one thing a Mali-400 class GPU cannot afford; a transform is free.
-    return perf.lite ? moved : Opacity(opacity: t.clamp(0, 1), child: moved);
   }
 }
 
@@ -186,7 +186,7 @@ class Tap extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final perf = ref.watch(perfProvider.select((p) => (motionScale: p.motionScale, ripples: p.ripples, haptics: p.haptics, lite: p.level == PerfLevel.lite)));
+    final perf = ref.watch(perfProvider.select((p) => (motionScale: p.motionScale, ripples: p.ripples, haptics: p.haptics)));
     final reduced = useReducedMotion() || perf.motionScale == 0;
     final pressed = useState(false);
     final active = enabled && onTap != null;
@@ -202,8 +202,7 @@ class Tap extends HookConsumerWidget {
       duration: const Duration(milliseconds: 140),
       curve: Curves.easeOut,
       child: AnimatedOpacity(
-        // Lite: the press is the scale alone (no opacity layer over the pressed row).
-        opacity: down && !perf.lite ? 0.92 : 1,
+        opacity: down ? 0.92 : 1,
         duration: const Duration(milliseconds: 140),
         child: ink
             ? Material(

@@ -1,7 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:go_router/go_router.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
-import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../auth/auth_provider.dart';
 import '../../components/calendar/calendar_agenda.dart';
@@ -10,7 +8,6 @@ import '../../hooks/use_async_data.dart';
 import '../../lib/calendar_events.dart';
 import '../../lib/date_utils.dart';
 import '../../shell/role_shell.dart';
-import '../../theme/theme.dart';
 import '../../ui/ui.dart';
 import '../../lib/my_batches.dart';
 
@@ -42,15 +39,10 @@ Future<List<CalendarEventItem>> _loadEvents(String uid) async {
     batchIds.isNotEmpty ? supabase.from('batches').select('id, name, subject, schedule').inFilter('id', batchIds).eq('is_active', true) : none(),
     batchIds.isNotEmpty ? supabase.from('exams').select('id, name, description, batch_id, category, exam_date, start_time, end_time').inFilter('batch_id', batchIds).gte('exam_date', today).order('exam_date', ascending: true) : none(),
     batchIds.isNotEmpty ? supabase.from('homework').select('id, title, description, due_date, batch_id').inFilter('batch_id', batchIds).not('due_date', 'is', null).gte('due_date', today).order('due_date', ascending: true) : none(),
-    // Batch papers and personal papers in one request (it used to be two, merged and de-duplicated here).
-    supabase
-        .from('test_papers')
-        .select('id, title, description, test_date, batch_id')
-        .or('student_id.eq.$uid${batchIds.isEmpty ? '' : ',batch_id.in.(${batchIds.join(',')})'}')
-        .gte('test_date', today)
-        .order('test_date', ascending: true),
+    batchIds.isNotEmpty ? supabase.from('test_papers').select('id, title, description, test_date, batch_id').inFilter('batch_id', batchIds).gte('test_date', today).order('test_date', ascending: true) : none(),
+    supabase.from('test_papers').select('id, title, description, test_date, batch_id').eq('student_id', uid).gte('test_date', today).order('test_date', ascending: true),
   ]);
-  final [batches, exams, homework, papers] = results;
+  final [batches, exams, homework, batchPapers, ownPapers] = results;
   final batchList = batches.map((b) => BatchScheduleLike(id: b['id'].toString(), name: (b['name'] ?? '').toString(), subject: b['subject'] as String?, schedule: b['schedule'])).toList();
   final bn = {for (final b in batchList) b.id: b.name};
   final events = buildBatchScheduleEvents(batchList, daysAhead: 45, category: 'Class');
@@ -77,8 +69,11 @@ Future<List<CalendarEventItem>> _loadEvents(String uid) async {
       category: 'Homework',
     ));
   }
-  for (final p in papers) {
+  final seen = <String>{};
+  for (final p in [...batchPapers, ...ownPapers]) {
     final id = p['id'].toString();
+    if (seen.contains(id)) continue;
+    seen.add(id);
     final start = combineDateAndTime(p['test_date'].toString(), '08:00');
     final batchId = p['batch_id'] as String?;
     events.add(CalendarEventItem(
@@ -90,9 +85,7 @@ Future<List<CalendarEventItem>> _loadEvents(String uid) async {
       category: 'Test Paper',
     ));
   }
-  // Each start is parsed once, not twice per comparison.
-  final at = {for (final e in events) e.id: _ms(e.start)};
-  events.sort((a, b) => at[a.id]!.compareTo(at[b.id]!));
+  events.sort((a, b) => _ms(a.start).compareTo(_ms(b.start)));
   return events;
 }
 
@@ -114,67 +107,17 @@ class StudentCalendarScreen extends HookConsumerWidget {
       body: AppScreen(
         onRefresh: res.refresh,
         refreshing: res.refreshing,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          spacing: Spacing.md,
-          children: [
-            Reveal(
-              child: CalendarAgenda(
-                title: 'Academic Calendar',
-                subtitle: 'Track classes, exams, homework deadlines, and test papers',
-                events: res.data ?? const [],
-                fileName: 'student-calendar',
-                loading: res.loading,
-                error: res.error,
-                onRetry: res.refetch,
-              ),
-            ),
-            // Guided next step under the agenda's own empty state.
-            if (!res.loading && res.error == null && (res.data?.isEmpty ?? false)) const _CalendarEmptyNextSteps(),
-          ],
+        child: Reveal(
+          child: CalendarAgenda(
+            title: 'Academic Calendar',
+            subtitle: 'Track classes, exams, homework deadlines, and test papers',
+            events: res.data ?? const [],
+            fileName: 'student-calendar',
+            loading: res.loading,
+            error: res.error,
+            onRetry: res.refetch,
+          ),
         ),
-      ),
-    );
-  }
-}
-
-class _CalendarEmptyNextSteps extends ConsumerWidget {
-  const _CalendarEmptyNextSteps();
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final c = ref.watch(colorsProvider);
-    return AppCard(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        spacing: Spacing.sm,
-        children: [
-          const AppText('Nothing scheduled yet', variant: TextVariant.subheading, fontWeight: FontWeight.w700),
-          const AppText(
-            'Classes, exams and homework deadlines from your batches appear here once they are scheduled. Until then, practise with a quiz.',
-            variant: TextVariant.caption,
-            tone: TextTone.muted,
-          ),
-          Wrap(
-            spacing: Spacing.sm,
-            runSpacing: Spacing.sm,
-            children: [
-              AppButton(
-                title: 'Practice quizzes',
-                size: ButtonSize.sm,
-                icon: const Icon(LucideIcons.listChecks, size: 14, color: Palette.white),
-                onPressed: () => context.push('/student/quizzes'),
-              ),
-              AppButton(
-                title: 'Exam timetable',
-                size: ButtonSize.sm,
-                variant: ButtonVariant.outline,
-                icon: Icon(LucideIcons.calendarDays, size: 14, color: c.primary),
-                onPressed: () => context.push('/student/exams'),
-              ),
-            ],
-          ),
-        ],
       ),
     );
   }

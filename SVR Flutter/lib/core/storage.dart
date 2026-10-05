@@ -11,12 +11,8 @@ class Storage {
   static Future<SharedPreferences> get _p async => _prefs ??= await SharedPreferences.getInstance();
 
   /// Call once at startup so synchronous reads (e.g. theme) are available immediately.
-  /// Never throws: main() awaits this before runApp, so a platform error here (unreadable prefs file, plugin
-  /// not registered yet) would be a blank screen on every launch. Reads fall back, and [_p] retries later.
   static Future<void> init() async {
-    try {
-      _prefs = await SharedPreferences.getInstance();
-    } catch (_) {}
+    _prefs = await SharedPreferences.getInstance();
   }
 
   static Future<T> getJSON<T>(String key, T fallback) async {

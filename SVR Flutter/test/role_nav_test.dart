@@ -28,7 +28,7 @@ const _rnTable = [
 List<RegExp> _routerPatterns() {
   final src = File('lib/navigation/router.dart').readAsStringSync();
   final paths = <String>{};
-  for (final m in RegExp(r"GoRoute\(\s*path:\s*'([^']+)'").allMatches(src)) {
+  for (final m in RegExp(r"GoRoute\(path: '([^']+)'").allMatches(src)) {
     final p = m.group(1)!;
     if (p.startsWith(r'$prefix')) {
       for (final prefix in roleRoot.values) {

@@ -1,6 +1,7 @@
 import 'package:collection/collection.dart';
 
 import 'date_utils.dart';
+import 'fee_engine.dart';
 import 'payment_status.dart';
 
 /// Payment rows are raw `payments` JSON maps (snake_case keys) until `models/payment.dart` lands.
@@ -26,6 +27,9 @@ class MonthDueState {
   final PaymentJson? paymentRecord;
   final bool canPay;
   final String label;
+
+  /// Line-by-line price (plan, discount, late fee, already paid) when fee plans / rules are configured.
+  final FeeBreakdown? breakdown;
   const MonthDueState({
     required this.month,
     required this.year,
@@ -36,6 +40,7 @@ class MonthDueState {
     required this.paymentRecord,
     required this.canPay,
     required this.label,
+    this.breakdown,
   });
 }
 
@@ -93,14 +98,19 @@ bool isExemptPaymentRecord(PaymentJson? p) {
 /// - Advance payments for upcoming months
 /// - Pre-admission months (not enrolled)
 /// - Admin waived / exempted months (exempt)
+/// - With a [schedule] (fee plans / overrides / rules): per-month price, discounts, late fees after the due day + grace,
+///   and part payments (a month is paid once the paid rows reach its net fee). Months without a plan or override keep
+///   the legacy rule (fee = latest paid amount, any paid row settles the month) plus the late fee.
 StudentDuesSummary computeStudentDues(
   String? studentCreatedAt,
   List<PaymentJson> payments,
   int targetYear, {
   int? customFeePaise,
   ({int month, int year})? feeStart,
+  FeeSchedule? schedule,
+  DateTime? now,
 }) {
-  final now = DateTime.now();
+  now ??= DateTime.now();
   final currentYear = now.year;
   final currentMonth = now.month; // 1-based
 
@@ -108,7 +118,9 @@ StudentDuesSummary computeStudentDues(
   // Use customFeePaise if provided, or find the most recent paid payment amount, or default to ₹1,000.
   final paidPayments = payments.where((p) => isPaidLikePaymentStatus(p['status']) && !isExemptPaymentRecord(p)).toList();
   final lastPaidRecord = paidPayments.isNotEmpty ? paidPayments[0] : null;
-  final monthlyFeePaise = customFeePaise ?? (lastPaidRecord != null && _amount(lastPaidRecord) != 0 ? _amount(lastPaidRecord) : _defaultMonthlyFeePaise);
+  final legacyFeePaise = customFeePaise ?? (lastPaidRecord != null && _amount(lastPaidRecord) != 0 ? _amount(lastPaidRecord) : _defaultMonthlyFeePaise);
+  final currentFee = schedule?.feeFor(currentYear, currentMonth, fallbackPaise: legacyFeePaise);
+  final monthlyFeePaise = currentFee != null && currentFee.basePaise > 0 ? currentFee.netPaise : legacyFeePaise;
 
   // 2. Parse join date / fee start
   var joinYear = targetYear;
@@ -143,13 +155,61 @@ StudentDuesSummary computeStudentDues(
     var amountPaise = monthlyFeePaise;
     var canPay = true;
     var label = '$monthName $targetYear';
+    FeeBreakdown? breakdown;
 
     final isBeforeJoin = targetYear < joinYear || (targetYear == joinYear && m < joinMonth);
     final isPastMonth = targetYear < currentYear || (targetYear == currentYear && m < currentMonth);
     final isCurrentMonth = targetYear == currentYear && m == currentMonth;
     final isFutureMonth = targetYear > currentYear || (targetYear == currentYear && m > currentMonth);
 
-    if (exemptRecord != null) {
+    final priced = schedule?.feeFor(targetYear, m, fallbackPaise: legacyFeePaise);
+    if (priced != null && exemptRecord == null && !priced.fallbackBase) {
+      // Plan / override priced month: part payments count, the late fee is added on top of what is left.
+      final paidSum = records.where((p) => isPaidLikePaymentStatus(p['status']) && !isExemptPaymentRecord(p)).fold<int>(0, (s, p) => s + _amount(p));
+      final verifying = records.where((p) => isPendingPaymentStatus(p['status']) && !isExemptPaymentRecord(p) && (_truthy(p['proof_url']) || _truthy(p['transaction_id']))).toList();
+      final pendingSum = verifying.fold<int>(0, (s, p) => s + _amount(p));
+      final free = schedule!.overrideFor(ymOf(targetYear, m))?.customFeePaise == 0 || priced.basePaise > 0;
+      if (priced.netPaise == 0 && paidSum == 0) {
+        status = free ? MonthStatus.exempt : MonthStatus.notEnrolled;
+        amountPaise = 0;
+        canPay = false;
+        label = free ? '$monthName (No Fee)' : '$monthName (Not Enrolled)';
+      } else if (paidSum > 0 && paidSum >= priced.netPaise) {
+        status = MonthStatus.paid;
+        paymentRecord = paidRecord;
+        amountPaise = paidSum;
+        canPay = false;
+        label = '$monthName (Paid)';
+      } else if (verifying.isNotEmpty && paidSum + pendingSum >= priced.netPaise) {
+        status = MonthStatus.verifying;
+        paymentRecord = verifying.first;
+        amountPaise = pendingSum;
+        canPay = false;
+        label = '$monthName (Verifying)';
+      } else if (isBeforeJoin && paidSum + pendingSum == 0) {
+        status = MonthStatus.notEnrolled;
+        amountPaise = 0;
+        canPay = false;
+        label = '$monthName (Not Enrolled)';
+      } else {
+        final late = isFutureMonth ? 0 : schedule.lateFeeFor(targetYear, m, priced.netPaise, now);
+        breakdown = priced.copyWith(lateFeePaise: late, alreadyPaidPaise: paidSum + pendingSum);
+        amountPaise = breakdown.totalPaise;
+        canPay = true;
+        paymentRecord = pendingRecord;
+        final part = paidSum + pendingSum > 0;
+        if (isPastMonth) {
+          status = MonthStatus.overdue;
+          label = part ? '$monthName (Balance Due)' : '$monthName (Past Due)';
+        } else if (isCurrentMonth) {
+          status = MonthStatus.due;
+          label = part ? '$monthName (Balance Due)' : '$monthName (This Month)';
+        } else {
+          status = MonthStatus.upcoming;
+          label = '$monthName (Advance)';
+        }
+      }
+    } else if (exemptRecord != null) {
       status = MonthStatus.exempt;
       paymentRecord = exemptRecord;
       amountPaise = 0;
@@ -189,6 +249,13 @@ StudentDuesSummary computeStudentDues(
       paymentRecord = pendingRecord;
     }
 
+    if (schedule != null && breakdown == null && (status == MonthStatus.overdue || status == MonthStatus.due)) {
+      final base = priced ?? FeeBreakdown(basePaise: legacyFeePaise, fallbackBase: true);
+      final late = schedule.lateFeeFor(targetYear, m, base.netPaise, now);
+      breakdown = base.copyWith(lateFeePaise: late);
+      amountPaise = breakdown.totalPaise;
+    }
+
     months.add(MonthDueState(
       month: m,
       year: targetYear,
@@ -199,6 +266,7 @@ StudentDuesSummary computeStudentDues(
       paymentRecord: paymentRecord,
       canPay: canPay,
       label: label,
+      breakdown: breakdown,
     ));
   }
 

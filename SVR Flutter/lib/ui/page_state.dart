@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -16,19 +14,9 @@ class LoadingState extends HookConsumerWidget {
   final String label;
   const LoadingState({super.key, this.label = 'Loading…'});
 
-  /// Added under the spinner once a load has run for [slowAfter]: on a 2G link (requests are capped at 30 s)
-  /// the user should read "slow", not "frozen".
-  static const slowHint = 'Still loading. Your connection seems slow.';
-  static const slowAfter = Duration(seconds: 8);
-
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final c = ref.watch(colorsProvider);
-    final slow = useState(false);
-    useEffect(() {
-      final timer = Timer(slowAfter, () => slow.value = true);
-      return timer.cancel;
-    }, const []);
     final isDark = ref.watch(isDarkProvider);
     final perf = ref.watch(perfProvider.select((p) => (decorativeMotion: p.decorativeMotion, shadows: p.shadows)));
     // The breathing halo is decorative: static frame on lite / reduce-motion (no ticker running).
@@ -39,8 +27,7 @@ class LoadingState extends HookConsumerWidget {
       controller.repeat(reverse: true);
       return controller.stop;
     }, [controller, reduced]);
-    final curved = useMemoized(() => CurvedAnimation(parent: controller, curve: Curves.easeInOut), [controller]);
-    useEffect(() => curved.dispose, [curved]);
+    final t = useCurved(controller, Curves.easeInOut);
 
     return Semantics(
       label: label,
@@ -52,60 +39,37 @@ class LoadingState extends HookConsumerWidget {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                // Own layer: the spinner repaints every frame; only the halo rebuilds per tick (alpha in the colour,
-                // no Opacity layer), not the whole loading state.
-                RepaintBoundary(
-                  child: SizedBox(
-                    width: 64,
-                    height: 64,
-                    child: Stack(
-                      alignment: Alignment.center,
-                      children: [
-                        AnimatedBuilder(
-                          animation: curved,
-                          builder: (_, _) => Transform.scale(
-                            scale: 0.95 + 0.15 * curved.value,
-                            child: Container(
-                              width: 64,
-                              height: 64,
-                              decoration: BoxDecoration(
-                                color: c.primary.withValues(alpha: c.primary.a * (0.12 + 0.16 * curved.value)),
-                                shape: BoxShape.circle,
-                              ),
-                            ),
-                          ),
+                SizedBox(
+                  width: 64,
+                  height: 64,
+                  child: Stack(
+                    alignment: Alignment.center,
+                    children: [
+                      Transform.scale(
+                        scale: 0.95 + 0.15 * t,
+                        child: Opacity(
+                          opacity: 0.12 + 0.16 * t,
+                          child: Container(width: 64, height: 64, decoration: BoxDecoration(color: c.primary, shape: BoxShape.circle)),
                         ),
-                        Container(
-                          width: 44,
-                          height: 44,
-                          decoration: BoxDecoration(
-                            color: isDark ? c.card : Palette.white,
-                            shape: BoxShape.circle,
-                            border: Border.all(color: isDark ? const Color.fromRGBO(99, 102, 241, 0.3) : Palette.indigo[100]!),
-                            boxShadow: perf.shadows ? Shadows.card : null,
-                          ),
-                          child: Center(
-                            child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: c.primary)),
-                          ),
+                      ),
+                      Container(
+                        width: 44,
+                        height: 44,
+                        decoration: BoxDecoration(
+                          color: isDark ? c.card : Palette.white,
+                          shape: BoxShape.circle,
+                          border: Border.all(color: isDark ? const Color.fromRGBO(99, 102, 241, 0.3) : Palette.indigo[100]!),
+                          boxShadow: perf.shadows ? Shadows.card : null,
                         ),
-                      ],
-                    ),
+                        child: Center(child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: c.primary))),
+                      ),
+                    ],
                   ),
                 ),
                 Padding(
                   padding: const EdgeInsets.only(top: Spacing.md),
-                  child: AppText(
-                    label,
-                    variant: TextVariant.caption,
-                    tone: TextTone.muted,
-                    style: const TextStyle(fontWeight: FontWeight.w600, letterSpacing: 0.2),
-                  ),
+                  child: AppText(label, variant: TextVariant.caption, tone: TextTone.muted, style: const TextStyle(fontWeight: FontWeight.w600, letterSpacing: 0.2)),
                 ),
-                if (slow.value)
-                  Padding(
-                    padding: const EdgeInsets.only(top: Spacing.xs),
-                    child: Semantics(liveRegion: true, child: const AppText(slowHint, variant: TextVariant.small, tone: TextTone.muted, textAlign: TextAlign.center)),
-                  ),
               ],
             ),
           ),
@@ -162,12 +126,12 @@ class _StateBox extends ConsumerWidget {
 }
 
 Widget _iconWrap(Color bg, Widget icon) => Container(
-  width: 56,
-  height: 56,
-  margin: const EdgeInsets.only(bottom: Spacing.md),
-  decoration: BoxDecoration(color: bg, shape: BoxShape.circle),
-  child: Center(child: icon),
-);
+      width: 56,
+      height: 56,
+      margin: const EdgeInsets.only(bottom: Spacing.md),
+      decoration: BoxDecoration(color: bg, shape: BoxShape.circle),
+      child: Center(child: icon),
+    );
 
 class EmptyState extends ConsumerWidget {
   final String title;
@@ -183,22 +147,20 @@ class EmptyState extends ConsumerWidget {
     return Reveal(
       from: 10,
       scaleFrom: 0.97,
-      child: _StateBox(
-        children: [
-          _iconWrap(c.muted, icon ?? Icon(LucideIcons.inbox, size: 26, color: c.mutedForeground)),
-          AppText(title, variant: TextVariant.subheading, textAlign: TextAlign.center, fontWeight: FontWeight.w700),
-          if (description != null)
-            Padding(
-              padding: const EdgeInsets.only(top: 4),
-              child: AppText(description!, variant: TextVariant.caption, tone: TextTone.muted, textAlign: TextAlign.center),
-            ),
-          if (action != null && actionLabel != null)
-            Padding(
-              padding: const EdgeInsets.only(top: Spacing.md),
-              child: AppButton(title: actionLabel, variant: ButtonVariant.outline, size: ButtonSize.sm, onPressed: action),
-            ),
-        ],
-      ),
+      child: _StateBox(children: [
+        _iconWrap(c.muted, icon ?? Icon(LucideIcons.inbox, size: 26, color: c.mutedForeground)),
+        AppText(title, variant: TextVariant.subheading, textAlign: TextAlign.center, fontWeight: FontWeight.w700),
+        if (description != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: AppText(description!, variant: TextVariant.caption, tone: TextTone.muted, textAlign: TextAlign.center),
+          ),
+        if (action != null && actionLabel != null)
+          Padding(
+            padding: const EdgeInsets.only(top: Spacing.md),
+            child: AppButton(title: actionLabel, variant: ButtonVariant.outline, size: ButtonSize.sm, onPressed: action),
+          ),
+      ]),
     );
   }
 }
@@ -213,48 +175,32 @@ class ErrorState extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final c = ref.watch(colorsProvider);
     final offline = isNetworkError(error);
-    final message = error == null
-        ? 'Something went wrong.'
-        : error is String
-        ? error as String
-        : errorMessage(error);
+    final message = error == null ? 'Something went wrong.' : error is String ? error as String : errorMessage(error);
     return Reveal(
       from: 10,
       scaleFrom: 0.97,
-      child: _StateBox(
-        children: [
-          _iconWrap(
-            offline ? const Color.fromRGBO(245, 158, 11, 0.15) : const Color.fromRGBO(244, 63, 94, 0.12),
-            offline ? Icon(LucideIcons.wifiOff, size: 26, color: c.warning) : Icon(LucideIcons.triangleAlert, size: 26, color: c.destructive),
-          ),
-          AppText(
-            title ?? (offline ? 'You appear to be offline' : 'Unable to load'),
-            variant: TextVariant.subheading,
-            textAlign: TextAlign.center,
-            fontWeight: FontWeight.w700,
-          ),
+      child: _StateBox(children: [
+        _iconWrap(
+          offline ? const Color.fromRGBO(245, 158, 11, 0.15) : const Color.fromRGBO(244, 63, 94, 0.12),
+          offline ? Icon(LucideIcons.wifiOff, size: 26, color: c.warning) : Icon(LucideIcons.triangleAlert, size: 26, color: c.destructive),
+        ),
+        AppText(title ?? (offline ? 'You appear to be offline' : 'Unable to load'), variant: TextVariant.subheading, textAlign: TextAlign.center, fontWeight: FontWeight.w700),
+        Padding(
+          padding: const EdgeInsets.only(top: 4),
+          child: AppText(offline ? 'Check your internet connection and try again.' : message, variant: TextVariant.caption, tone: TextTone.muted, textAlign: TextAlign.center),
+        ),
+        if (onRetry != null)
           Padding(
-            padding: const EdgeInsets.only(top: 4),
-            child: AppText(
-              offline ? 'Check your internet connection and try again.' : message,
-              variant: TextVariant.caption,
-              tone: TextTone.muted,
-              textAlign: TextAlign.center,
+            padding: const EdgeInsets.only(top: Spacing.md),
+            child: AppButton(
+              title: 'Try again',
+              variant: ButtonVariant.outline,
+              size: ButtonSize.sm,
+              onPressed: onRetry,
+              icon: Icon(LucideIcons.refreshCw, size: 16, color: c.foreground),
             ),
           ),
-          if (onRetry != null)
-            Padding(
-              padding: const EdgeInsets.only(top: Spacing.md),
-              child: AppButton(
-                title: 'Try again',
-                variant: ButtonVariant.outline,
-                size: ButtonSize.sm,
-                onPressed: onRetry,
-                icon: Icon(LucideIcons.refreshCw, size: 16, color: c.foreground),
-              ),
-            ),
-        ],
-      ),
+      ]),
     );
   }
 }

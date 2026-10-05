@@ -1,14 +1,13 @@
 import 'dart:async';
-import 'dart:io' show Platform;
 
 import 'package:app_links/app_links.dart';
 import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_web_auth_2/flutter_web_auth_2.dart';
-import 'package:google_sign_in/google_sign_in.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../lib/error_reporter.dart';
 import '../core/api.dart';
 import '../core/disk_cache.dart';
 import '../core/env.dart';
@@ -16,6 +15,7 @@ import '../core/storage.dart';
 import '../core/supabase.dart';
 import '../hooks/use_async_data.dart' show clearMemoryCache;
 import '../lib/background_sync.dart';
+import '../lib/home_widget_sync.dart' show clearHomeWidget;
 import '../lib/monitoring.dart';
 import '../lib/push.dart';
 import '../models/profile.dart';
@@ -44,10 +44,8 @@ class AuthState {
   const AuthState({this.initializing = true, this.session, this.profile, this.passwordRecovery = false});
 
   UserRole? get role => profile?.role;
-  /// Nobody is held at the registration form any more: a student with blank details (added by the admin, or
-  /// signed in with Google) gets in, the profile page lists what is missing and the dashboard reminds them
-  /// now and then (lib/lib/profile_completion.dart).
-  bool get needsProfileCompletion => false;
+  /// Google user who still needs to fill student details (auth/complete-profile).
+  bool get needsProfileCompletion => session != null && profile != null && !isProfileComplete(profile);
   /// Signed in with a usable role stack (deep links wait for this).
   UserRole? get readyRole => session != null && profile != null && !needsProfileCompletion && !passwordRecovery ? role : null;
 
@@ -77,8 +75,6 @@ Future<Profile?> ensureProfile(Session session) async {
 
 class AuthNotifier extends Notifier<AuthState> {
   String? _profileLoadedFor;
-  // signOut() cleans up itself; the listener cleans up for every sign-out it did not start.
-  bool _signingOut = false;
   // supabase's `AuthState` is shadowed by ours; the element type is irrelevant for cancel().
   StreamSubscription<Object?>? _authSub;
   StreamSubscription<Uri>? _linkSub;
@@ -118,6 +114,7 @@ class AuthNotifier extends Notifier<AuthState> {
         final s = data.session;
         state = state.copyWith(session: s, clearSession: s == null);
         // PKCE recovery exchange emits passwordRecovery instead of signedIn.
+        if (event == AuthChangeEvent.signedIn) unawaited(flushErrorReports());
         if (event == AuthChangeEvent.passwordRecovery) {
           state = state.copyWith(passwordRecovery: true);
         } else if (event == AuthChangeEvent.signedIn || event == AuthChangeEvent.signedOut) {
@@ -126,10 +123,6 @@ class AuthNotifier extends Notifier<AuthState> {
         if (event == AuthChangeEvent.signedOut) {
           state = state.copyWith(clearProfile: true);
           _profileLoadedFor = null;
-          // Signed out by the server (session revoked, account deactivated, refresh token rejected): the same
-          // local cleanup as the Sign Out button, so the next account never paints this one's screens. The
-          // router's redirect then lands on the sign-in screen; nothing here signs out again (no loop).
-          if (!_signingOut) unawaited(_clearLocalData(keepQueue: true));
           return;
         }
         if (s != null && _profileLoadedFor != s.user.id) await _loadProfileFor(s);
@@ -177,15 +170,7 @@ class AuthNotifier extends Notifier<AuthState> {
     final cachedJson = await Storage.getJSON<Map<String, dynamic>?>(cacheKey, null);
     Profile? cached;
     if (cachedJson != null) {
-      try {
-        cached = Profile.fromJson(cachedJson);
-      } catch (_) {
-        // Written by an older build or cut short: a bad cache entry must not strand a signed-in user without
-        // a profile on every launch. Drop it; the network load below rebuilds it.
-        await Storage.remove(cacheKey);
-      }
-    }
-    if (cached != null) {
+      cached = Profile.fromJson(cachedJson);
       // Fast path: stale-while-revalidate. Unblock the splash screen immediately with the cached profile!
       state = state.copyWith(profile: cached, initializing: false);
       _profileLoadedFor = s.user.id;
@@ -280,51 +265,7 @@ class AuthNotifier extends Notifier<AuthState> {
     }
   }
 
-  /// Native account picker (Android Credential Manager / iOS Google SDK): tap an account, signed in, no browser.
-  /// Null when it is not available here (no web client id configured, unsupported platform, or the Google
-  /// Console setup is incomplete) so the caller falls back to the browser flow; an [AuthResult] otherwise.
-  Future<AuthResult?> _nativeGoogleSignIn() async {
-    if (Env.googleWebClientId.isEmpty || !(Platform.isAndroid || Platform.isIOS)) return null;
-    final google = GoogleSignIn.instance;
-    try {
-      if (!_googleReady) {
-        await google.initialize(serverClientId: Env.googleWebClientId);
-        _googleReady = true;
-      }
-      if (!google.supportsAuthenticate()) return null;
-      final account = await google.authenticate();
-      final idToken = account.authentication.idToken;
-      if (idToken == null) return null;
-      final res = await supabase.auth.signInWithIdToken(provider: OAuthProvider.google, idToken: idToken);
-      final session = res.session;
-      if (session == null) return null;
-      final p = await ensureProfile(session);
-      if (p != null && !p.isActive) {
-        await supabase.auth.signOut(scope: SignOutScope.local);
-        await google.signOut().catchError((Object _) {});
-        return const AuthResult(error: 'Your account is disabled. Please contact support.');
-      }
-      state = state.copyWith(session: session, profile: p);
-      _profileLoadedFor = session.user.id;
-      _syncMonitoring();
-      return const AuthResult();
-    } on GoogleSignInException catch (e) {
-      if (e.code == GoogleSignInExceptionCode.canceled || e.code == GoogleSignInExceptionCode.interrupted) return const AuthResult();
-      // Misconfiguration (SHA / client id not registered yet) or no account on the phone: use the browser.
-      captureException(e);
-      return null;
-    } catch (e) {
-      if (isNetworkError(e)) return const AuthResult(error: networkMsg);
-      captureException(e);
-      return null;
-    }
-  }
-
-  bool _googleReady = false;
-
   Future<AuthResult> signInWithGoogle() async {
-    final native = await _nativeGoogleSignIn();
-    if (native != null) return native;
     try {
       // Web callback route hands control back through svrtuition://auth/callback?code=...
       final callbackUrl = '${Env.apiUrl}/auth/callback?source=android';
@@ -417,10 +358,10 @@ class AuthNotifier extends Notifier<AuthState> {
     return const AuthResult(success: 'Password updated successfully.');
   }
 
-  /// Everything this account left on the device. [keepQueue]: a sign-out the user did not ask for keeps the
-  /// offline write queue, so attendance marked without signal survives an expired session (the server still
-  /// authorises every replayed write against whoever signs in next).
-  Future<void> _clearLocalData({bool keepQueue = false}) async {
+  Future<void> signOut() async {
+    try {
+      await disablePushOnServer();
+    } catch (_) {}
     // Whole read cache, not just the profile: a shared phone must not show the next user this account's data.
     await Storage.removeByPrefix(StorageKeys.cachePrefix);
     await DiskCache.clear();
@@ -430,31 +371,18 @@ class AuthNotifier extends Notifier<AuthState> {
     }
     clearMemoryCache();
     invalidateMyBatches();
-    if (!keepQueue) {
-      await Storage.remove(StorageKeys.offlineQueue);
-      await unregisterBackgroundSync();
-    }
-    setMonitoringUser(id: null, role: null);
-  }
-
-  Future<void> signOut() async {
-    _signingOut = true;
+    await Storage.remove(StorageKeys.offlineQueue);
+    // The home-screen widget must never show the previous account's classes or fees.
     try {
-      try {
-        await disablePushOnServer();
-      } catch (_) {}
-      await _clearLocalData();
-      try {
-        await supabase.auth.signOut(scope: SignOutScope.local);
-      } catch (_) {}
-      // The next Google sign-in shows the account picker again instead of reusing this account.
-      if (_googleReady) await GoogleSignIn.instance.signOut().catchError((Object _) {});
-      state = const AuthState(initializing: false);
-      _profileLoadedFor = null;
-    } finally {
-      // After the event queue turn: gotrue delivers `signedOut` to the listener asynchronously.
-      Future(() => _signingOut = false);
-    }
+      await clearHomeWidget();
+    } catch (_) {}
+    await unregisterBackgroundSync();
+    try {
+      await supabase.auth.signOut(scope: SignOutScope.local);
+    } catch (_) {}
+    setMonitoringUser(id: null, role: null);
+    state = const AuthState(initializing: false);
+    _profileLoadedFor = null;
   }
 
   Future<Profile?> refreshProfile() async {

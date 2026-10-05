@@ -3,7 +3,6 @@ import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
-import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 
 import '../../auth/auth_provider.dart';
 import '../../core/api.dart';
@@ -14,12 +13,14 @@ import '../../lib/confirm.dart';
 import '../../lib/date_utils.dart';
 import '../../lib/file_validation.dart';
 import '../../lib/files.dart';
+import '../../lib/haptics.dart';
 import '../../lib/monitoring.dart';
 import '../../lib/upload.dart';
 import '../../models/models.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
 import '../../lib/my_batches.dart';
+import 'homework_followup.dart';
 
 enum _DueFilter { all, upcoming, overdue, undated }
 
@@ -27,6 +28,31 @@ enum _DueFilter { all, upcoming, overdue, undated }
 /// (created by `/api/tutor/homework`). 23:59:59Z is 05:29 IST the *next* day, so every compare, prefill
 /// and display must use the calendar part only — otherwise each Edit round-trip shifts the due date a day.
 String? dueDay(String? due) => due == null || due.length < 10 ? null : due.substring(0, 10);
+
+/// Duplicate default due date: today + the day-gap the source had between creation and due (never past).
+/// No source due date -> '' (no due date). `today` is the IST `YYYY-MM-DD` calendar day.
+String duplicateDueDate(String? createdAt, String? dueDate, String today) {
+  final due = dueDay(dueDate);
+  if (due == null) return '';
+  final created = createdAt == null || createdAt.isEmpty ? null : DateTime.tryParse('${getCalendarDateIST(createdAt)}T12:00:00Z');
+  final dueAt = DateTime.tryParse('${due}T12:00:00Z');
+  final gap = created == null || dueAt == null ? 0 : dueAt.difference(created).inDays;
+  return addDaysIST(gap < 0 ? 0 : gap, today);
+}
+
+/// `homework.file_url` the create API will accept again (it only takes http(s) or `/api/files/*?token=` refs);
+/// anything else can't be re-attached, so a duplicate copies text only.
+String? reusableFileUrl(String? url) {
+  final u = url?.trim() ?? '';
+  if (u.startsWith('https://') || u.startsWith('http://') || u.startsWith('/api/files/view?token=') || u.startsWith('/api/files/download?token=')) return u;
+  return null;
+}
+
+const _pendingPrefix = 'pending-';
+const _hwPage = 100;
+
+/// PostgREST embedded aggregate `rel(count)` -> `[{count: n}]`.
+int _embeddedCount(Object? v) => v is List && v.isNotEmpty && v.first is Map ? ((v.first as Map)['count'] as num?)?.toInt() ?? 0 : 0;
 
 enum _Mode { batch, individual }
 
@@ -57,8 +83,11 @@ class _Data {
   final List<Batch> batches;
   final List<_HomeworkRow> homework;
   final Map<String, List<_StudentOption>> studentsByBatch;
-  const _Data({required this.batches, required this.homework, required this.studentsByBatch});
+  /// The page came back full: older homework exists beyond the loaded window.
+  final bool hasMore;
+  const _Data({required this.batches, required this.homework, required this.studentsByBatch, this.hasMore = false});
   Map<String, dynamic> toJson() => {
+    'hasMore': hasMore,
     'batches': [for (final b in batches) b.toJson()],
     'homework': [for (final h in homework) h.toJson()],
     'studentsByBatch': {
@@ -67,6 +96,7 @@ class _Data {
   };
   factory _Data.fromJson(Map<String, dynamic> j) => _Data(
     batches: [for (final b in (j['batches'] as List? ?? const [])) Batch.fromJson(Map<String, dynamic>.from(b as Map))],
+    hasMore: j['hasMore'] == true,
     homework: [for (final h in (j['homework'] as List? ?? const [])) _HomeworkRow.fromJson(Map<String, dynamic>.from(h as Map))],
     studentsByBatch: {
       for (final e in (j['studentsByBatch'] as Map? ?? const {}).entries) e.key as String: [for (final s in (e.value as List)) _StudentOption.fromJson(Map<String, dynamic>.from(s as Map))],
@@ -82,7 +112,9 @@ class _Form {
   final String dueDate;
   final HomeworkType homeworkType;
   final PickedFile? file;
-  const _Form({this.title = '', this.description = '', this.batchId = '', this.studentId = '', this.dueDate = '', this.homeworkType = HomeworkType.study, this.file});
+  /// Attachment reference carried over from a "Use previous as template" pick (kept unless a new PDF is chosen).
+  final String? fileUrl;
+  const _Form({this.title = '', this.description = '', this.batchId = '', this.studentId = '', this.dueDate = '', this.homeworkType = HomeworkType.study, this.file, this.fileUrl});
   _Form copyWith({String? title, String? description, String? batchId, String? studentId, String? dueDate, HomeworkType? homeworkType, PickedFile? file}) => _Form(
     title: title ?? this.title,
     description: description ?? this.description,
@@ -91,36 +123,8 @@ class _Form {
     dueDate: dueDate ?? this.dueDate,
     homeworkType: homeworkType ?? this.homeworkType,
     file: file ?? this.file,
+    fileUrl: fileUrl,
   );
-}
-
-/// Homework of these batches plus a submission count per homework. The count comes back as an embedded
-/// `homework_submissions(count)` (one number per row) instead of downloading every submission ever made — which
-/// also hit PostgREST's 1000-row cap and under-counted on long-running batches. If the embedded count is refused
-/// (older PostgREST settings), fall back to the old row download.
-Future<(List<Map<String, dynamic>>, Map<String, int>)> _homeworkWithCounts(List<String> batchIds) async {
-  try {
-    final rows = await supabase.from('homework').select('*, homework_submissions(count)').inFilter('batch_id', batchIds).order('due_date', ascending: false);
-    final counts = <String, int>{
-      for (final r in rows)
-        (r['id'] ?? '').toString(): switch (r['homework_submissions']) {
-          [final Map m, ...] => (m['count'] as num?)?.toInt() ?? 0,
-          _ => 0,
-        },
-    };
-    return (rows, counts);
-  } on PostgrestException {
-    final (rows, subs) = await (
-      supabase.from('homework').select('*').inFilter('batch_id', batchIds).order('due_date', ascending: false),
-      supabase.from('homework_submissions').select('homework_id, homework:homework_id!inner(batch_id)').inFilter('homework.batch_id', batchIds),
-    ).wait;
-    final counts = <String, int>{};
-    for (final s in subs) {
-      final id = s['homework_id'] as String;
-      counts[id] = (counts[id] ?? 0) + 1;
-    }
-    return (rows, counts);
-  }
 }
 
 class TutorHomeworkScreen extends HookConsumerWidget {
@@ -138,19 +142,24 @@ class TutorHomeworkScreen extends HookConsumerWidget {
     final selectedBatch = useState('all');
     final searchQuery = useState('');
     final dueFilter = useState(_DueFilter.all);
+    // Homework window: newest [_hwPage] first, "Load older" grows it (PostgREST caps a response at 1000 rows).
+    final hwLimit = useState(_hwPage);
 
     final data = useAsyncData<_Data>(
       () async {
         final batchTutors = await tutorBatchLinkRows(uid);
         if (batchTutors.isEmpty) return const _Data(batches: [], homework: [], studentsByBatch: {});
         final batchIds = batchTutors.map((bt) => bt['batch_id'] as String).toList();
-        final (batchRows, (hwRows, counts), enrollments) = await (
-          supabase.from('batches').select('id, name, subject, is_active').inFilter('id', batchIds).eq('is_active', true),
-          _homeworkWithCounts(batchIds),
+        final results = await Future.wait([
+          supabase.from('batches').select('*').inFilter('id', batchIds).eq('is_active', true),
+          // Submission counts come back as an aggregate per row: no per-submission download, no 1000-row cap.
+          supabase.from('homework').select('*, homework_submissions(count)').inFilter('batch_id', batchIds).order('due_date', ascending: false).order('created_at', ascending: false).range(0, hwLimit.value - 1),
           supabase.from('enrollments').select('batch_id, student_id').inFilter('batch_id', batchIds).eq('is_active', true),
-        ).wait;
-        final batches = batchRows.map(Batch.fromJson).toList();
-        final homeworkData = hwRows.map(Homework.fromJson).toList();
+        ]);
+        final batches = results[0].map(Batch.fromJson).toList();
+        final homeworkRaw = results[1];
+        final homeworkData = homeworkRaw.map(Homework.fromJson).toList();
+        final enrollments = results[2];
         final studentsByBatch = <String, List<_StudentOption>>{};
         if (enrollments.isNotEmpty) {
           final students = await supabase
@@ -172,14 +181,16 @@ class TutorHomeworkScreen extends HookConsumerWidget {
         }
         if (homeworkData.isEmpty) return _Data(batches: batches, homework: const [], studentsByBatch: studentsByBatch);
         final batchMap = {for (final b in batches) b.id: b};
+        final counts = {for (final h in homeworkRaw) h['id'] as String: _embeddedCount(h['homework_submissions'])};
         return _Data(
           batches: batches,
           studentsByBatch: studentsByBatch,
+          hasMore: homeworkRaw.length >= hwLimit.value,
           homework: [for (final h in homeworkData) _HomeworkRow(hw: h, batch: batchMap[h.batchId], submissionCount: counts[h.id] ?? 0)],
         );
       },
       cacheKey: 'tutor-homework:$uid',
-      keys: [uid],
+      keys: [uid, hwLimit.value],
       encode: (d) => d.toJson(),
       decode: (j) => _Data.fromJson(Map<String, dynamic>.from(j as Map)),
     );
@@ -213,7 +224,7 @@ class TutorHomeworkScreen extends HookConsumerWidget {
         return false;
       }
       try {
-        var fileUrl = editing?.fileUrl;
+        var fileUrl = editing?.fileUrl ?? form.fileUrl;
         if (form.file != null) {
           final batchName = (batches.where((b) => b.id == form.batchId).firstOrNull?.name ?? 'general').replaceAll(RegExp(r'[^a-zA-Z0-9 _-]'), '');
           fileUrl = (await uploadFile(form.file!, UploadEntityType.homework, subPath: batchName)).url;
@@ -236,6 +247,9 @@ class TutorHomeworkScreen extends HookConsumerWidget {
         } else {
           await api<Object?>(
             '/api/tutor/homework',
+            // The route may run 60 s (Drive upload + notifications); a 30 s client timeout made tutors retry a
+            // create that was still succeeding -> duplicate homework.
+            timeout: const Duration(seconds: 75),
             body: {
               'title': normalizedTitle,
               'description': form.description,
@@ -248,6 +262,7 @@ class TutorHomeworkScreen extends HookConsumerWidget {
           );
           toast.success('Homework created successfully');
         }
+        haptics.successPattern();
         data.refetch();
         return true;
       } catch (e) {
@@ -257,12 +272,102 @@ class TutorHomeworkScreen extends HookConsumerWidget {
       }
     }
 
+    // Duplicate = the same `/api/tutor/homework` create call as "Add Homework", with an optimistic row
+    // at the top of the list that the refetch replaces (or that is removed again on failure).
+    Future<bool> handleDuplicate(Homework src, String rawTitle, String batchId, String dueDate) async {
+      final title = rawTitle.trim();
+      if (title.isEmpty) {
+        toast.error('Homework title is required');
+        return false;
+      }
+      if (batchId.isEmpty) {
+        toast.error('Please select a batch');
+        return false;
+      }
+      final srcStudent = src.studentId ?? '';
+      final studentId = srcStudent.isNotEmpty && (studentsByBatch[batchId] ?? const []).any((s) => s.id == srcStudent) ? srcStudent : null;
+      final fileUrl = reusableFileUrl(src.fileUrl);
+      final tempId = '$_pendingPrefix${DateTime.now().microsecondsSinceEpoch}';
+      _Data? withRows(_Data? d, List<_HomeworkRow> Function(List<_HomeworkRow>) f) => d == null ? d : _Data(batches: d.batches, studentsByBatch: d.studentsByBatch, homework: f(d.homework));
+      data.setData(
+        (d) => withRows(d, (rows) => [
+          _HomeworkRow(
+            hw: Homework(
+              id: tempId,
+              title: title,
+              description: src.description,
+              batchId: batchId,
+              studentId: studentId,
+              dueDate: dueDate.isEmpty ? null : '${dueDate}T23:59:59.000Z',
+              fileUrl: fileUrl,
+              homeworkType: src.homeworkType,
+              createdBy: uid,
+              createdAt: DateTime.now().toUtc().toIso8601String(),
+            ),
+            batch: batches.where((b) => b.id == batchId).firstOrNull,
+            submissionCount: 0,
+          ),
+          ...rows,
+        ]),
+      );
+      try {
+        await api<Object?>(
+          '/api/tutor/homework',
+          timeout: const Duration(seconds: 75),
+          body: {
+            'title': title,
+            'description': src.description ?? '',
+            'batchId': batchId,
+            'studentId': studentId,
+            'dueDate': dueDate,
+            'homeworkType': src.homeworkType.name,
+            'fileUrl': fileUrl,
+          },
+        );
+        haptics.successPattern();
+        toast.success('Homework duplicated');
+        data.refetch();
+        return true;
+      } catch (e) {
+        data.setData((d) => withRows(d, (rows) => [for (final r in rows) if (r.hw.id != tempId) r]));
+        haptics.errorPattern();
+        toast.error(errorMessage(e, 'Failed to duplicate homework'));
+        return false;
+      }
+    }
+
+    // Last ~30 distinct titles (newest first) for "Use previous as template".
+    final templates = useMemoized(() {
+      final sorted = [for (final r in homework) if (!r.hw.id.startsWith(_pendingPrefix)) r.hw]..sort((a, b) => (b.createdAt ?? '').compareTo(a.createdAt ?? ''));
+      final seen = <String>{};
+      return [for (final h in sorted) if (seen.add(h.title.trim().toLowerCase())) h].take(30).toList();
+    }, [homework]);
+
+    void openDuplicate(Homework hw) {
+      final initialBatch = batches.where((b) => b.id != hw.batchId).firstOrNull?.id ?? batches.firstOrNull?.id ?? '';
+      showAppSheet<void>(
+        context,
+        title: 'Duplicate Homework',
+        subtitle: 'Reuse this assignment for another batch or due date.',
+        scroll: false,
+        builder: (_) => _DuplicateSheet(
+          source: hw,
+          batches: batches,
+          studentsByBatch: studentsByBatch,
+          initialBatchId: initialBatch,
+          initialDueDate: duplicateDueDate(hw.createdAt, hw.dueDate, today),
+          today: today,
+          onSubmit: (title, batchId, dueDate) => handleDuplicate(hw, title, batchId, dueDate),
+        ),
+      );
+    }
+
     Future<void> openSheet({required Homework? editing, required _Mode mode, required _Form form}) => showAppSheet<void>(
       context,
       title: editing != null ? 'Edit Homework' : 'Create Homework',
       subtitle: 'Add assignment details and publish to a full batch or one student.',
       scroll: false,
-      builder: (_) => _HomeworkFormSheet(editing: editing, initialMode: mode, initial: form, batches: batches, studentsByBatch: studentsByBatch, onSubmit: (f, m) => handleSubmit(f, m, editing)),
+      builder: (_) => _HomeworkFormSheet(editing: editing, initialMode: mode, initial: form, batches: batches, studentsByBatch: studentsByBatch, templates: editing == null ? templates : const [], onSubmit: (f, m) => handleSubmit(f, m, editing)),
     );
 
     void openAddModal() {
@@ -289,6 +394,21 @@ class TutorHomeworkScreen extends HookConsumerWidget {
         ),
       );
     }
+
+    /// Who the homework is for: the one student, or the batch's active roster.
+    List<RosterEntry> rosterFor(Homework hw) {
+      final batch = studentsByBatch[hw.batchId] ?? const <_StudentOption>[];
+      final sid = hw.studentId ?? '';
+      return [for (final s in batch) if (sid.isEmpty || s.id == sid) (id: s.id, name: s.label)];
+    }
+
+    void openFollowUp(Homework hw) => showAppSheet<void>(
+      context,
+      title: 'Not submitted',
+      subtitle: hw.title,
+      scroll: false,
+      builder: (_) => HomeworkFollowUpSheet(homework: hw, roster: rosterFor(hw)),
+    );
 
     Future<void> handleDelete(Homework hw) async {
       if (!await confirm(context, 'Are you sure you want to delete this homework?', destructive: true, confirmLabel: 'Delete')) return;
@@ -459,6 +579,8 @@ class TutorHomeworkScreen extends HookConsumerWidget {
                     key: ValueKey(row.hw.id),
                     builder: (context) {
                       final hw = row.hw;
+                      // Optimistic duplicate still in flight: no id the backend knows yet, so no actions.
+                      final pending = hw.id.startsWith(_pendingPrefix);
                       final due = dueDay(hw.dueDate);
                       final hasDue = due != null;
                       final isOverdue = hasDue && due.compareTo(today) < 0;
@@ -524,15 +646,21 @@ class TutorHomeworkScreen extends HookConsumerWidget {
                                   ),
                                 ),
                                 AppIconButton(
+                                  label: 'Duplicate homework',
+                                  size: 40,
+                                  onPressed: pending ? null : () => openDuplicate(hw),
+                                  icon: Icon(LucideIcons.copy, size: 18, color: c.mutedForeground),
+                                ),
+                                AppIconButton(
                                   label: 'Edit homework',
                                   size: 40,
-                                  onPressed: () => openEditModal(hw),
+                                  onPressed: pending ? null : () => openEditModal(hw),
                                   icon: Icon(LucideIcons.squarePen, size: 18, color: c.mutedForeground),
                                 ),
                                 AppIconButton(
                                   label: 'Delete homework',
                                   size: 40,
-                                  onPressed: () => handleDelete(hw),
+                                  onPressed: pending ? null : () => handleDelete(hw),
                                   icon: Icon(LucideIcons.trash2, size: 18, color: c.destructive),
                                 ),
                               ],
@@ -555,7 +683,8 @@ class TutorHomeworkScreen extends HookConsumerWidget {
                                       spacing: 4,
                                       children: [
                                         Icon(LucideIcons.clock, size: 14, color: dueColor),
-                                        AppText('Due: ${formatDisplayDate(due)}${isOverdue ? ' (Overdue)' : ''}${isDueToday ? ' (Today)' : ''}', variant: TextVariant.caption, color: dueColor),
+                                        // Flexible: "Due: 20 Sep 2026 (Overdue)" overflowed a 320 dp card at 1.6x text.
+                                        Flexible(child: AppText('Due: ${formatDisplayDate(due)}${isOverdue ? ' (Overdue)' : ''}${isDueToday ? ' (Today)' : ''}', variant: TextVariant.caption, color: dueColor)),
                                       ],
                                     )
                                   else
@@ -571,6 +700,14 @@ class TutorHomeworkScreen extends HookConsumerWidget {
                                       AppText('${row.submissionCount} submissions', variant: TextVariant.caption, tone: TextTone.muted),
                                     ],
                                   ),
+                                  if (!pending && rosterFor(hw).length > row.submissionCount)
+                                    AppButton(
+                                      title: 'Not submitted (${rosterFor(hw).length - row.submissionCount})',
+                                      size: ButtonSize.sm,
+                                      variant: ButtonVariant.outline,
+                                      onPressed: () => openFollowUp(hw),
+                                      icon: Icon(LucideIcons.bellRing, size: 14, color: Palette.amber[600]),
+                                    ),
                                 ],
                               ),
                             ),
@@ -589,6 +726,7 @@ class TutorHomeworkScreen extends HookConsumerWidget {
                                         title: 'View File',
                                         size: ButtonSize.sm,
                                         variant: ButtonVariant.outline,
+                                        disabled: pending,
                                         onPressed: () => view('/api/tutor/homework/${hw.id}/material'),
                                         icon: Icon(LucideIcons.fileText, size: 14, color: c.foreground),
                                       ),
@@ -597,6 +735,7 @@ class TutorHomeworkScreen extends HookConsumerWidget {
                                     child: AppButton(
                                       title: 'View Submissions',
                                       size: ButtonSize.sm,
+                                      disabled: pending,
                                       onPressed: () => context.push('/tutor/homework/${hw.id}/submissions'),
                                       icon: const Icon(LucideIcons.eye, size: 14, color: Palette.white),
                                     ),
@@ -611,6 +750,13 @@ class TutorHomeworkScreen extends HookConsumerWidget {
                     },
                   ),
               ShowMore(remaining: hwRows.remaining, pageSize: hwRows.pageSize, onTap: hwRows.showMore),
+              if (hwRows.remaining == 0 && (data.data?.hasMore ?? false))
+                AppButton(
+                  title: data.refreshing || data.loading ? 'Loading…' : 'Load older homework',
+                  variant: ButtonVariant.ghost,
+                  loading: data.refreshing || data.loading,
+                  onPressed: () => hwLimit.value += _hwPage,
+                ),
             ],
           ],
         ],
@@ -626,8 +772,10 @@ class _HomeworkFormSheet extends HookConsumerWidget {
   final _Form initial;
   final List<Batch> batches;
   final Map<String, List<_StudentOption>> studentsByBatch;
+  /// Recent homework offered by "Use previous as template" (empty when editing).
+  final List<Homework> templates;
   final Future<bool> Function(_Form form, _Mode mode) onSubmit;
-  const _HomeworkFormSheet({required this.editing, required this.initialMode, required this.initial, required this.batches, required this.studentsByBatch, required this.onSubmit});
+  const _HomeworkFormSheet({required this.editing, required this.initialMode, required this.initial, required this.batches, required this.studentsByBatch, required this.templates, required this.onSubmit});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -657,7 +805,32 @@ class _HomeworkFormSheet extends HookConsumerWidget {
       form.value = form.value.copyWith(batchId: nextBatchId, studentId: keep ? form.value.studentId : next.firstOrNull?.id ?? '');
     }
 
+    Future<void> pickTemplate() async {
+      final picked = await showAppSheet<Homework>(
+        context,
+        title: 'Use previous as template',
+        subtitle: 'Prefills title, description, type and attachment.',
+        scroll: false,
+        builder: (_) => _TemplatePicker(templates: templates, batches: batches),
+      );
+      if (picked == null || !context.mounted) return;
+      haptics.selection();
+      final f = form.value;
+      // Built directly (not copyWith) so a template without a file clears an earlier template's attachment.
+      form.value = _Form(
+        title: picked.title,
+        description: picked.description ?? '',
+        batchId: f.batchId,
+        studentId: f.studentId,
+        dueDate: f.dueDate,
+        homeworkType: picked.homeworkType,
+        file: f.file,
+        fileUrl: reusableFileUrl(picked.fileUrl),
+      );
+    }
+
     Future<void> submit() async {
+      if (uploading.value) return; // a double tap must not create the homework twice
       uploading.value = true;
       try {
         final ok = await onSubmit(form.value, assignmentMode.value);
@@ -680,6 +853,14 @@ class _HomeworkFormSheet extends HookConsumerWidget {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 spacing: Spacing.md,
                 children: [
+                  if (editing == null && templates.isNotEmpty)
+                    AppButton(
+                      title: 'Use previous as template',
+                      variant: ButtonVariant.secondary,
+                      size: ButtonSize.sm,
+                      onPressed: uploading.value ? null : pickTemplate,
+                      icon: Icon(LucideIcons.copy, size: 14, color: c.foreground),
+                    ),
                   AppInput(
                     label: 'Title',
                     placeholder: 'e.g., Chapter 5 Exercises',
@@ -759,7 +940,9 @@ class _HomeworkFormSheet extends HookConsumerWidget {
                         icon: Icon(LucideIcons.fileUp, size: 16, color: c.foreground),
                       ),
                       if (editing?.fileUrl != null && editing!.fileUrl!.isNotEmpty)
-                        const AppText('Current file will be kept unless you upload a replacement.', variant: TextVariant.small, tone: TextTone.muted),
+                        const AppText('Current file will be kept unless you upload a replacement.', variant: TextVariant.small, tone: TextTone.muted)
+                      else if (form.value.fileUrl != null && form.value.file == null)
+                        const AppText("The template's attachment will be reused unless you upload a replacement.", variant: TextVariant.small, tone: TextTone.muted),
                     ],
                   ),
                 ],
@@ -785,6 +968,148 @@ class _HomeworkFormSheet extends HookConsumerWidget {
                         : 'Create Homework',
                     onPressed: submit,
                     loading: uploading.value,
+                    disabled: uploading.value,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Recent homework list for "Use previous as template"; pops the picked [Homework].
+class _TemplatePicker extends ConsumerWidget {
+  final List<Homework> templates;
+  final List<Batch> batches;
+  const _TemplatePicker({required this.templates, required this.batches});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final c = ref.watch(colorsProvider);
+    final batchName = {for (final b in batches) b.id: b.name};
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Flexible(
+          child: ListView.builder(
+            shrinkWrap: true,
+            addAutomaticKeepAlives: false,
+            itemCount: templates.length,
+            itemBuilder: (context, i) {
+              final h = templates[i];
+              final meta = [
+                if (batchName[h.batchId] != null) batchName[h.batchId]!,
+                h.homeworkType == HomeworkType.write ? 'Write' : 'Study',
+                if (h.createdAt != null) formatDisplayDate(h.createdAt),
+              ].join(' · ');
+              return ListRow(
+                title: h.title,
+                subtitle: meta,
+                padding: const EdgeInsets.symmetric(vertical: Spacing.sm),
+                left: Icon(h.fileUrl != null && h.fileUrl!.isNotEmpty ? LucideIcons.fileText : LucideIcons.bookOpen, size: 18, color: c.mutedForeground),
+                onTap: () => Navigator.of(context).pop(h),
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Duplicate sheet: target batch, new due date, optional title edit. Creation goes through the same
+/// `/api/tutor/homework` call as "Add Homework" (see `handleDuplicate`).
+class _DuplicateSheet extends HookConsumerWidget {
+  final Homework source;
+  final List<Batch> batches;
+  final Map<String, List<_StudentOption>> studentsByBatch;
+  final String initialBatchId;
+  final String initialDueDate;
+  final String today;
+  final Future<bool> Function(String title, String batchId, String dueDate) onSubmit;
+  const _DuplicateSheet({required this.source, required this.batches, required this.studentsByBatch, required this.initialBatchId, required this.initialDueDate, required this.today, required this.onSubmit});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final title = useState(source.title);
+    final batchId = useState(initialBatchId);
+    final dueDate = useState(initialDueDate);
+    final saving = useState(false);
+
+    final hasFile = source.fileUrl != null && source.fileUrl!.isNotEmpty;
+    final srcStudent = source.studentId ?? '';
+    final notes = [
+      if (hasFile)
+        reusableFileUrl(source.fileUrl) != null ? 'The attached PDF will be reused.' : "The attachment can't be copied. Only the text will be duplicated; upload the PDF again via Edit.",
+      if (srcStudent.isNotEmpty)
+        (studentsByBatch[batchId.value] ?? const []).any((s) => s.id == srcStudent) ? 'Assigned to the same student as the original.' : 'The original was for one student; this copy goes to the whole batch.',
+    ];
+
+    Future<void> submit() async {
+      saving.value = true;
+      try {
+        final ok = await onSubmit(title.value, batchId.value, dueDate.value);
+        if (ok && context.mounted) Navigator.of(context).pop();
+      } finally {
+        if (context.mounted) saving.value = false;
+      }
+    }
+
+    return PopScope(
+      canPop: !saving.value,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Flexible(
+            child: SingleChildScrollView(
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: Spacing.md,
+                children: [
+                  AppInput(label: 'Title', value: title.value, onChanged: (v) => title.value = v, required: true),
+                  AppSelect<String>(
+                    label: 'Batch',
+                    placeholder: 'Select batch',
+                    value: batchId.value,
+                    options: [for (final b in batches) SelectOption(value: b.id, label: '${b.name} - ${b.subject}', description: b.id == source.batchId ? 'Original batch' : null)],
+                    onChanged: (v) => batchId.value = v,
+                    required: true,
+                  ),
+                  DateField(
+                    label: 'Due Date',
+                    value: dueDate.value,
+                    onChanged: (v) => dueDate.value = v,
+                    minimumDate: DateTime.tryParse(today),
+                    placeholder: 'No due date',
+                  ),
+                  for (final n in notes) AppText(n, variant: TextVariant.small, tone: TextTone.muted),
+                ],
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(top: Spacing.md),
+            child: Row(
+              spacing: Spacing.sm,
+              children: [
+                Expanded(
+                  flex: 10,
+                  child: AppButton(title: 'Cancel', variant: ButtonVariant.outline, onPressed: () => Navigator.of(context).pop(), disabled: saving.value),
+                ),
+                Expanded(
+                  flex: 14,
+                  child: AppButton(
+                    title: saving.value ? 'Duplicating...' : 'Duplicate',
+                    onPressed: submit,
+                    loading: saving.value,
+                    disabled: batchId.value.isEmpty,
+                    icon: const Icon(LucideIcons.copy, size: 16, color: Palette.white),
                   ),
                 ),
               ],

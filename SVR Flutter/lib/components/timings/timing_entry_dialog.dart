@@ -29,6 +29,8 @@ Future<void> showTimingEntryDialog(
   required Future<void> Function(TimingPayload payload, BulkOption bulkOption) onSave,
   Future<void> Function(String id)? onDelete,
   bool canDelete = true,
+  /// false for tutors: RLS rejects their writes to the centre-wide (batch_id NULL) schedule.
+  bool allowCenterWide = true,
 }) {
   String formatted;
   try {
@@ -49,6 +51,7 @@ Future<void> showTimingEntryDialog(
       onSave: onSave,
       onDelete: onDelete,
       canDelete: canDelete,
+      allowCenterWide: allowCenterWide,
     ),
   );
 }
@@ -61,7 +64,8 @@ class _TimingEntrySheet extends HookConsumerWidget {
   final Future<void> Function(TimingPayload payload, BulkOption bulkOption) onSave;
   final Future<void> Function(String id)? onDelete;
   final bool canDelete;
-  const _TimingEntrySheet({required this.date, required this.batches, required this.selectedBatchId, required this.existingTiming, required this.onSave, required this.onDelete, required this.canDelete});
+  final bool allowCenterWide;
+  const _TimingEntrySheet({required this.date, required this.batches, required this.selectedBatchId, required this.existingTiming, required this.onSave, required this.onDelete, required this.canDelete, this.allowCenterWide = true});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -71,7 +75,8 @@ class _TimingEntrySheet extends HookConsumerWidget {
     final existing = existingTiming;
     final isSunday = DateTime.tryParse('${date}T00:00:00')?.weekday == DateTime.sunday;
 
-    final batchId = useState<String?>(selectedBatchId);
+    final centerAllowed = allowCenterWide || batches.isEmpty;
+    final batchId = useState<String?>(selectedBatchId ?? (centerAllowed ? null : batches.first.id));
     final isHoliday = useState(existing != null ? existing.isHoliday : isSunday);
     final holidayReason = useState(existing != null ? (existing.holidayReason ?? '') : (isSunday ? 'Sunday Holiday' : ''));
     final morningActive = useState(existing != null ? existing.morningActive : !isSunday);
@@ -143,7 +148,7 @@ class _TimingEntrySheet extends HookConsumerWidget {
     }
 
     final batchOptions = [
-      const SelectOption<String>(value: _center, label: '🏫 Center-Wide (General Daily Timing)'),
+      if (centerAllowed) const SelectOption<String>(value: _center, label: '🏫 Center-Wide (General Daily Timing)'),
       for (final b in batches) SelectOption<String>(value: b.id, label: '📚 ${b.name} (${b.subject})'),
     ];
 

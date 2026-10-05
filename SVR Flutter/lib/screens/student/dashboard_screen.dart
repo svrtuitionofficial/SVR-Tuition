@@ -1,7 +1,4 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -10,26 +7,18 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../../auth/auth_provider.dart';
 import '../../components/notifications/quick_notifications_panel.dart';
 import '../../components/timings/today_tuition_schedule_widget.dart';
-import '../../core/storage.dart';
 import '../../core/supabase.dart';
 import '../../hooks/use_async_data.dart';
 import '../../hooks/use_layout.dart';
 import '../../lib/date_utils.dart';
 import '../../lib/device_profile.dart';
-import '../../lib/achievements.dart';
-import '../../lib/student_streak.dart';
 import '../../models/models.dart' hide formatTimeRange;
 import '../../navigation/router.dart';
-import '../../lib/revision_quiz_api.dart' show ensureRevisionQuizzesDaily;
-import '../../components/auth/missing_details.dart';
+import '../../components/feature_shortcuts.dart';
 import '../../theme/theme.dart';
+import '../learning/dashboard_cards.dart' show StudentProgressCard;
 import '../../ui/ui.dart';
-import 'attendance/attendance_data.dart';
-import 'home/streak_card.dart';
-import 'home/today_card.dart';
-import 'home/today_summary.dart';
 import 'homework/homework_shared.dart' show AmbientOrb, getSubjectTheme, isHomeworkOverdue, isHomeworkPending;
-import 'paging/paged_by_ids.dart' show fetchAllRows;
 
 const _weekdays = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
 const _maxSafeInteger = 9007199254740991;
@@ -69,19 +58,15 @@ Map<String, dynamic>? _map(Object? v) => v is Map ? Map<String, dynamic>.from(v)
 List<Map<String, dynamic>> _list(Object? v) => v is List ? v.map((e) => Map<String, dynamic>.from(e as Map)).toList() : const [];
 
 class _DashboardData {
-  final int enrolledCount, attendanceRate, present, attendanceTotal, lateCount, avgScore, marksCount, pendingHomeworkCount;
+  final int enrolledCount, attendanceRate, present, attendanceTotal, avgScore, marksCount, pendingHomeworkCount;
   final List<Map<String, dynamic>> pendingHomeworkRows, upcomingTests, todayClasses, notifications, messages;
   final TuitionTiming? timing;
-  /// "Today" card: unsubmitted homework due today/tomorrow, the next few exams, this month's unpaid fee.
-  final List<Map<String, dynamic>> dueSoonHomework, upcomingExams;
-  final Map<String, dynamic>? feeDue;
 
   const _DashboardData({
     required this.enrolledCount,
     required this.attendanceRate,
     required this.present,
     required this.attendanceTotal,
-    this.lateCount = 0,
     required this.avgScore,
     required this.marksCount,
     required this.pendingHomeworkCount,
@@ -91,9 +76,6 @@ class _DashboardData {
     required this.notifications,
     required this.messages,
     required this.timing,
-    this.dueSoonHomework = const [],
-    this.upcomingExams = const [],
-    this.feeDue,
   });
 
   factory _DashboardData.fromJson(Map<String, dynamic> j) => _DashboardData(
@@ -101,7 +83,6 @@ class _DashboardData {
         attendanceRate: (j['attendanceRate'] as num?)?.toInt() ?? 0,
         present: (j['present'] as num?)?.toInt() ?? 0,
         attendanceTotal: (j['attendanceTotal'] as num?)?.toInt() ?? 0,
-        lateCount: (j['lateCount'] as num?)?.toInt() ?? 0,
         avgScore: (j['avgScore'] as num?)?.toInt() ?? 0,
         marksCount: (j['marksCount'] as num?)?.toInt() ?? 0,
         pendingHomeworkCount: (j['pendingHomeworkCount'] as num?)?.toInt() ?? 0,
@@ -111,9 +92,6 @@ class _DashboardData {
         notifications: _list(j['notifications']),
         messages: _list(j['messages']),
         timing: j['timing'] is Map ? TuitionTiming.fromJson(Map<String, dynamic>.from(j['timing'] as Map)) : null,
-        dueSoonHomework: _list(j['dueSoonHomework']),
-        upcomingExams: _list(j['upcomingExams']),
-        feeDue: _map(j['feeDue']),
       );
 
   Map<String, dynamic> toJson() => {
@@ -121,7 +99,6 @@ class _DashboardData {
         'attendanceRate': attendanceRate,
         'present': present,
         'attendanceTotal': attendanceTotal,
-        'lateCount': lateCount,
         'avgScore': avgScore,
         'marksCount': marksCount,
         'pendingHomeworkCount': pendingHomeworkCount,
@@ -131,66 +108,44 @@ class _DashboardData {
         'notifications': notifications,
         'messages': messages,
         'timing': timing?.toJson(),
-        'dueSoonHomework': dueSoonHomework,
-        'upcomingExams': upcomingExams,
-        'feeDue': feeDue,
       };
 }
 
-/// Batch ids of the last dashboard load (under the read-cache prefix, so sign-out wipes it with the rest).
-String _batchIdsKey(String uid) => '${StorageKeys.cachePrefix}student-dashboard-batches:$uid';
-
-/// The reads that need the batch ids: upcoming tests, every assignment (narrow) for the pending count, and the
-/// next few exams (Today card + exam countdown). Always three lists, in that order.
-Future<List<List<Map<String, dynamic>>>> _batchScoped(String uid, List<String> batchIds, String todayIso) {
-  var tests = supabase.from('test_papers').select('id, title, description, test_date, batch_id, student_id').gte('test_date', todayIso);
-  tests = batchIds.isNotEmpty ? tests.or('student_id.eq.$uid,batch_id.in.(${batchIds.join(',')})') : tests.eq('student_id', uid);
-  Future<List<Map<String, dynamic>>> none() async => const [];
-  return Future.wait<List<Map<String, dynamic>>>([
-    _rows(tests.order('test_date', ascending: true).limit(10)),
-    // Read to the end (1000 rows per request): the tile is a count, a silent cap would make it wrong.
-    batchIds.isNotEmpty
-        ? _rows(fetchAllRows((from, to) => supabase.from('homework').select('id, title, due_date, homework_type').inFilter('batch_id', batchIds).order('due_date', ascending: true).order('id').range(from, to)))
-        : none(),
-    batchIds.isNotEmpty
-        ? _rows(supabase.from('exams').select('id, name, description, batch_id, exam_date, start_time, total_marks, batch:batches(name, subject)').inFilter('batch_id', batchIds).gte('exam_date', todayIso).order('exam_date', ascending: true).limit(5))
-        : none(),
-  ]);
-}
-
-Future<_DashboardData> _loadDashboard(String uid, String? createdAt) async {
+Future<_DashboardData> _loadDashboard(String uid) async {
   final todayIso = getTodayIST();
-  final ymd = todayIso.split('-').map(int.parse).toList();
-  // One wave: the batch-scoped reads start together with everything else, on the batch ids of the last load.
-  // Only a changed enrolment (or the very first load on this phone) asks for them again after the first wave.
-  final known = (Storage.getJSONSync<List<dynamic>?>(_batchIdsKey(uid), null) ?? const []).whereType<String>().toList();
-  final early = known.isEmpty ? null : _batchScoped(uid, known, todayIso);
-  // Attendance: a HEAD count plus the (few) sessions that were not "present". No full rows cross the wire.
   final results = await Future.wait<Object?>([
     supabase.from('enrollments').select('batch_id, batch:batch_id(id, name, subject, schedule, batch_tutors(tutor_id, profiles(full_name)))').eq('student_id', uid).eq('is_active', true),
-    loadAttendanceCounts(uid).then<AttendanceCounts?>((n) => n, onError: (_) => null),
-    _rows(fetchAllRows((from, to) => supabase.from('marks').select('score, exam:exam_id(total_marks)').eq('student_id', uid).order('id').range(from, to))),
-    _rows(supabase.from('notifications').select('id, title, message, created_at, link, read, is_read').eq('user_id', uid).order('created_at', ascending: false).limit(50)),
-    _rows(supabase.from('messages').select('id, text, created_at, is_read, sender:profiles!sender_id(full_name)').eq('receiver_id', uid).order('created_at', ascending: false).limit(50)),
+    _rows(supabase.from('attendance').select('status').eq('student_id', uid)),
+    _rows(supabase.from('marks').select('score, exam:exam_id(total_marks)').eq('student_id', uid)),
+    _rows(supabase.from('notifications').select().eq('user_id', uid).order('created_at', ascending: false).limit(50)),
+    _rows(supabase.from('messages').select('*, sender:profiles!sender_id(full_name)').eq('receiver_id', uid).order('created_at', ascending: false).limit(50)),
     _row(supabase.from('tuition_timings').select().eq('date', todayIso).isFilter('batch_id', null).maybeSingle()),
-    _rows(fetchAllRows((from, to) => supabase.from('homework_submissions').select('homework_id').eq('student_id', uid).order('homework_id').range(from, to))),
-    // This month's fee rows only (Today card). Any failure hides the fee row rather than claiming a due.
-    supabase.from('payments').select('*').eq('student_id', uid).eq('year', ymd[0]).eq('month', ymd[1]).then<List<Map<String, dynamic>>?>((r) => r, onError: (_) => null),
   ]);
   final enrollments = results[0] as List<Map<String, dynamic>>;
-  final counts = results[1] as AttendanceCounts?;
+  final attendance = results[1] as List<Map<String, dynamic>>;
   final marks = results[2] as List<Map<String, dynamic>>;
   final notifs = results[3] as List<Map<String, dynamic>>;
   final msgs = results[4] as List<Map<String, dynamic>>;
   final timing = results[5] as Map<String, dynamic>?;
-  final submittedIds = (results[6] as List<Map<String, dynamic>>).map((s) => s['homework_id'] as String).toSet();
   final batchIds = enrollments.map((e) => e['batch_id'] as String).toList();
 
-  final sameBatches = early != null && known.length == batchIds.length && known.toSet().containsAll(batchIds);
-  final second = sameBatches ? await early : await _batchScoped(uid, batchIds, todayIso);
-  if (!sameBatches) unawaited(Storage.setJSON(_batchIdsKey(uid), batchIds));
-  final homework = second[1];
-  final feeRows = results[7] as List<Map<String, dynamic>>?;
+  var tests = supabase.from('test_papers').select('id, title, test_date, batch_id, student_id').gte('test_date', todayIso);
+  tests = batchIds.isNotEmpty ? tests.or('student_id.eq.$uid,batch_id.in.(${batchIds.join(',')})') : tests.eq('student_id', uid);
+
+  var homework = <Map<String, dynamic>>[];
+  var submittedIds = <String>{};
+  final testRes = await Future.wait<Object?>([
+    _rows(tests.order('test_date', ascending: true).limit(10)),
+    if (batchIds.isNotEmpty)
+      Future.wait([
+        _rows(supabase.from('homework').select('id, title, due_date, homework_type').inFilter('batch_id', batchIds).order('due_date', ascending: true)),
+        _rows(supabase.from('homework_submissions').select('homework_id').eq('student_id', uid)),
+      ]).then((r) {
+        homework = r[0];
+        submittedIds = r[1].map((s) => s['homework_id'] as String).toSet();
+        return null;
+      }),
+  ]);
   // Same rule as the Homework list (homework/homework_shared.dart); the tile counts pending + overdue.
   final pendingHomework = homework.where((h) {
     final submitted = submittedIds.contains(h['id']);
@@ -199,11 +154,9 @@ Future<_DashboardData> _loadDashboard(String uid, String? createdAt) async {
   }).toList();
 
   final seen = <String>{};
-  final upcomingTests = second[0].where((t) => seen.add(t['id'] as String)).take(5).toList();
+  final upcomingTests = (testRes[0] as List<Map<String, dynamic>>).where((t) => seen.add(t['id'] as String)).take(5).toList();
 
-  // "Attended" = present + late, as before.
-  final attendanceTotal = counts?.total ?? 0;
-  final present = (counts?.present ?? 0) + (counts?.late ?? 0);
+  final present = attendance.where((a) => a['status'] == 'present' || a['status'] == 'late').length;
   final totalScore = marks.fold<num>(0, (s, m) => s + ((m['score'] as num?) ?? 0));
   final totalMax = marks.fold<num>(0, (s, m) => s + ((_map(m['exam'])?['total_marks'] as num?) ?? 0));
 
@@ -228,10 +181,9 @@ Future<_DashboardData> _loadDashboard(String uid, String? createdAt) async {
 
   return _DashboardData(
     enrolledCount: enrollments.length,
-    attendanceRate: attendanceTotal > 0 ? ((present / attendanceTotal) * 100).round() : 0,
+    attendanceRate: attendance.isNotEmpty ? ((present / attendance.length) * 100).round() : 0,
     present: present,
-    attendanceTotal: attendanceTotal,
-    lateCount: counts?.late ?? 0,
+    attendanceTotal: attendance.length,
     avgScore: totalMax > 0 ? ((totalScore / totalMax) * 100).round() : 0,
     marksCount: marks.length,
     pendingHomeworkCount: pendingHomework.length,
@@ -241,9 +193,6 @@ Future<_DashboardData> _loadDashboard(String uid, String? createdAt) async {
     notifications: notifs,
     messages: msgs,
     timing: timing != null ? TuitionTiming.fromJson(timing) : null,
-    dueSoonHomework: homeworkDueSoon(homework, submittedIds, todayIso).take(10).toList(),
-    upcomingExams: second[2],
-    feeDue: feeRows == null ? null : feeDueThisMonth(createdAt, feeRows, now: DateTime(ymd[0], ymd[1], ymd[2])),
   );
 }
 
@@ -357,15 +306,8 @@ class StudentDashboardScreen extends HookConsumerWidget {
     final perf = ref.watch(perfProvider);
     final profile = ref.watch(profileProvider);
     final uid = profile!.id;
-    // Weekly revision quiz: create this week's personal quiz once its slot has passed (idempotent, fire-and-forget;
-    // the daily cron covers students who don't open the app).
-    // Throttled (once per student per day) and deferred so it never competes with the dashboard's own first load.
-    useEffect(() {
-      final t = Timer(const Duration(seconds: 3), () => ensureRevisionQuizzesDaily(uid));
-      return t.cancel;
-    }, [uid]);
     final data = useAsyncData<_DashboardData>(
-      () => _loadDashboard(uid, profile.createdAt),
+      () => _loadDashboard(uid),
       cacheKey: 'student-dashboard:$uid',
       keys: [uid],
       decode: (j) => _DashboardData.fromJson(Map<String, dynamic>.from(j as Map)),
@@ -373,41 +315,7 @@ class StudentDashboardScreen extends HookConsumerWidget {
     );
     final d = data.data;
     final derived = useMemoized(() => d == null ? null : _derive(d), [d]);
-    final todayIso = getTodayIST();
-    final todaySummary = useMemoized(
-      () => d == null
-          ? null
-          : buildTodaySummary(
-              classes: d.todayClasses,
-              holidayReason: d.timing?.isHoliday == true ? (d.timing!.holidayReason ?? '') : null,
-              dueSoon: d.dueSoonHomework,
-              exams: d.upcomingExams,
-              tests: d.upcomingTests,
-              fee: d.feeDue,
-              todayIso: todayIso,
-            ),
-      [d, todayIso],
-    );
-    // Study streak: its own cached, bounded read (shared with the badges section by cache key).
-    final activeDays = useAsyncData<List<String>>(
-      () => fetchActiveDays(uid, todayIso),
-      cacheKey: studyStreakCacheKey(uid),
-      keys: [uid, todayIso],
-      decode: (j) => (j as List).whereType<String>().toList(),
-    );
-    final goalInit = useMemoized(() => readWeeklyGoal(uid), [uid]);
-    final weeklyGoal = useState(goalInit);
-    final streak = useMemoized(() => activeDays.data == null ? null : computeStreak(activeDays.data!, todayIso, weeklyGoal: weeklyGoal.value), [activeDays.data, todayIso, weeklyGoal.value]);
-    // Streak milestones / weekly goal -> linked parents, once per key, only on fresh data.
-    useEffect(() {
-      if (streak != null && !activeDays.fromCache) reportAchievements(uid, streak: streak, todayIso: todayIso);
-      return null;
-    }, [streak, activeDays.fromCache]);
     final layout = useLayout();
-    // Sections are built by the list as they come near the viewport. The ones mounted with the screen keep
-    // their staggered entrance; one that is only built while scrolling appears at once.
-    final openedAt = useMemoized(() => DateTime.now().millisecondsSinceEpoch);
-    int stagger(int delay) => DateTime.now().millisecondsSinceEpoch - openedAt > 700 ? 0 : delay;
 
     final hour = getISTDateParts(DateTime.now()).hour;
     final greeting = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
@@ -470,9 +378,15 @@ class StudentDashboardScreen extends HookConsumerWidget {
     final unreadCount = derived?.unread ?? 0;
     final greetingIcon = hour < 12 ? LucideIcons.sun : hour < 17 ? LucideIcons.sun : LucideIcons.moon;
 
-    final sections = <Widget Function()>[
+    return AppScreen(
+      onRefresh: data.refresh,
+      refreshing: data.refreshing,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: Spacing.md,
+        children: [
           // Hero card with ambient lighting and refined typography
-          () => Reveal(
+          Reveal(
             child: AppCard(
               padded: false,
               radius: BorderRadius.circular(Radii.xxl),
@@ -669,20 +583,12 @@ class StudentDashboardScreen extends HookConsumerWidget {
           ),
 
           if (data.loading && d == null)
-            () => const _DashboardSkeleton()
+            const SkeletonList(count: 4)
           else if (data.error != null && d == null)
-            () => ErrorState(error: data.error, onRetry: data.refetch)
+            ErrorState(error: data.error, onRetry: data.refetch)
           else if (d != null) ...[
-            // Today: one glance at classes, what is due, the next exam and this month's fee.
-            if (todaySummary != null)
-              () => Reveal(
-                once: 'student-dashboard-today',
-                delay: 30,
-                child: _SectionCard(title: 'Today', accent: Palette.orange[500]!, child: TodayBody(summary: todaySummary)),
-              ),
-
             // Stat tiles: 4-card grid with responsive metric cards
-            () => Reveal(
+            Reveal(
               delay: 60,
               child: StatGrid(
                 children: [
@@ -699,7 +605,7 @@ class StudentDashboardScreen extends HookConsumerWidget {
                     title: 'Attendance Rate',
                     value: rate,
                     suffix: '%',
-                    trend: '${d.present}/${d.attendanceTotal} sessions attended${d.lateCount > 0 ? ' · ${d.lateCount} late' : ''}',
+                    trend: '${d.present}/${d.attendanceTotal} sessions attended',
                     color: rate >= 75 ? Palette.emerald[500]! : Palette.amber[500]!,
                     icon: LucideIcons.clipboardCheck,
                     badge: rate >= 75 ? 'Target Met' : 'Needs Focus',
@@ -731,45 +637,23 @@ class StudentDashboardScreen extends HookConsumerWidget {
               ),
             ),
 
-            // Missing profile details: an occasional nudge (the widget decides when).
-            () => ProfileReminderCard(onFill: () => context.push('/student/profile')),
-
-            // Study streak + weekly goal (hidden only when its first read failed with nothing cached).
-            if (activeDays.data != null || activeDays.error == null)
-              () => Reveal(
-                once: 'student-dashboard-streak',
-                delay: stagger(90),
-                child: _SectionCard(
-                  title: 'Study Streak',
-                  accent: Palette.orange[500]!,
-                  child: StudyStreakBody(
-                    streak: streak,
-                    onGoalChanged: (g) {
-                      weeklyGoal.value = clampWeeklyGoal(g);
-                      unawaited(saveWeeklyGoal(uid, g));
-                    },
-                  ),
-                ),
-              ),
-
-            // Next exam / test countdown -> study plan.
-            () => Reveal(
-              once: 'student-dashboard-countdown',
-              delay: stagger(105),
-              child: _SectionCard(title: 'Exam Countdown', accent: Palette.rose[500]!, child: ExamCountdownBody(next: todaySummary?.next, uid: uid)),
-            ),
-
             // Today's tuition schedule widget
-            () => Reveal(
-              once: 'student-dashboard-schedule',
-              delay: stagger(120),
+            Reveal(
+              delay: 120,
               child: TodayTuitionScheduleWidget(timing: d.timing, role: UserRole.student, onManage: () => context.push('/student/calendar')),
             ),
+            const StudentProgressCard(),
+            FeatureShortcuts(title: 'Study smarter', items: [
+              (label: 'Live Classes', sub: 'Join live & recordings', icon: LucideIcons.video, color: Palette.rose[500]!, path: '/student/live'),
+              (label: 'Mock Tests', sub: 'Timed, with rank', icon: LucideIcons.timer, color: Palette.cyan[600]!, path: '/student/mock-tests'),
+              (label: 'AI Answer Check', sub: 'Photo your answer', icon: LucideIcons.sparkles, color: Palette.violet[600]!, path: '/student/ai-feedback'),
+              (label: 'My Progress', sub: 'Strengths & weak chapters', icon: LucideIcons.chartLine, color: Palette.indigo[600]!, path: '/student/insights'),
+              (label: 'Streak & Rewards', sub: 'Points & rewards store', icon: LucideIcons.flame, color: Palette.amber[600]!, path: '/student/rewards'),
+            ]),
 
             // Quick actions with 6 comprehensive shortcuts
-            () => Reveal(
-              once: 'student-dashboard-actions',
-              delay: stagger(180),
+            Reveal(
+              delay: 180,
               child: _SectionCard(
                 title: 'Quick Actions',
                 accent: indigo,
@@ -876,9 +760,8 @@ class StudentDashboardScreen extends HookConsumerWidget {
             ),
 
             // Today's classes
-            () => Reveal(
-              once: 'student-dashboard-classes',
-              delay: stagger(240),
+            Reveal(
+              delay: 240,
               child: _SectionCard(
                 title: d.todayClasses.isNotEmpty ? "Today's Classes (${d.todayClasses.length})" : "Today's Classes",
                 accent: Palette.emerald[500]!,
@@ -921,7 +804,7 @@ class StudentDashboardScreen extends HookConsumerWidget {
                                       decoration: BoxDecoration(
                                         color: isDark ? const Color.fromRGBO(16, 185, 129, 0.2) : Palette.emerald[100],
                                         borderRadius: BorderRadius.circular(14),
-                                        boxShadow: perf.shadows ? Shadows.card : null,
+                                        boxShadow: Shadows.card,
                                       ),
                                       child: Icon(LucideIcons.graduationCap, size: 22, color: emerald),
                                     ),
@@ -976,7 +859,7 @@ class StudentDashboardScreen extends HookConsumerWidget {
                                 color: isDark ? const Color.fromRGBO(16, 185, 129, 0.15) : Palette.emerald[50],
                                 borderRadius: BorderRadius.circular(20),
                                 border: Border.all(color: isDark ? const Color.fromRGBO(16, 185, 129, 0.3) : Palette.emerald[200]!),
-                                boxShadow: perf.shadows ? Shadows.card : null,
+                                boxShadow: Shadows.card,
                               ),
                               child: Icon(LucideIcons.calendarDays, size: 28, color: emerald),
                             ),
@@ -1002,9 +885,8 @@ class StudentDashboardScreen extends HookConsumerWidget {
             ),
 
             // Quick notifications panel
-            () => Reveal(
-              once: 'student-dashboard-notifications',
-              delay: stagger(300),
+            Reveal(
+              delay: 300,
               child: _SectionCard(
                 title: 'Quick Notifications',
                 accent: indigo,
@@ -1015,9 +897,8 @@ class StudentDashboardScreen extends HookConsumerWidget {
 
             // Performance summary
             if (d.attendanceTotal > 0 || d.marksCount > 0)
-              () => Reveal(
-                once: 'student-dashboard-performance',
-                delay: stagger(360),
+              Reveal(
+                delay: 360,
                 child: _SectionCard(
                   title: 'Academic Performance',
                   accent: Palette.purple[500]!,
@@ -1094,64 +975,8 @@ class StudentDashboardScreen extends HookConsumerWidget {
                 ),
               ),
           ],
-    ];
-
-    // A builder list, not a Column in a scroll view: on a 2 GB phone only the hero and the tiles are built
-    // and laid out for the first frame; the cards below follow as they scroll within the cache extent.
-    return AppScreen(
-      scroll: false,
-      padded: false,
-      child: RefreshIndicator.adaptive(
-        onRefresh: data.refresh,
-        color: c.primary,
-        backgroundColor: c.card,
-        child: ListView.builder(
-          physics: const AlwaysScrollableScrollPhysics(),
-          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-          padding: EdgeInsets.fromLTRB(Spacing.lg, Spacing.lg, Spacing.lg, Spacing.xxl + MediaQuery.paddingOf(context).bottom),
-          scrollCacheExtent: ScrollCacheExtent.pixels(perf.listCacheExtent),
-          addAutomaticKeepAlives: false,
-          itemCount: sections.length,
-          itemBuilder: (_, i) => Padding(padding: EdgeInsets.only(top: i == 0 ? 0 : Spacing.md), child: sections[i]()),
-        ),
+        ],
       ),
-    );
-  }
-}
-
-/// First load with nothing cached: placeholders in the shape of what follows (tile grid, then cards), so the
-/// page does not jump when the numbers arrive.
-class _DashboardSkeleton extends ConsumerWidget {
-  const _DashboardSkeleton();
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final c = ref.watch(colorsProvider);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: Spacing.md,
-      children: [
-        StatGrid(
-          children: [
-            for (var i = 0; i < 4; i++)
-              Container(
-                padding: const EdgeInsets.all(Spacing.lg),
-                decoration: BoxDecoration(color: c.card, borderRadius: BorderRadius.circular(Radii.xxl), border: Border.all(color: c.cardBorder)),
-                child: const Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Skeleton(width: 38, height: 38, radius: 13),
-                    Padding(padding: EdgeInsets.only(top: Spacing.md), child: Skeleton(width: 64, height: 34)),
-                    Padding(padding: EdgeInsets.only(top: 4), child: Skeleton(widthFactor: 0.7, height: 14)),
-                    Padding(padding: EdgeInsets.only(top: 6), child: Skeleton(widthFactor: 0.9, height: 12)),
-                  ],
-                ),
-              ),
-          ],
-        ),
-        const SkeletonCard(lines: 2),
-        const SkeletonCard(lines: 4),
-      ],
     );
   }
 }
@@ -1223,7 +1048,6 @@ class _HeroPill extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final c = ref.watch(colorsProvider);
     final isDark = ref.watch(isDarkProvider);
-    final shadows = ref.watch(perfProvider.select((p) => p.shadows));
     final b = badgeColors(badgeTone, isDark);
     return Semantics(
       button: true,
@@ -1236,7 +1060,7 @@ class _HeroPill extends ConsumerWidget {
             color: isDark ? c.surface : c.card,
             borderRadius: BorderRadius.circular(Radii.xl),
             border: Border.all(color: isDark ? accent.withValues(alpha: 0.25) : c.cardBorder),
-            boxShadow: shadows ? Shadows.card : null,
+            boxShadow: Shadows.card,
           ),
           child: Row(
             spacing: Spacing.sm,
@@ -1248,7 +1072,7 @@ class _HeroPill extends ConsumerWidget {
                   color: soft,
                   borderRadius: BorderRadius.circular(12),
                   border: Border.all(color: accent.withValues(alpha: isDark ? 0.35 : 0.2)),
-                  boxShadow: shadows ? Shadows.card : null,
+                  boxShadow: Shadows.card,
                 ),
                 child: Icon(icon, size: 17, color: accent),
               ),
@@ -1473,7 +1297,7 @@ class _Action extends ConsumerWidget {
                           child: Container(
                             width: 38,
                             height: 38,
-                            decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(11), boxShadow: shadows ? Shadows.raised : null),
+                            decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(11), boxShadow: Shadows.raised),
                             child: Icon(icon, size: 20, color: Palette.white),
                           ),
                         ),

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -12,7 +13,9 @@ import '../../hooks/use_row_cache.dart';
 import '../../hooks/use_windowed.dart';
 import '../../lib/confirm.dart';
 import '../../lib/date_utils.dart';
+import '../../lib/device_tier.dart' show motionScale;
 import '../../lib/files.dart';
+import '../../lib/haptics.dart';
 import '../../lib/isolates.dart';
 import '../../lib/marks.dart';
 import '../../lib/marks_csv.dart';
@@ -24,6 +27,7 @@ import '../../models/models.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
 import '../../lib/my_batches.dart';
+import 'marks_tools.dart';
 
 class MarksheetPhoto {
   final String url;
@@ -46,37 +50,40 @@ class StudentMark {
   const StudentMark({required this.studentId, this.fullName, required this.email, this.score, required this.remarks, this.marksheetUrl, this.marksheetFileName, required this.marksheetPhotos});
 
   StudentMark copyWith({num? score, bool clearScore = false, String? remarks, List<MarksheetPhoto>? marksheetPhotos}) => StudentMark(
-        studentId: studentId,
-        fullName: fullName,
-        email: email,
-        score: clearScore ? null : (score ?? this.score),
-        remarks: remarks ?? this.remarks,
-        marksheetUrl: marksheetUrl,
-        marksheetFileName: marksheetFileName,
-        marksheetPhotos: marksheetPhotos ?? this.marksheetPhotos,
-      );
+    studentId: studentId,
+    fullName: fullName,
+    email: email,
+    score: clearScore ? null : (score ?? this.score),
+    remarks: remarks ?? this.remarks,
+    marksheetUrl: marksheetUrl,
+    marksheetFileName: marksheetFileName,
+    marksheetPhotos: marksheetPhotos ?? this.marksheetPhotos,
+  );
 
   Map<String, dynamic> toJson() => {
-        'student_id': studentId,
-        'full_name': fullName,
-        'email': email,
-        'score': score,
-        'remarks': remarks,
-        'marksheet_url': marksheetUrl,
-        'marksheet_file_name': marksheetFileName,
-        'marksheet_photos': [for (final p in marksheetPhotos) p.toJson()],
-      };
+    'student_id': studentId,
+    'full_name': fullName,
+    'email': email,
+    'score': score,
+    'remarks': remarks,
+    'marksheet_url': marksheetUrl,
+    'marksheet_file_name': marksheetFileName,
+    'marksheet_photos': [for (final p in marksheetPhotos) p.toJson()],
+  };
 
   factory StudentMark.fromJson(Map<String, dynamic> j) => StudentMark(
-        studentId: (j['student_id'] as String?) ?? '',
-        fullName: j['full_name'] as String?,
-        email: (j['email'] as String?) ?? '',
-        score: j['score'] as num?,
-        remarks: (j['remarks'] as String?) ?? '',
-        marksheetUrl: j['marksheet_url'] as String?,
-        marksheetFileName: j['marksheet_file_name'] as String?,
-        marksheetPhotos: [for (final p in (j['marksheet_photos'] as List? ?? const [])) if (p is Map) MarksheetPhoto.fromJson(Map<String, dynamic>.from(p))],
-      );
+    studentId: (j['student_id'] as String?) ?? '',
+    fullName: j['full_name'] as String?,
+    email: (j['email'] as String?) ?? '',
+    score: j['score'] as num?,
+    remarks: (j['remarks'] as String?) ?? '',
+    marksheetUrl: j['marksheet_url'] as String?,
+    marksheetFileName: j['marksheet_file_name'] as String?,
+    marksheetPhotos: [
+      for (final p in (j['marksheet_photos'] as List? ?? const []))
+        if (p is Map) MarksheetPhoto.fromJson(Map<String, dynamic>.from(p)),
+    ],
+  );
 }
 
 class _ReportCard {
@@ -99,8 +106,8 @@ String? _getLinkedTestPaperId(String? text) {
   final markerStart = text.contains('[TP:')
       ? text.indexOf('[TP:') + 4
       : text.contains('[linked_test_paper:')
-          ? text.indexOf('[linked_test_paper:') + 19
-          : -1;
+      ? text.indexOf('[linked_test_paper:') + 19
+      : -1;
   if (markerStart == -1) return null;
   final end = text.indexOf(']', markerStart);
   if (end == -1) return null;
@@ -124,12 +131,14 @@ Future<Map<String, dynamic>?> _readCache(String key) async {
 
 Future<void> _writeCache(String key, Map<String, dynamic> value) => Storage.setJSON(StorageKeys.cachePrefix + key, {'at': DateTime.now().millisecondsSinceEpoch, 'value': value});
 
-List<T> _list<T>(Object? v, T Function(Map<String, dynamic>) f) => [for (final x in (v as List? ?? const [])) if (x is Map) f(Map<String, dynamic>.from(x))];
+List<T> _list<T>(Object? v, T Function(Map<String, dynamic>) f) => [
+  for (final x in (v as List? ?? const []))
+    if (x is Map) f(Map<String, dynamic>.from(x)),
+];
 
 /// Top-level so the closure sent to the isolate captures only its own arguments (a build-scope closure would drag
 /// the widget context along and fail to serialise).
-Future<List<CsvMarkRow>> _parseCsvOffThread(String text, List<StudentLite> students, num totalMarks) =>
-    runHeavy(() => parseMarksCsv(text, students, totalMarks), size: text.length);
+Future<List<CsvMarkRow>> _parseCsvOffThread(String text, List<StudentLite> students, num totalMarks) => runHeavy(() => parseMarksCsv(text, students, totalMarks), size: text.length);
 
 /// Raw marks from a typed cell, matching what the CSV import stores: "46" → 46, "46/60" → 46.
 /// [parseScoreExpression] turns a fraction into a percent of 100, so "46/60" on a 60-mark exam was saved as
@@ -144,12 +153,40 @@ num? parseTypedMarks(String input, int totalMarks) {
   if (slash >= 0) {
     final outOf = num.tryParse(t.substring(slash + 1).trim());
     if (outOf == null || outOf != total) return null;
-    earned = num.tryParse(t.substring(0, slash).trim());
+    earned = int.tryParse(t.substring(0, slash).trim());
   } else {
-    earned = parseScoreExpression(t);
+    // marks.score is INTEGER: "46.5" or "4x" is rejected with an inline error, never silently truncated.
+    earned = int.tryParse(t);
   }
   if (earned == null || earned < 0 || earned > total) return null;
   return earned;
+}
+
+/// Inline error for a typed marks cell, or null when it is empty or valid (same rule as [parseTypedMarks]).
+String? marksInputError(String input, int totalMarks) {
+  final t = input.trim();
+  if (t.isEmpty || parseTypedMarks(t, totalMarks) != null) return null;
+  final total = totalMarks <= 0 ? 100 : totalMarks;
+  final n = num.tryParse(t.split('/').first.trim());
+  if (n != null && n < 0) return "Marks can't be negative";
+  if (n != null && n > total) return 'Max marks is $total';
+  if (n != null && n != n.truncate()) return 'Whole marks only';
+  return 'Enter marks like 46 or 46/$total';
+}
+
+final _absentCell = RegExp(r'^(a|ab|absent)$', caseSensitive: false);
+
+/// One pasted spreadsheet cell, in roster order: a valid [score], an [absent] marker (blank / A / AB), or neither (invalid).
+typedef PastedMark = ({String raw, num? score, bool absent});
+
+/// Splits a copied spreadsheet column (newline / tab / comma separated) into cells. Blank cells are kept so the
+/// following values stay aligned with the roster; trailing blanks (a copied column ends with a newline) are dropped.
+List<PastedMark> parsePastedMarksColumn(String text, int totalMarks) {
+  final cells = text.split(RegExp(r'\r\n|[\r\n\t,]')).map((c) => c.replaceAll('"', '').trim()).toList();
+  while (cells.isNotEmpty && cells.last.isEmpty) {
+    cells.removeLast();
+  }
+  return [for (final c in cells) (raw: c, score: parseTypedMarks(c, totalMarks), absent: c.isEmpty || _absentCell.hasMatch(c))];
 }
 
 /// Unsaved field text per student (score, remarks) — written per keystroke without a rebuild, applied on blur or save.
@@ -184,14 +221,32 @@ class TutorMarksScreen extends HookConsumerWidget {
     final selectedBatch = useState('all');
     final currentExam = useState<Exam?>(null);
     final drafts = useRef(<String, _Draft>{});
-    // One focus node per visible score field, so "next" on a remarks keyboard lands on the next student's marks.
-    final scoreFocus = useRef(<String, FocusNode>{});
-    useEffect(() => () {
-          for (final n in scoreFocus.value.values) {
-            n.dispose();
-          }
-        }, const []);
-    FocusNode focusFor(String id) => scoreFocus.value[id] ??= FocusNode(debugLabel: 'marks:$id');
+    // Exam whose roster `students` holds (empty while a switch loads), and the roster as last loaded / saved:
+    // Save only writes a roster that belongs to the selected exam, and "unsaved" = edits since that load.
+    final loadedExamId = useState('');
+    final loadedStudents = useRef<List<StudentMark>>(const []);
+    final gridMode = useState(false);
+    // Students whose typed marks are out of range / unparseable; Save stays disabled while any remain.
+    final invalidIds = useState<Set<String>>(const {});
+    // Bumped when drafts are discarded wholesale (fetch, CSV / paste fill) so every card resyncs its fields.
+    final draftEpoch = useState(0);
+    // One marks-field FocusNode per student so "next" on the keyboard jumps down the roster.
+    // ponytail: nodes live for the screen's lifetime (one per student seen); prune if rosters get huge.
+    final focusNodes = useRef(<String, FocusNode>{});
+    useEffect(
+      () => () {
+        for (final n in focusNodes.value.values) {
+          n.dispose();
+        }
+      },
+      const [],
+    );
+    void resetDrafts() {
+      drafts.value.clear();
+      if (invalidIds.value.isNotEmpty) invalidIds.value = const {};
+      draftEpoch.value++;
+    }
+
     final pendingSync = useState(false);
     final syncFailure = useState(false);
     final lastSavedAt = useState<String?>(null);
@@ -226,7 +281,7 @@ class TutorMarksScreen extends HookConsumerWidget {
         final batchTutors = await tutorBatchLinkRows(userId);
         if (!mounted()) return;
         if (batchTutors.isNotEmpty) {
-          final data = await supabase.from('batches').select('id, name, subject, is_active').inFilter('id', batchTutors.map((bt) => bt['batch_id'] as String).toList()).eq('is_active', true);
+          final data = await supabase.from('batches').select('*').inFilter('id', batchTutors.map((bt) => bt['batch_id'] as String).toList()).eq('is_active', true);
           if (!mounted()) return;
           batches.value = data.map(Batch.fromJson).toList();
         }
@@ -263,10 +318,6 @@ class TutorMarksScreen extends HookConsumerWidget {
       }
       final batchIds = batches.value.map((b) => b.id).toList();
       final today = getTodayIST();
-      // The test-paper lookup does not depend on the exam list: both reads go out together.
-      var tpQuery = supabase.from('test_papers').select('id, title, description, batch_id, student_id, test_date, test_type').inFilter('batch_id', batchIds).isFilter('student_id', null).lte('test_date', today);
-      if (selectedBatch.value != 'all') tpQuery = tpQuery.eq('batch_id', selectedBatch.value);
-      final testPapersF = tpQuery.order('test_date', ascending: false).then<List<Map<String, dynamic>>?>((r) => r).catchError((_) => null);
       List<Exam> nextExams;
       try {
         nextExams = (await queryExams(batchIds, today)).map(Exam.fromJson).toList();
@@ -281,7 +332,19 @@ class TutorMarksScreen extends HookConsumerWidget {
       }
       if (!mounted()) return;
 
-      final testPaperData = await testPapersF;
+      List<Map<String, dynamic>>? testPaperData;
+      try {
+        var tpQuery = supabase
+            .from('test_papers')
+            .select('id, title, description, batch_id, student_id, test_date, test_type')
+            .inFilter('batch_id', batchIds)
+            .isFilter('student_id', null)
+            .lte('test_date', today);
+        if (selectedBatch.value != 'all') tpQuery = tpQuery.eq('batch_id', selectedBatch.value);
+        testPaperData = await tpQuery.order('test_date', ascending: false);
+      } catch (_) {
+        testPaperData = null;
+      }
       if (!mounted()) return;
       if (testPaperData != null && testPaperData.isNotEmpty) {
         final linkedPaperIds = nextExams.map((e) => _getLinkedTestPaperId(e.description)).whereType<String>().toSet();
@@ -330,7 +393,7 @@ class TutorMarksScreen extends HookConsumerWidget {
       final nextExamId = nextExams.firstOrNull?.id ?? '';
       selectedExam.value = nextExamId;
       if (nextExamId.isEmpty) currentExam.value = null;
-      drafts.value.clear();
+      resetDrafts();
       students.value = const [];
       await _writeCache(cacheKey, {'exams': examsJson, 'selectedExam': nextExamId});
       await _writeCache(baseCacheKey, {'batches': batchesJson, 'selectedBatch': selectedBatch.value, 'exams': examsJson, 'selectedExam': nextExamId});
@@ -339,18 +402,30 @@ class TutorMarksScreen extends HookConsumerWidget {
     final fetchStudentsAndMarks = useCallback(() async {
       loading.value = true;
       final examId = selectedExam.value;
+      // Switching exams fast: a slower load for exam A must never paint A's roster under exam B (Save would then
+      // write A's marks into B). Every await re-checks that this exam is still the selected one.
+      bool stale() => !mounted() || selectedExam.value != examId;
+      if (loadedExamId.value != examId) {
+        // Never leave the previous exam's roster (and its Save) on screen while this one loads.
+        loadedExamId.value = '';
+        students.value = const [];
+        loadedStudents.value = const [];
+        resetDrafts();
+      }
       final exam = exams.value.where((e) => e.id == examId).firstOrNull;
       currentExam.value = exam;
       final cacheKey = 'tutor-marks:students:$userId:$examId';
       final cached = await _readCache(cacheKey);
-      if (!mounted()) return;
+      if (stale()) return;
       final cachedStudents = cached == null ? const <StudentMark>[] : _list(cached['students'], StudentMark.fromJson);
       if (cachedStudents.isNotEmpty) {
         students.value = cachedStudents;
+        loadedStudents.value = cachedStudents;
+        loadedExamId.value = examId;
         initialMarkIds.value = {for (final id in (cached!['initialMarkIds'] as List? ?? const [])) id.toString()};
         if (cached['exam'] is Map) currentExam.value = Exam.fromJson(Map<String, dynamic>.from(cached['exam'] as Map));
         loading.value = false;
-        if (!await isOnlineNow()) return;
+        if (!await isOnlineNow() || stale()) return;
       }
       if (exam == null || exam.batchId.isEmpty) {
         students.value = const [];
@@ -359,17 +434,16 @@ class TutorMarksScreen extends HookConsumerWidget {
       }
       try {
         final enrollments = await supabase.from('enrollments').select('student_id').eq('batch_id', exam.batchId).eq('is_active', true);
-        if (!mounted()) return;
+        if (stale()) return;
         if (enrollments.isEmpty) {
           students.value = const [];
+          loadedExamId.value = examId;
           loading.value = false;
           return;
         }
-        final (profiles, existingMarks) = await (
-          supabase.from('profiles').select('id, full_name, email').inFilter('id', enrollments.map((e) => e['student_id'] as String).toList()),
-          supabase.from('marks').select('student_id, score, remarks, marksheet_url, marksheet_file_name, marksheet_photos').eq('exam_id', examId),
-        ).wait;
-        if (!mounted()) return;
+        final profiles = await supabase.from('profiles').select('*').inFilter('id', enrollments.map((e) => e['student_id'] as String).toList());
+        final existingMarks = await supabase.from('marks').select('student_id, score, remarks, marksheet_url, marksheet_file_name, marksheet_photos').eq('exam_id', examId);
+        if (stale()) return;
         final marksMap = {for (final m in existingMarks) m['student_id'] as String: m};
         final list = [
           for (final p in profiles)
@@ -384,21 +458,37 @@ class TutorMarksScreen extends HookConsumerWidget {
                 remarks: (m?['remarks'] as String?) ?? '',
                 marksheetUrl: m?['marksheet_url'] as String?,
                 marksheetFileName: m?['marksheet_file_name'] as String?,
-                marksheetPhotos: photos is List ? [for (final x in photos) if (x is Map) MarksheetPhoto.fromJson(Map<String, dynamic>.from(x))] : const [],
+                marksheetPhotos: photos is List
+                    ? [
+                        for (final x in photos)
+                          if (x is Map) MarksheetPhoto.fromJson(Map<String, dynamic>.from(x)),
+                      ]
+                    : const [],
               );
             }(),
         ];
+        // Stable alphabetical order (as attendance): "Paste column" fills rows by position.
+        list.sort((a, b) => (a.fullName ?? a.email).toLowerCase().compareTo((b.fullName ?? b.email).toLowerCase()));
         final ids = existingMarks.map((m) => m['student_id'] as String).toList();
         students.value = list;
+        loadedStudents.value = list;
+        loadedExamId.value = examId;
         initialMarkIds.value = ids.toSet();
-        drafts.value.clear();
-        await _writeCache(cacheKey, {'students': [for (final s in list) s.toJson()], 'exam': exam.toJson(), 'initialMarkIds': ids});
+        // The cache paint above may have shown an older exam (e.g. before a Total-marks edit); the list is the truth.
+        currentExam.value = exam;
+        resetDrafts();
+        await _writeCache(cacheKey, {
+          'students': [for (final s in list) s.toJson()],
+          'exam': exam.toJson(),
+          'initialMarkIds': ids,
+        });
       } catch (e) {
-        if (!mounted()) return;
+        if (stale()) return;
         toast.error(errorMessage(e));
-        students.value = const [];
+        // Keep a cache-painted roster (offline-ish failure); only clear when nothing for this exam is shown.
+        if (loadedExamId.value != examId) students.value = const [];
       }
-      if (mounted()) loading.value = false;
+      if (!stale()) loading.value = false;
     }, [selectedExam.value, userId]);
 
     useEffect(() {
@@ -414,6 +504,39 @@ class TutorMarksScreen extends HookConsumerWidget {
       return null;
     }, [selectedExam.value, fetchStudentsAndMarks]);
 
+    bool hasUnsaved() {
+      final now = students.value, was = loadedStudents.value;
+      if (identical(now, was) && drafts.value.isEmpty) return false;
+      final byId = {for (final s in was) s.studentId: s};
+      bool changed(StudentMark s) {
+        final o = byId[s.studentId];
+        return o == null || o.score != s.score || o.remarks != s.remarks || o.marksheetPhotos.length != s.marksheetPhotos.length;
+      }
+
+      // A blur that re-commits the same text is not an edit; a typed-but-unblurred field is.
+      final draftChanged = drafts.value.entries.any((e) {
+        final o = byId[e.key];
+        return o == null || e.value.score.trim() != (o.score == null ? '' : _n(o.score!)) || e.value.remarks != o.remarks;
+      });
+      return draftChanged || now.any(changed);
+    }
+
+    /// Refresh / exam or batch switch would drop typed marks: ask first. True when it is OK to continue.
+    Future<bool> confirmDiscard() async {
+      if (!hasUnsaved() || !context.mounted) return true;
+      return confirm(context, 'You have marks that are not saved yet. Discard them?', title: 'Unsaved marks', confirmLabel: 'Discard', cancelLabel: 'Keep editing', destructive: true);
+    }
+
+    Future<void> changeExam(String id) async {
+      if (id == selectedExam.value || !await confirmDiscard()) return;
+      selectedExam.value = id;
+    }
+
+    Future<void> changeBatch(String id) async {
+      if (id == selectedBatch.value || !await confirmDiscard()) return;
+      selectedBatch.value = id;
+    }
+
     void updateStudent(String studentId, StudentMark Function(StudentMark) fn) => students.value = [for (final s in students.value) s.studentId == studentId ? fn(s) : s];
 
     void commitDraft(String studentId, _Draft d) {
@@ -422,12 +545,52 @@ class TutorMarksScreen extends HookConsumerWidget {
       drafts.value.remove(studentId);
     }
 
+    /// Per keystroke: stash the text (no rebuild) and rebuild the screen only when this row's validity flips.
+    void onDraft(String studentId, _Draft d) {
+      drafts.value[studentId] = d;
+      final bad = marksInputError(d.score, currentExam.value?.totalMarks ?? 100) != null;
+      if (bad == invalidIds.value.contains(studentId)) return;
+      invalidIds.value = bad ? {...invalidIds.value, studentId} : ({...invalidIds.value}..remove(studentId));
+    }
+
     /// Fields still focused (or never blurred) when Save / Report Cards is tapped: apply their text first.
+    /// Invalid text stays a draft (shown with its inline error) instead of silently clearing the score.
     void flushDrafts() {
       for (final e in drafts.value.entries.toList()) {
-        commitDraft(e.key, e.value);
+        if (!invalidIds.value.contains(e.key)) commitDraft(e.key, e.value);
       }
     }
+
+    void focusStudent(String id) {
+      final node = focusNodes.value[id];
+      final ctx = node?.context;
+      if (node == null || ctx == null) return;
+      node.requestFocus();
+      Scrollable.ensureVisible(
+        ctx,
+        alignment: 0.3,
+        duration: Duration(milliseconds: (220 * motionScale).round()),
+        curve: Curves.easeOut,
+      );
+    }
+
+    /// Keyboard "next" on a marks field: jump to the next student's marks (paging in more rows if needed).
+    /// Read through [focusNextRef] so identity-cached rows always call the current build's roster.
+    void focusNext(String id) {
+      final list = students.value;
+      final i = list.indexWhere((s) => s.studentId == id);
+      if (i < 0 || i + 1 >= list.length) {
+        FocusManager.instance.primaryFocus?.unfocus();
+        return;
+      }
+      final nextId = list[i + 1].studentId;
+      if (i + 1 < studentRows.visible.length) return focusStudent(nextId);
+      studentRows.showMore();
+      WidgetsBinding.instance.addPostFrameCallback((_) => focusStudent(nextId));
+    }
+
+    final focusNextRef = useRef(focusNext);
+    focusNextRef.value = focusNext;
 
     Future<void> uploadMarksheet(StudentMark student, ImageSourceKind source) async {
       final exam = currentExam.value;
@@ -450,7 +613,15 @@ class TutorMarksScreen extends HookConsumerWidget {
       uploadingStudentId.value = student.studentId;
       try {
         final r = await uploadFile(file, UploadEntityType.marksheet, subPath: '${_toSafeSegment(batchName)}/${_toSafeSegment(exam.name)}/${_toSafeSegment(studentName)}');
-        updateStudent(student.studentId, (e) => e.copyWith(marksheetPhotos: [...e.marksheetPhotos, MarksheetPhoto(url: r.url, name: r.fileName.isNotEmpty ? r.fileName : file.name)]));
+        updateStudent(
+          student.studentId,
+          (e) => e.copyWith(
+            marksheetPhotos: [
+              ...e.marksheetPhotos,
+              MarksheetPhoto(url: r.url, name: r.fileName.isNotEmpty ? r.fileName : file.name),
+            ],
+          ),
+        );
         toast.success('Marksheet photo added');
       } catch (e) {
         toast.error(errorMessage(e, 'Failed to upload photo'));
@@ -461,16 +632,15 @@ class TutorMarksScreen extends HookConsumerWidget {
 
     void applyCsv(List<CsvMarkRow> csvRows) {
       final rows = csvRows.where((r) => r.studentId != null && r.include && r.score != null).toList();
-      // First matching row wins, as before.
-      final byStudent = <String, CsvMarkRow>{};
-      for (final r in rows) {
-        byStudent.putIfAbsent(r.studentId!, () => r);
-      }
       students.value = [
         for (final s in students.value)
-          if (byStudent[s.studentId] case final r?) s.copyWith(score: r.score) else s,
+          () {
+            final r = rows.where((x) => x.studentId == s.studentId).firstOrNull;
+            return r != null ? s.copyWith(score: r.score) : s;
+          }(),
       ];
-      drafts.value.clear();
+      resetDrafts();
+      haptics.successPattern();
       toast.success('${rows.length} mark${rows.length == 1 ? '' : 's'} filled in. Review and tap Save Marks.');
     }
 
@@ -505,11 +675,53 @@ class TutorMarksScreen extends HookConsumerWidget {
       if (applied != null) applyCsv(applied);
     }
 
+    /// "Paste column": a column of marks copied from a spreadsheet fills the roster top to bottom, after a preview.
+    Future<void> pasteColumn() async {
+      final exam = currentExam.value;
+      final roster = students.value;
+      if (exam == null || roster.isEmpty) return;
+      final text = (await Clipboard.getData(Clipboard.kTextPlain))?.text ?? '';
+      final cells = parsePastedMarksColumn(text, exam.totalMarks == 0 ? 100 : exam.totalMarks);
+      // ponytail: marks have no "absent" state (the API takes a score or nothing), so blank / A / AB cells
+      // leave that student untouched; they still consume a row so later values stay aligned.
+      final rows = [
+        for (var i = 0; i < cells.length && i < roster.length; i++)
+          if (!cells[i].absent)
+            CsvMarkRow(raw: cells[i].raw, studentId: roster[i].studentId, studentName: roster[i].fullName ?? roster[i].email, score: cells[i].score, include: cells[i].score != null),
+      ];
+      final fill = rows.where((r) => r.include).length;
+      if (fill == 0) {
+        toast.error('No marks found on the clipboard', 'Copy a column of marks from your spreadsheet, then tap Paste column.');
+        return;
+      }
+      haptics.lightClick();
+      if (!context.mounted) return;
+      final skipped = cells.take(roster.length).where((c) => c.absent).length;
+      final extra = cells.length - roster.length;
+      final applied = await showAppSheet<List<CsvMarkRow>>(
+        context,
+        title: 'Fill $fill student${fill == 1 ? '' : 's'}?',
+        subtitle: [
+          'Filled in roster order. Tap a row to exclude it.',
+          if (skipped > 0) '$skipped blank/AB cell${skipped == 1 ? '' : 's'} skipped.',
+          if (extra > 0) '$extra extra value${extra == 1 ? '' : 's'} ignored.',
+        ].join(' '),
+        scroll: false,
+        builder: (_) => _CsvReviewSheet(initial: rows),
+      );
+      if (applied != null) applyCsv(applied);
+    }
+
     void removePhoto(String studentId, String url) => updateStudent(studentId, (e) => e.copyWith(marksheetPhotos: e.marksheetPhotos.where((p) => p.url != url).toList()));
 
     Future<void> saveMarks() async {
       if (selectedExam.value.isEmpty) {
         toast.error('Please select an exam');
+        return;
+      }
+      final examId = selectedExam.value;
+      if (loadedExamId.value != examId) {
+        toast.info('Still loading this test', 'Try again in a moment.');
         return;
       }
       flushDrafts();
@@ -528,16 +740,22 @@ class TutorMarksScreen extends HookConsumerWidget {
                 'marksheetPhotos': [for (final p in s.marksheetPhotos) p.toJson()],
               },
         ];
-        final deletedStudentIds = [for (final s in students.value) if (initialMarkIds.value.contains(s.studentId) && s.score == null) s.studentId];
+        final deletedStudentIds = [
+          for (final s in students.value)
+            if (initialMarkIds.value.contains(s.studentId) && s.score == null) s.studentId,
+        ];
         if (marksToSave.isEmpty && deletedStudentIds.isEmpty) {
           toast.error('Please enter at least one mark or keep existing ones');
           return;
         }
-        final r = await sendOrQueue<Object?>(
-          '/api/tutor/marks',
-          {'examId': selectedExam.value, 'marks': marksToSave, 'deletedStudentIds': deletedStudentIds},
-          QueueMeta(kind: 'marks-save', clientId: selectedExam.value, label: 'Exam Marks: ${currentExam.value?.name ?? 'exam'} · ${marksToSave.length} student score${marksToSave.length == 1 ? '' : 's'}'),
-        );
+        final saved = students.value;
+        final savedExam = currentExam.value;
+        final r = await sendOrQueue<Object?>('/api/tutor/marks', {
+          'examId': examId,
+          'marks': marksToSave,
+          'deletedStudentIds': deletedStudentIds,
+        }, QueueMeta(kind: 'marks-save', clientId: examId, label: 'Exam Marks: ${savedExam?.name ?? 'exam'} · ${marksToSave.length} student score${marksToSave.length == 1 ? '' : 's'}'));
+        if (!mounted()) return;
         if (r.queued) {
           pendingSync.value = true;
           syncFailure.value = false;
@@ -549,13 +767,26 @@ class TutorMarksScreen extends HookConsumerWidget {
         pendingSync.value = false;
         syncFailure.value = false;
         lastSavedAt.value = DateTime.now().toUtc().toIso8601String();
+        // Cache the saved roster first: the refetch paints the cache, which still held the pre-save marks.
+        final savedIds = [
+          for (final s in saved)
+            if (s.score != null) s.studentId,
+        ];
+        await _writeCache('tutor-marks:students:$userId:$examId', {
+          'students': [for (final s in saved) s.toJson()],
+          if (savedExam != null) 'exam': savedExam.toJson(),
+          'initialMarkIds': savedIds,
+        });
+        if (!mounted() || selectedExam.value != examId) return;
+        initialMarkIds.value = savedIds.toSet();
+        if (identical(students.value, saved)) loadedStudents.value = saved;
         await fetchStudentsAndMarks();
       } catch (e, st) {
         captureException(e, stack: st);
         toast.error(errorMessage(e, 'Failed to save marks'));
         syncFailure.value = true;
       } finally {
-        saving.value = false;
+        if (mounted()) saving.value = false;
       }
     }
 
@@ -569,22 +800,38 @@ class TutorMarksScreen extends HookConsumerWidget {
         final ids = students.value.map((s) => s.studentId).toList();
         final results = await Future.wait([
           supabase.from('exams').select('id, name, exam_date, total_marks').eq('batch_id', exam.batchId).lte('exam_date', getTodayIST()).order('exam_date', ascending: false).limit(8),
-          supabase.from('attendance').select('student_id, status').eq('batch_id', exam.batchId).gte('date', getDaysAgoIST(90)).inFilter('student_id', ids),
+          () async {
+            // 90 days of a class easily passes PostgREST's 1000-row cap: page it, or report-card attendance % is wrong.
+            // The batch filter alone scopes it (an in.(ids) list would also overflow the URL on big rosters).
+            final rows = <Map<String, dynamic>>[];
+            for (var from = 0; ; from += 1000) {
+              final page = await supabase
+                  .from('attendance')
+                  .select('student_id, status')
+                  .eq('batch_id', exam.batchId)
+                  .gte('date', getDaysAgoIST(90))
+                  .order('date')
+                  .order('student_id')
+                  .range(from, from + 999);
+              rows.addAll(page);
+              if (page.length < 1000) return rows;
+            }
+          }(),
         ]);
         final batchExams = results[0];
-        final att = results[1];
+        final attByStudent = <String, List<Map<String, dynamic>>>{};
+        for (final a in results[1]) {
+          (attByStudent[(a['student_id'] ?? '').toString()] ??= []).add(a);
+        }
         final others = batchExams.where((e) => e['id'] != exam.id).take(6).toList();
         final otherMarks = others.isNotEmpty
             ? await supabase.from('marks').select('exam_id, student_id, score').inFilter('exam_id', others.map((e) => e['id'] as String).toList()).inFilter('student_id', ids)
             : const <Map<String, dynamic>>[];
         final markOf = {for (final m in otherMarks) '${m['exam_id']}:${m['student_id']}': m['score'] as num?};
-        final attBy = <String, ({int present, int total})>{};
-        for (final a in att) {
-          final id = (a['student_id'] ?? '').toString();
-          final p = attBy[id] ?? (present: 0, total: 0);
-          attBy[id] = (present: p.present + (a['status'] != 'absent' ? 1 : 0), total: p.total + 1);
-        }
-        final scored = [for (final s in students.value) if (s.score != null) s.score!];
+        final scored = [
+          for (final s in students.value)
+            if (s.score != null) s.score!,
+        ];
         String fmt(String d) => formatDisplayDateIST(d.length >= 10 ? d.substring(0, 10) : d, 'd MMM y');
         final batch = batchMap[exam.batchId];
         final total = exam.totalMarks == 0 ? 100 : exam.totalMarks;
@@ -599,6 +846,7 @@ class TutorMarksScreen extends HookConsumerWidget {
           students: [
             for (final s in students.value)
               () {
+                final rows = attByStudent[s.studentId] ?? const <Map<String, dynamic>>[];
                 return _ReportCard(
                   s.studentId,
                   ReportCardStudent(
@@ -606,7 +854,7 @@ class TutorMarksScreen extends HookConsumerWidget {
                     email: s.email,
                     rank: s.score == null ? null : 1 + scored.where((x) => x > s.score!).length,
                     classSize: students.value.length,
-                    attendance: attBy[s.studentId] ?? (present: 0, total: 0),
+                    attendance: (present: rows.where((a) => a['status'] != 'absent').length, total: rows.length),
                     remark: s.remarks,
                     rows: [
                       ReportCardRow(exam: exam.name, date: fmt(exam.examDate), score: s.score, total: total),
@@ -641,13 +889,34 @@ class TutorMarksScreen extends HookConsumerWidget {
     /// Exams auto-created from a test paper default to 100 marks (the paper carries no total), which makes
     /// every percentage on a 20-mark paper wrong. Let the tutor fix the exam total in place.
     Future<void> editTotalMarks(Exam exam) async {
-      final next = await showAppSheet<int>(context, title: 'Total marks', subtitle: exam.name, builder: (_) => _TotalMarksSheet(initial: exam.totalMarks));
+      final next = await showAppSheet<int>(
+        context,
+        title: 'Total marks',
+        subtitle: exam.name,
+        builder: (_) => _TotalMarksSheet(initial: exam.totalMarks),
+      );
       if (next == null || next <= 0 || next == exam.totalMarks) return;
       try {
         await supabase.from('exams').update({'total_marks': next}).eq('id', exam.id);
-        exams.value = [for (final e in exams.value) if (e.id == exam.id) Exam.fromJson({...e.toJson(), 'total_marks': next}) else e];
-        currentExam.value = Exam.fromJson({...exam.toJson(), 'total_marks': next});
+        exams.value = [
+          for (final e in exams.value)
+            if (e.id == exam.id) Exam.fromJson({...e.toJson(), 'total_marks': next}) else e,
+        ];
+        final updated = Exam.fromJson({...exam.toJson(), 'total_marks': next});
+        currentExam.value = updated;
         toast.success('Total marks updated to $next');
+        // Keep both caches in step, or the next cache paint (Save refetch, reopen) snaps back to the old total.
+        final studentsKey = 'tutor-marks:students:$userId:${exam.id}';
+        final sc = await _readCache(studentsKey);
+        if (sc != null) await _writeCache(studentsKey, {...sc, 'exam': updated.toJson()});
+        final examsKey = 'tutor-marks:exams:$userId:${selectedBatch.value}';
+        final ec = await _readCache(examsKey);
+        if (ec != null) {
+          await _writeCache(examsKey, {
+            ...ec,
+            'exams': [for (final e in exams.value) e.toJson()],
+          });
+        }
       } catch (e) {
         toast.error(errorMessage(e, 'Could not update total marks'));
       }
@@ -662,7 +931,9 @@ class TutorMarksScreen extends HookConsumerWidget {
       if (!await confirm(context, message, destructive: true, confirmLabel: 'Delete')) return;
       deleting.value = true;
       try {
-        final deleteTestPaper = isLinkedTest && context.mounted ? await confirm(context, 'Delete the source test paper as well to prevent auto-recreation?', destructive: true, confirmLabel: 'Delete paper too', cancelLabel: 'Keep paper') : false;
+        final deleteTestPaper = isLinkedTest && context.mounted
+            ? await confirm(context, 'Delete the source test paper as well to prevent auto-recreation?', destructive: true, confirmLabel: 'Delete paper too', cancelLabel: 'Keep paper')
+            : false;
         await api<Object?>('/api/tutor/marks?examId=${selectedExam.value}&deleteTestPaper=$deleteTestPaper', method: 'DELETE');
         toast.success('Result deleted successfully');
         selectedExam.value = '';
@@ -694,7 +965,30 @@ class TutorMarksScreen extends HookConsumerWidget {
       });
     }, [selectedExam.value, fetchStudentsAndMarks]);
 
+    /// Inline "New test": create the exam here and jump straight into marks entry for it.
+    Future<void> newTest() async {
+      if (!await confirmDiscard() || !context.mounted) return;
+      final created = await showAppSheet<Exam>(
+        context,
+        title: 'New test',
+        subtitle: 'Then enter marks for the class',
+        builder: (_) => NewTestSheet(batches: batches.value, userId: userId, initialBatch: selectedBatch.value != 'all' ? selectedBatch.value : currentExam.value?.batchId),
+      );
+      if (created == null || !mounted()) return;
+      exams.value = [
+        created,
+        for (final e in exams.value)
+          if (e.id != created.id) e,
+      ]..sort((a, b) => b.examDate.compareTo(a.examDate));
+      // Drafts were confirmed-discarded above; mark them clean so the switch does not ask again.
+      resetDrafts();
+      loadedStudents.value = students.value;
+      if (selectedBatch.value != 'all' && selectedBatch.value != created.batchId) selectedBatch.value = created.batchId;
+      selectedExam.value = created.id;
+    }
+
     Future<void> onRefresh() async {
+      if (!await confirmDiscard()) return;
       refreshing.value = true;
       await fetchBatches();
       if (batchesRef.value.isNotEmpty) await fetchExams();
@@ -707,12 +1001,18 @@ class TutorMarksScreen extends HookConsumerWidget {
     ];
 
     Widget meta(IconData icon, String text) => Row(
-          mainAxisSize: MainAxisSize.min,
-          spacing: 4,
-          children: [Icon(icon, size: 13, color: c.mutedForeground), AppText(text, variant: TextVariant.small, tone: TextTone.muted)],
-        );
+      mainAxisSize: MainAxisSize.min,
+      spacing: 4,
+      children: [
+        Icon(icon, size: 13, color: c.mutedForeground),
+        AppText(text, variant: TextVariant.small, tone: TextTone.muted),
+      ],
+    );
 
     final exam = currentExam.value;
+    final enteredCount = students.value.where((s) => s.score != null).length;
+    final invalidCount = invalidIds.value.length;
+    final stats = useMemoized(() => marksStats(students.value.map((s) => s.score), exam?.totalMarks ?? 100), [students.value, exam?.totalMarks]);
 
     return AppScreen(
       refreshing: refreshing.value,
@@ -734,11 +1034,18 @@ class TutorMarksScreen extends HookConsumerWidget {
               children: [
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                  decoration: BoxDecoration(color: isDark ? c.surface : Palette.white, border: Border.all(color: c.border), borderRadius: BorderRadius.circular(Radii.full)),
+                  decoration: BoxDecoration(
+                    color: isDark ? c.surface : Palette.white,
+                    border: Border.all(color: c.border),
+                    borderRadius: BorderRadius.circular(Radii.full),
+                  ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     spacing: 6,
-                    children: [Icon(LucideIcons.clipboardCheck, size: 12, color: c.mutedForeground), const AppText('Results Desk', variant: TextVariant.small, tone: TextTone.muted)],
+                    children: [
+                      Icon(LucideIcons.clipboardCheck, size: 12, color: c.mutedForeground),
+                      const AppText('Results Desk', variant: TextVariant.small, tone: TextTone.muted),
+                    ],
                   ),
                 ),
                 const AppText('Previous Tests & Results', variant: TextVariant.title),
@@ -749,7 +1056,10 @@ class TutorMarksScreen extends HookConsumerWidget {
           if (loading.value && batches.value.isEmpty)
             const LoadingState()
           else if (batches.value.isEmpty)
-            EmptyState(title: 'No batches assigned yet', icon: Icon(LucideIcons.award, size: 26, color: c.mutedForeground))
+            EmptyState(
+              title: 'No batches assigned yet',
+              icon: Icon(LucideIcons.award, size: 26, color: c.mutedForeground),
+            )
           else ...[
             AppCard(
               child: Column(
@@ -759,21 +1069,43 @@ class TutorMarksScreen extends HookConsumerWidget {
                   AppSelect<String>(
                     label: 'Filter Batch',
                     value: selectedBatch.value,
-                    options: [const SelectOption(value: 'all', label: 'All Assigned Batches'), for (final b in batches.value) SelectOption(value: b.id, label: '${b.name} - ${b.subject}')],
-                    onChanged: (v) => selectedBatch.value = v,
+                    options: [
+                      const SelectOption(value: 'all', label: 'All Assigned Batches'),
+                      for (final b in batches.value) SelectOption(value: b.id, label: '${b.name} - ${b.subject}'),
+                    ],
+                    onChanged: changeBatch,
                   ),
                   Row(
                     crossAxisAlignment: CrossAxisAlignment.end,
                     spacing: Spacing.sm,
                     children: [
                       Expanded(
-                        child: AppSelect<String>(label: 'Select Previous Test', placeholder: 'Select an exam', value: selectedExam.value, options: examOptions, onChanged: (v) => selectedExam.value = v, searchable: true),
+                        child: AppSelect<String>(
+                          label: 'Select Previous Test',
+                          placeholder: 'Select an exam',
+                          value: selectedExam.value,
+                          options: examOptions,
+                          onChanged: changeExam,
+                          searchable: true,
+                        ),
                       ),
                       if (selectedExam.value.isNotEmpty)
-                        AppIconButton(label: 'Delete this result', onPressed: deleting.value ? null : deleteExam, icon: Icon(LucideIcons.trash2, size: 20, color: c.destructive)),
+                        AppIconButton(
+                          label: 'Delete this result',
+                          onPressed: deleting.value ? null : deleteExam,
+                          icon: Icon(LucideIcons.trash2, size: 20, color: c.destructive),
+                        ),
                     ],
                   ),
                   if (exams.value.isEmpty) const AppText('No completed tests found for the selected filter.', variant: TextVariant.caption, tone: TextTone.muted),
+                  AppButton(
+                    title: 'New test',
+                    size: ButtonSize.sm,
+                    variant: ButtonVariant.outline,
+                    onPressed: newTest,
+                    icon: Icon(LucideIcons.plus, size: 14, color: c.foreground),
+                    fullWidth: true,
+                  ),
                 ],
               ),
             ),
@@ -790,12 +1122,7 @@ class TutorMarksScreen extends HookConsumerWidget {
                         runSpacing: Spacing.sm,
                         children: [
                           meta(LucideIcons.calendar, formatDisplayDate(exam.examDate)),
-                          Tap(
-                            onTap: () => editTotalMarks(exam),
-                            scale: 1,
-                            semanticsLabel: 'Edit total marks',
-                            child: meta(LucideIcons.award, 'Total Marks: ${exam.totalMarks} (edit)'),
-                          ),
+                          Tap(onTap: () => editTotalMarks(exam), scale: 1, semanticsLabel: 'Edit total marks', child: meta(LucideIcons.award, 'Total Marks: ${exam.totalMarks} (edit)')),
                           meta(LucideIcons.users, '${students.value.length} students'),
                         ],
                       ),
@@ -806,19 +1133,69 @@ class TutorMarksScreen extends HookConsumerWidget {
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         spacing: 4,
                         children: [
+                          AppButton(
+                            title: saving.value
+                                ? 'Saving...'
+                                : syncFailure.value
+                                ? 'Retry Save'
+                                : pendingSync.value
+                                ? 'Queued'
+                                : 'Save Marks',
+                            onPressed: saveMarks,
+                            loading: saving.value,
+                            disabled: saving.value || students.value.isEmpty || invalidCount > 0,
+                            icon: const Icon(LucideIcons.save, size: 16, color: Palette.white),
+                            fullWidth: true,
+                          ),
+                          if (students.value.isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 4),
+                              child: Row(
+                                spacing: Spacing.sm,
+                                children: [
+                                  Expanded(
+                                    child: ClipRRect(
+                                      borderRadius: BorderRadius.circular(Radii.full),
+                                      child: LinearProgressIndicator(
+                                        value: enteredCount / students.value.length,
+                                        minHeight: 4,
+                                        backgroundColor: c.muted,
+                                        color: enteredCount == students.value.length ? Palette.green[500] : c.primary,
+                                      ),
+                                    ),
+                                  ),
+                                  AppText(
+                                    '$enteredCount / ${students.value.length} entered',
+                                    variant: TextVariant.small,
+                                    tone: TextTone.muted,
+                                    style: const TextStyle(fontFeatures: [FontFeature.tabularFigures()]),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          if (invalidCount > 0)
+                            AppText('Fix $invalidCount invalid mark${invalidCount == 1 ? '' : 's'} to save', variant: TextVariant.small, tone: TextTone.destructive, textAlign: TextAlign.center),
                           Row(
                             spacing: Spacing.sm,
                             children: [
                               Expanded(
                                 child: AppButton(
-                                  title: saving.value ? 'Saving...' : syncFailure.value ? 'Retry Save' : pendingSync.value ? 'Queued' : 'Save Marks',
-                                  onPressed: saveMarks,
-                                  loading: saving.value,
+                                  title: 'Import CSV',
+                                  variant: ButtonVariant.outline,
+                                  onPressed: importCsv,
                                   disabled: saving.value || students.value.isEmpty,
-                                  icon: const Icon(LucideIcons.save, size: 16, color: Palette.white),
+                                  icon: Icon(LucideIcons.fileSpreadsheet, size: 16, color: c.foreground),
                                 ),
                               ),
-                              AppButton(title: 'Import CSV', variant: ButtonVariant.outline, onPressed: importCsv, disabled: saving.value || students.value.isEmpty, icon: Icon(LucideIcons.fileSpreadsheet, size: 16, color: c.foreground)),
+                              Expanded(
+                                child: AppButton(
+                                  title: 'Paste column',
+                                  variant: ButtonVariant.outline,
+                                  onPressed: pasteColumn,
+                                  disabled: saving.value || students.value.isEmpty,
+                                  icon: Icon(LucideIcons.clipboardPaste, size: 16, color: c.foreground),
+                                ),
+                              ),
                             ],
                           ),
                           AppButton(
@@ -845,31 +1222,83 @@ class TutorMarksScreen extends HookConsumerWidget {
                         padding: EdgeInsets.symmetric(vertical: Spacing.xl),
                         child: AppText('No students enrolled in this batch', variant: TextVariant.caption, tone: TextTone.muted, textAlign: TextAlign.center),
                       )
-                    else
+                    else ...[
+                      if (stats != null)
+                        Padding(
+                          padding: const EdgeInsets.only(top: Spacing.md),
+                          child: MarksStatsCard(stats: stats, totalMarks: exam.totalMarks, rosterSize: students.value.length),
+                        ),
                       Padding(
                         padding: const EdgeInsets.only(top: Spacing.md),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          spacing: Spacing.md,
-                          children: [
-                            for (final (i, s) in studentRows.visible.indexed)
-                              // Every card's upload buttons disable while any upload runs, so the upload id is a dep.
-                              rowCache(s.studentId, [s, exam.totalMarks, uploadingStudentId.value, i + 1 < studentRows.visible.length ? studentRows.visible[i + 1].studentId : null], () => MarksStudentCard(
+                        child: Segmented<bool>(
+                          value: gridMode.value,
+                          onChanged: (v) {
+                            // Apply any focused field's text before its widget is swapped out.
+                            FocusManager.instance.primaryFocus?.unfocus();
+                            gridMode.value = v;
+                          },
+                          options: const [
+                            SegmentOption(value: false, label: 'Cards'),
+                            SegmentOption(value: true, label: 'Quick grid'),
+                          ],
+                        ),
+                      ),
+                      if (gridMode.value)
+                        Padding(
+                          padding: const EdgeInsets.only(top: Spacing.sm),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              const AppText('Type marks and press Next to move down. Paste column fills from the top.', variant: TextVariant.small, tone: TextTone.muted),
+                              for (final s in studentRows.visible)
+                                rowCache(
+                                  'g:${s.studentId}',
+                                  [s, exam.totalMarks, draftEpoch.value],
+                                  () => MarksGridRow(
+                                    key: ValueKey('g:${s.studentId}'),
+                                    student: s,
+                                    totalMarks: exam.totalMarks,
+                                    epoch: draftEpoch.value,
+                                    focusNode: focusNodes.value.putIfAbsent(s.studentId, () => FocusNode(debugLabel: 'marks-${s.studentId}')),
+                                    onNext: () => focusNextRef.value(s.studentId),
+                                    onDraft: (d) => onDraft(s.studentId, d),
+                                    onCommit: (d) => commitDraft(s.studentId, d),
+                                  ),
+                                ),
+                              ShowMore(remaining: studentRows.remaining, pageSize: studentRows.pageSize, onTap: studentRows.showMore),
+                            ],
+                          ),
+                        )
+                      else
+                        Padding(
+                          padding: const EdgeInsets.only(top: Spacing.md),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            spacing: Spacing.md,
+                            children: [
+                              for (final s in studentRows.visible)
+                                rowCache(
+                                  s.studentId,
+                                  [s, exam.totalMarks, uploadingStudentId.value == s.studentId, uploadingStudentId.value != null, draftEpoch.value],
+                                  () => MarksStudentCard(
                                     key: ValueKey(s.studentId),
                                     student: s,
                                     totalMarks: exam.totalMarks,
                                     uploading: uploadingStudentId.value,
-                                    scoreFocus: focusFor(s.studentId),
-                                    nextScoreFocus: i + 1 < studentRows.visible.length ? focusFor(studentRows.visible[i + 1].studentId) : null,
-                                    onDraft: (d) => drafts.value[s.studentId] = d,
+                                    epoch: draftEpoch.value,
+                                    focusNode: focusNodes.value.putIfAbsent(s.studentId, () => FocusNode(debugLabel: 'marks-${s.studentId}')),
+                                    onNext: () => focusNextRef.value(s.studentId),
+                                    onDraft: (d) => onDraft(s.studentId, d),
                                     onCommit: (d) => commitDraft(s.studentId, d),
                                     onRemovePhoto: (url) => removePhoto(s.studentId, url),
                                     onUpload: (source) => uploadMarksheet(s, source),
-                                  )),
-                            ShowMore(remaining: studentRows.remaining, pageSize: studentRows.pageSize, onTap: studentRows.showMore),
-                          ],
+                                  ),
+                                ),
+                              ShowMore(remaining: studentRows.remaining, pageSize: studentRows.pageSize, onTap: studentRows.showMore),
+                            ],
+                          ),
                         ),
-                      ),
+                    ],
                   ],
                 ),
               ),
@@ -879,6 +1308,109 @@ class TutorMarksScreen extends HookConsumerWidget {
     );
   }
 }
+
+/// Quick-grid row: name | marks | remarks on one line. Same draft/commit contract as [MarksStudentCard];
+/// keyboard Next on marks jumps to the next student's marks.
+class MarksGridRow extends HookConsumerWidget {
+  final StudentMark student;
+  final int totalMarks;
+  final ValueChanged<({String score, String remarks})> onDraft;
+  final ValueChanged<({String score, String remarks})> onCommit;
+  final FocusNode? focusNode;
+  final VoidCallback? onNext;
+  final int epoch;
+  const MarksGridRow({super.key, required this.student, required this.totalMarks, required this.onDraft, required this.onCommit, this.focusNode, this.onNext, this.epoch = 0});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final c = ref.watch(colorsProvider);
+    final s = student;
+    final total = totalMarks == 0 ? 100 : totalMarks;
+    final scoreText = s.score == null ? '' : _n(s.score!);
+    final scoreCtl = useTextEditingController(text: scoreText);
+    final remarksCtl = useTextEditingController(text: s.remarks);
+    useEffect(() {
+      if (scoreCtl.text != scoreText) scoreCtl.text = scoreText;
+      return null;
+    }, [scoreText, epoch]);
+    useEffect(() {
+      if (remarksCtl.text != s.remarks) remarksCtl.text = s.remarks;
+      return null;
+    }, [s.remarks, epoch]);
+    final scoreError = useListenableSelector(scoreCtl, () => marksInputError(scoreCtl.text, total));
+
+    void draft() => onDraft((score: scoreCtl.text, remarks: remarksCtl.text));
+    void commit() {
+      final typed = scoreCtl.text.trim();
+      final parsed = parseTypedMarks(typed, total);
+      if (parsed == null && typed.isNotEmpty) return;
+      scoreCtl.text = parsed == null ? '' : _n(parsed);
+      onCommit((score: scoreCtl.text, remarks: remarksCtl.text));
+    }
+
+    final pct = s.score != null ? (s.score! / total * 100).round() : null;
+    return RepaintBoundary(
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 6),
+        decoration: BoxDecoration(
+          border: Border(bottom: BorderSide(color: c.border)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              spacing: Spacing.sm,
+              children: [
+                Expanded(
+                  flex: 5,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      AppText(s.fullName ?? s.email, variant: TextVariant.label, maxLines: 2),
+                      if (pct != null) AppText('$pct%', variant: TextVariant.small, color: pct >= 40 ? Palette.green[600] : Palette.red[600]),
+                    ],
+                  ),
+                ),
+                SizedBox(
+                  width: 76,
+                  child: Focus(
+                    onFocusChange: (has) {
+                      if (!has) commit();
+                    },
+                    child: AppInput(
+                      placeholder: '/$total',
+                      keyboardType: _marksKeyboard,
+                      textInputAction: TextInputAction.next,
+                      focusNode: focusNode,
+                      onSubmitted: onNext,
+                      controller: scoreCtl,
+                      onChanged: (_) => draft(),
+                    ),
+                  ),
+                ),
+                Expanded(
+                  flex: 4,
+                  child: Focus(
+                    onFocusChange: (has) {
+                      if (!has) commit();
+                    },
+                    child: AppInput(placeholder: 'Remark', controller: remarksCtl, textInputAction: TextInputAction.done, onChanged: (_) => draft()),
+                  ),
+                ),
+              ],
+            ),
+            if (scoreError != null) AppText(scoreError, variant: TextVariant.small, tone: TextTone.destructive, textAlign: TextAlign.end),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// iOS `number` is a bare digit pad with no Next key and no '/'; signed+decimal gives the numbers-and-punctuation
+/// keyboard there ('/' for "46/60", and a return key so Next moves down). Android shows its numeric pad with Next.
+const _marksKeyboard = TextInputType.numberWithOptions(signed: true, decimal: true);
 
 /// One student's marks card. Owns its two text controllers so typing never rebuilds the roster: text is
 /// stashed via [onDraft] per keystroke and applied via [onCommit] when a field loses focus.
@@ -890,9 +1422,15 @@ class MarksStudentCard extends HookConsumerWidget {
   final ValueChanged<({String score, String remarks})> onCommit;
   final ValueChanged<String> onRemovePhoto;
   final ValueChanged<ImageSourceKind> onUpload;
-  /// Focus of this card's marks field (owned by the roster) and of the next card's, for keyboard "next".
-  final FocusNode? scoreFocus;
-  final FocusNode? nextScoreFocus;
+
+  /// Marks-field focus node owned by the screen, so keyboard "next" can reach the next card.
+  final FocusNode? focusNode;
+
+  /// Keyboard "next" on the marks field.
+  final VoidCallback? onNext;
+
+  /// Changes when the screen discards all drafts; forces the fields to resync with [student].
+  final int epoch;
   const MarksStudentCard({
     super.key,
     required this.student,
@@ -902,8 +1440,9 @@ class MarksStudentCard extends HookConsumerWidget {
     required this.onCommit,
     required this.onRemovePhoto,
     required this.onUpload,
-    this.scoreFocus,
-    this.nextScoreFocus,
+    this.focusNode,
+    this.onNext,
+    this.epoch = 0,
   });
 
   @override
@@ -915,22 +1454,25 @@ class MarksStudentCard extends HookConsumerWidget {
     final scoreText = s.score == null ? '' : _n(s.score!);
     final scoreCtl = useTextEditingController(text: scoreText);
     final remarksCtl = useTextEditingController(text: s.remarks);
-    // External change (fetch, CSV import, blur normalisation) → resync the fields.
+    // External change (fetch, CSV import / paste, blur normalisation) → resync the fields.
     useEffect(() {
       if (scoreCtl.text != scoreText) scoreCtl.text = scoreText;
       return null;
-    }, [scoreText]);
+    }, [scoreText, epoch]);
     useEffect(() {
       if (remarksCtl.text != s.remarks) remarksCtl.text = s.remarks;
       return null;
-    }, [s.remarks]);
+    }, [s.remarks, epoch]);
+    // Rebuilds this card only when the inline error text changes, not per keystroke.
+    final scoreError = useListenableSelector(scoreCtl, () => marksInputError(scoreCtl.text, total));
 
     void draft() => onDraft((score: scoreCtl.text, remarks: remarksCtl.text));
     void commit() {
       // Normalise to the raw mark ("46/60" on a 60-mark exam → "46") so the field shows what is stored.
       final typed = scoreCtl.text.trim();
       final parsed = parseTypedMarks(typed, total);
-      if (parsed == null && typed.isNotEmpty) ref.read(toastProvider).error('Enter marks between 0 and $total (e.g. 46 or 46/$total)');
+      // Invalid: keep the text and its inline error; Save stays disabled until the tutor fixes it.
+      if (parsed == null && typed.isNotEmpty) return;
       scoreCtl.text = parsed == null ? '' : _n(parsed);
       onCommit((score: scoreCtl.text, remarks: remarksCtl.text));
     }
@@ -938,7 +1480,11 @@ class MarksStudentCard extends HookConsumerWidget {
     return RepaintBoundary(
       child: Container(
         padding: const EdgeInsets.all(Spacing.md),
-        decoration: BoxDecoration(color: c.surface, border: Border.all(color: c.border), borderRadius: BorderRadius.circular(Radii.lg)),
+        decoration: BoxDecoration(
+          color: c.surface,
+          border: Border.all(color: c.border),
+          borderRadius: BorderRadius.circular(Radii.lg),
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -958,11 +1504,12 @@ class MarksStudentCard extends HookConsumerWidget {
                       child: AppInput(
                         label: 'Marks (/$totalMarks)',
                         placeholder: '-',
-                        keyboardType: const TextInputType.numberWithOptions(signed: true, decimal: true),
-                        controller: scoreCtl,
-                        focusNode: scoreFocus,
-                        // Default "next" moves to this card's remarks field.
+                        keyboardType: _marksKeyboard,
                         textInputAction: TextInputAction.next,
+                        focusNode: focusNode,
+                        onSubmitted: onNext,
+                        error: scoreError,
+                        controller: scoreCtl,
                         onChanged: (_) => draft(),
                       ),
                     ),
@@ -981,15 +1528,7 @@ class MarksStudentCard extends HookConsumerWidget {
                 onFocusChange: (has) {
                   if (!has) commit();
                 },
-                child: AppInput(
-                  label: 'Remarks',
-                  placeholder: 'Optional remarks',
-                  controller: remarksCtl,
-                  onChanged: (_) => draft(),
-                  textInputAction: nextScoreFocus != null ? TextInputAction.next : TextInputAction.done,
-                  // Skip this card's photo buttons: straight to the next student's marks (blur commits this card).
-                  onSubmitted: () => nextScoreFocus != null ? nextScoreFocus!.requestFocus() : FocusScope.of(context).unfocus(),
-                ),
+                child: AppInput(label: 'Remarks', placeholder: 'Optional remarks', controller: remarksCtl, onChanged: (_) => draft()),
               ),
             ),
             Padding(
@@ -1000,7 +1539,12 @@ class MarksStudentCard extends HookConsumerWidget {
                 children: [
                   const AppText('Marksheet (Optional)', variant: TextVariant.label),
                   if (s.marksheetPhotos.isEmpty)
-                    const AppText('No marksheet uploaded', variant: TextVariant.small, tone: TextTone.muted, style: TextStyle(fontStyle: FontStyle.italic))
+                    const AppText(
+                      'No marksheet uploaded',
+                      variant: TextVariant.small,
+                      tone: TextTone.muted,
+                      style: TextStyle(fontStyle: FontStyle.italic),
+                    )
                   else
                     Wrap(
                       spacing: 6,
@@ -1023,7 +1567,10 @@ class MarksStudentCard extends HookConsumerWidget {
                                     child: Row(
                                       mainAxisSize: MainAxisSize.min,
                                       spacing: 4,
-                                      children: [Icon(LucideIcons.fileImage, size: 14, color: c.primary), AppText('Photo ${i + 1}', variant: TextVariant.small, tone: TextTone.primary)],
+                                      children: [
+                                        Icon(LucideIcons.fileImage, size: 14, color: c.primary),
+                                        AppText('Photo ${i + 1}', variant: TextVariant.small, tone: TextTone.primary),
+                                      ],
                                     ),
                                   ),
                                 ),
@@ -1033,7 +1580,10 @@ class MarksStudentCard extends HookConsumerWidget {
                                   child: GestureDetector(
                                     behavior: HitTestBehavior.opaque,
                                     onTap: () => onRemovePhoto(s.marksheetPhotos[i].url),
-                                    child: Padding(padding: const EdgeInsets.all(4), child: Icon(LucideIcons.x, size: 14, color: c.destructive)),
+                                    child: Padding(
+                                      padding: const EdgeInsets.all(4),
+                                      child: Icon(LucideIcons.x, size: 14, color: c.destructive),
+                                    ),
                                   ),
                                 ),
                               ],
@@ -1045,7 +1595,11 @@ class MarksStudentCard extends HookConsumerWidget {
                   LayoutBuilder(
                     builder: (context, box) {
                       final upload = AppButton(
-                        title: uploading == s.studentId ? 'Uploading...' : s.marksheetPhotos.isNotEmpty ? 'Add Another Photo' : 'Upload Photo',
+                        title: uploading == s.studentId
+                            ? 'Uploading...'
+                            : s.marksheetPhotos.isNotEmpty
+                            ? 'Add Another Photo'
+                            : 'Upload Photo',
                         size: ButtonSize.sm,
                         variant: ButtonVariant.outline,
                         onPressed: () => onUpload(ImageSourceKind.library),
@@ -1055,7 +1609,13 @@ class MarksStudentCard extends HookConsumerWidget {
                       );
                       final camera = AppButton(title: 'Camera', size: ButtonSize.sm, variant: ButtonVariant.outline, onPressed: () => onUpload(ImageSourceKind.camera), disabled: uploading != null);
                       if (box.maxWidth < 300) return Column(crossAxisAlignment: CrossAxisAlignment.stretch, spacing: Spacing.sm, children: [upload, camera]);
-                      return Row(spacing: Spacing.sm, children: [Expanded(child: upload), camera]);
+                      return Row(
+                        spacing: Spacing.sm,
+                        children: [
+                          Expanded(child: upload),
+                          camera,
+                        ],
+                      );
                     },
                   ),
                 ],
@@ -1119,15 +1679,17 @@ class _CsvReviewSheet extends HookConsumerWidget {
                         behavior: HitTestBehavior.opaque,
                         onTap: ok
                             ? () => rows.value = [
-                                  for (var j = 0; j < rows.value.length; j++)
-                                    j == i ? CsvMarkRow(raw: r.raw, studentId: r.studentId, studentName: r.studentName, score: r.score, include: !r.include) : rows.value[j],
-                                ]
+                                for (var j = 0; j < rows.value.length; j++)
+                                  j == i ? CsvMarkRow(raw: r.raw, studentId: r.studentId, studentName: r.studentName, score: r.score, include: !r.include) : rows.value[j],
+                              ]
                             : null,
                         child: Opacity(
                           opacity: ok && r.include ? 1 : 0.5,
                           child: Container(
                             padding: const EdgeInsets.symmetric(vertical: Spacing.sm),
-                            decoration: BoxDecoration(border: Border(bottom: BorderSide(color: c.border))),
+                            decoration: BoxDecoration(
+                              border: Border(bottom: BorderSide(color: c.border)),
+                            ),
                             child: Row(
                               spacing: Spacing.sm,
                               children: [
@@ -1140,10 +1702,10 @@ class _CsvReviewSheet extends HookConsumerWidget {
                                         r.studentId == null
                                             ? 'No matching student'
                                             : r.score == null
-                                                ? 'Invalid marks'
-                                                : r.include
-                                                    ? 'Will apply'
-                                                    : 'Excluded',
+                                            ? 'Invalid marks'
+                                            : r.include
+                                            ? 'Will apply'
+                                            : 'Excluded',
                                         variant: TextVariant.small,
                                         tone: ok ? TextTone.muted : TextTone.destructive,
                                       ),
@@ -1168,8 +1730,12 @@ class _CsvReviewSheet extends HookConsumerWidget {
           child: Row(
             spacing: Spacing.sm,
             children: [
-              Expanded(child: AppButton(title: 'Cancel', variant: ButtonVariant.outline, onPressed: () => Navigator.of(context).pop())),
-              Expanded(child: AppButton(title: 'Apply $applyCount', onPressed: () => Navigator.of(context).pop(rows.value))),
+              Expanded(
+                child: AppButton(title: 'Cancel', variant: ButtonVariant.outline, onPressed: () => Navigator.of(context).pop()),
+              ),
+              Expanded(
+                child: AppButton(title: 'Apply $applyCount', onPressed: () => Navigator.of(context).pop(rows.value)),
+              ),
             ],
           ),
         ),
@@ -1193,7 +1759,7 @@ class _ReportCardsSheet extends HookConsumerWidget {
     Future<void> shareCards(List<ReportCardStudent> list, String label, String key) async {
       sharingId.value = key;
       try {
-        await shareReportCards(cards.meta, list, label);
+        await shareReportCards(cards.meta, list, label, context: context);
       } catch (e) {
         toast.error(errorMessage(e, 'Could not create PDF'));
       } finally {
@@ -1216,7 +1782,9 @@ class _ReportCardsSheet extends HookConsumerWidget {
                     Container(
                       key: ValueKey(rc.id),
                       padding: const EdgeInsets.symmetric(vertical: Spacing.sm),
-                      decoration: BoxDecoration(border: Border(bottom: BorderSide(color: c.border))),
+                      decoration: BoxDecoration(
+                        border: Border(bottom: BorderSide(color: c.border)),
+                      ),
                       child: Row(
                         spacing: Spacing.sm,
                         children: [
