@@ -77,8 +77,14 @@ class DoubtsScreen extends HookConsumerWidget {
 
     final state = useAsyncData<_Data>(
       () async {
-        final doubtRows = await supabase.from('doubts').select('*').order('created_at', ascending: false).limit(200);
-        final rows = doubtRows.map(Doubt.fromJson).toList();
+        // The latest 200 of any status feed "All"/"Resolved" and the stats; the open queue is read on its own
+        // (server-side status filter) so an old unanswered doubt never drops off the Open tab behind 200 resolved ones.
+        final fetched = await Future.wait([
+          supabase.from('doubts').select('*').order('created_at', ascending: false).limit(200),
+          supabase.from('doubts').select('*').eq('status', 'open').order('created_at', ascending: false).limit(500),
+        ]);
+        final byId = <String, Map<String, dynamic>>{for (final list in fetched) for (final r in list) (r['id'] ?? '').toString(): r};
+        final rows = byId.values.map(Doubt.fromJson).toList()..sort((a, b) => (b.createdAt ?? '').compareTo(a.createdAt ?? ''));
         final studentIds = rows.map((d) => d.studentId).toSet().toList();
         var myBatches = <_BatchLite>[];
         if (isStudent) {

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:go_router/go_router.dart';
@@ -9,7 +11,10 @@ import '../auth/auth_provider.dart';
 import '../components/auth/delete_account_dialog.dart';
 import '../core/api.dart';
 import '../core/supabase.dart';
+import '../lib/confirm.dart';
+import '../lib/date_utils.dart' show getISTDateParts, monthNames;
 import '../lib/haptics.dart';
+import '../lib/offline_queue.dart';
 import '../models/profile.dart';
 import '../navigation/role_nav.dart';
 import '../navigation/router.dart';
@@ -56,7 +61,11 @@ const Map<String, ({Color bg, Color color, String desc})> _itemMeta = {
   'Activity Log': (bg: Color.fromRGBO(100, 116, 139, 0.12), color: Color(0xff64748b), desc: 'Who changed what'),
   'Search': (bg: Color.fromRGBO(79, 70, 229, 0.12), color: Color(0xff4f46e5), desc: 'Find anyone or anything'),
   'Admin Access': (bg: Color.fromRGBO(220, 38, 38, 0.12), color: Color(0xffdc2626), desc: 'Sub-admin workspaces'),
+  'System Health': (bg: Color.fromRGBO(225, 29, 72, 0.12), color: Color(0xffe11d48), desc: 'Data fixes & app errors'),
 };
+
+/// Shown in the admin SETTINGS group even before role_nav lists it (deduplicated by path once it does).
+const _systemHealth = RoleNavItem(label: 'System Health', icon: LucideIcons.activity, path: '/admin/health');
 
 typedef _NavGroup = ({String title, List<RoleNavItem> items});
 
@@ -65,25 +74,25 @@ List<_NavGroup> _groupedNav(UserRole role) {
   List<RoleNavItem> pick(List<String> labels) => all.where((i) => labels.contains(i.label)).toList();
   return switch (role) {
     UserRole.student => [
-        (title: 'CORE HUB', items: pick(['Dashboard', 'Messages', 'Attendance'])),
-        (title: 'ACADEMICS & STUDY', items: pick(['Academic Papers', 'Homework', 'Quizzes', 'Doubt Desk', 'Test Papers', 'Question Papers', 'Class Materials'])),
-        (title: 'PERFORMANCE & SCHEDULE', items: pick(['View Results', 'Exam Timetable', 'Calendar', 'Fee Status'])),
+        (title: 'CORE HUB', items: pick(['Dashboard', 'Messages', 'Attendance', 'Live Classes'])),
+        (title: 'ACADEMICS & STUDY', items: pick(['Academic Papers', 'Homework', 'Quizzes', 'Mock Tests', 'AI Answer Check', 'Doubt Desk', 'Test Papers', 'Question Papers', 'Class Materials'])),
+        (title: 'PERFORMANCE & SCHEDULE', items: pick(['View Results', 'Progress Insights', 'Streaks & Rewards', 'Exam Timetable', 'Calendar', 'Fee Status'])),
       ],
     UserRole.tutor => [
-        (title: 'CORE', items: pick(['Dashboard', 'Messages', 'Broadcasts', 'Doubt Desk'])),
-        (title: 'CLASSES & TIMINGS', items: pick(['Tuition Timings', 'My Batches', 'My Students', 'Calendar', 'Attendance', 'Fee Collection', 'Class Materials'])),
-        (title: 'EVALUATIONS', items: pick(['Test Papers', 'Quiz Builder', 'Marks Entry', 'Homework', 'Report Cards'])),
+        (title: 'CORE', items: pick(['Dashboard', 'Messages', 'Broadcasts', 'Messaging Hub', 'Live Classes', 'Doubt Desk'])),
+        (title: 'CLASSES & TIMINGS', items: pick(['Tuition Timings', 'My Batches', 'My Students', 'Calendar', 'Attendance', 'Syllabus Tracker', 'Fee Collection', 'Class Materials', 'My Payslips'])),
+        (title: 'EVALUATIONS', items: pick(['Test Papers', 'Quiz Builder', 'Mock Tests', 'AI Paper Generator', 'AI Grading', 'Marks Entry', 'Topic Mastery', 'Homework', 'Report Cards'])),
       ],
     UserRole.parent => [
-        (title: 'ACADEMIC OVERVIEW', items: pick(['Dashboard', 'Results'])),
+        (title: 'ACADEMIC OVERVIEW', items: pick(['Dashboard', 'Results', 'Progress Insights', 'Streaks & Rewards'])),
         (title: 'SCHEDULE & ATTENDANCE', items: pick(['Calendar', 'Attendance'])),
         (title: 'FEES & PAYMENTS', items: pick(['Payments'])),
       ],
     UserRole.admin => [
-        (title: 'MANAGEMENT', items: pick(['Dashboard', 'Search', 'Students', 'Tutors', 'Parents', 'Batches', 'Batch Capacity', 'Link Audit', 'Import Students'])),
-        (title: 'ACADEMICS', items: pick(['Tuition Timings', 'Exams', 'Question Papers', 'Report Cards', 'Doubt Desk'])),
-        (title: 'FINANCE & INSIGHTS', items: pick(['Payments', 'Finance', 'Analytics', 'Tutor Scorecard', 'Activity Log', 'Export Data'])),
-        (title: 'SETTINGS', items: pick(['Admin Access'])),
+        (title: 'MANAGEMENT', items: pick(['Dashboard', 'Search', 'Admissions', 'Students', 'Tutors', 'Parents', 'Batches', 'Batch Capacity', 'Timetable', 'Link Audit', 'Import Students', 'ID Cards & Certificates'])),
+        (title: 'ACADEMICS', items: pick(['Tuition Timings', 'Exams', 'Syllabus Tracker', 'AI Paper Generator', 'Question Papers', 'Report Cards', 'Messaging Hub', 'Rewards Store', 'Doubt Desk'])),
+        (title: 'FINANCE & INSIGHTS', items: pick(['Payments', 'Fee Plans', 'Bank Reconciliation', 'Finance', 'Tutor Payroll', 'Ask Your Data', 'Growth Analytics', 'Analytics', 'Marketing Kit', 'Tutor Scorecard', 'Activity Log', 'Export Data'])),
+        (title: 'SETTINGS', items: [...pick(['Admin Access', 'Approvals', 'Audit Log', 'Security & Backups', 'System Health']), if (!all.any((i) => i.path == _systemHealth.path)) _systemHealth]),
       ],
   };
 }
@@ -193,6 +202,7 @@ class MenuSheet extends HookConsumerWidget {
     final toast = ref.read(toastProvider);
     final theme = roleTheme[role]!;
     final sendingReminders = useState(false);
+    final signingOut = useState(false);
     // Sub-admins (admin_scopes) only see their workspace areas.
     final adminScope = role == UserRole.admin ? ref.watch(adminScopeProvider) : null;
     final navGroups = useMemoized(
@@ -213,9 +223,22 @@ class MenuSheet extends HookConsumerWidget {
     }
 
     Future<void> sendReminders() async {
+      if (sendingReminders.value) return;
+      final now = getISTDateParts(DateTime.now());
+      final period = '${monthNames[now.month - 1]} ${now.year}';
+      final ok = await confirm(
+        context,
+        'This emails a fee reminder now to every active student with an unpaid fee for $period, and to their linked parents '
+        '— including anyone who was already reminded this month.\n\n'
+        'It can take up to a minute. Do not send again while it runs.',
+        title: 'Send fee reminders?',
+        confirmLabel: 'Send emails',
+      );
+      if (!ok || !context.mounted) return;
       sendingReminders.value = true;
       try {
-        final data = await api<Map<String, dynamic>>('/api/admin/payments/reminders', method: 'POST');
+        // The server runs up to 60 s: wait longer than that so a slow run is not reported as a failure (and re-sent).
+        final data = await api<Map<String, dynamic>>('/api/admin/payments/reminders', method: 'POST', timeout: const Duration(seconds: 75));
         final sent = (data['sentEmails'] as num?)?.toInt() ?? 0;
         final failed = (data['failedEmails'] as num?)?.toInt() ?? 0;
         final marked = (data['remindersMarked'] as num?)?.toInt() ?? 0;
@@ -223,6 +246,8 @@ class MenuSheet extends HookConsumerWidget {
         final firstReason = failures is List && failures.isNotEmpty && failures.first is Map ? (failures.first as Map)['reason']?.toString() : null;
         if (data['skipped'] == true) {
           toast.info(data['reason']?.toString() ?? 'No reminders were sent.');
+        } else if (sent <= 0 && failed <= 0) {
+          toast.info('No reminders needed', 'No active student with an email on file has an unpaid fee for $period.');
         } else if (sent <= 0) {
           toast.error('No reminder emails were accepted by the mail server.', firstReason);
         } else if (failed > 0) {
@@ -230,10 +255,39 @@ class MenuSheet extends HookConsumerWidget {
         } else {
           toast.success('Fee reminders sent: $sent email(s), $marked payment record(s) updated.');
         }
+      } on TimeoutException {
+        toast.info('Reminders are still sending', 'The server is still working. Check Payments in a few minutes instead of sending again.');
       } catch (e) {
         toast.error(errorMessage(e, 'Failed to send payment reminders'));
       } finally {
-        sendingReminders.value = false;
+        if (context.mounted) sendingReminders.value = false;
+      }
+    }
+
+    Future<void> signOut() async {
+      if (signingOut.value) return;
+      signingOut.value = true;
+      try {
+        // Sign-out wipes the offline write queue: try to deliver it first, and never drop it silently.
+        var pending = (await getQueuedEntries()).length;
+        if (pending > 0) pending = (await flushOfflineQueue()).remaining;
+        if (pending > 0 && context.mounted) {
+          final go = await confirm(
+            context,
+            '$pending change${pending == 1 ? '' : 's'} saved while offline ${pending == 1 ? 'has' : 'have'} not reached the server yet and will be lost if you sign out now.\n\n'
+            'Connect to the internet and wait for them to sync, or sign out anyway.',
+            title: 'Unsynced changes',
+            confirmLabel: 'Sign out anyway',
+            cancelLabel: 'Stay signed in',
+            destructive: true,
+          );
+          if (!go) return;
+        }
+        if (!context.mounted) return;
+        close();
+        await ref.read(authProvider.notifier).signOut();
+      } finally {
+        if (context.mounted) signingOut.value = false;
       }
     }
 
@@ -404,13 +458,24 @@ class MenuSheet extends HookConsumerWidget {
           ],
         ),
 
-        if (role == UserRole.admin)
-          AppButton(
-            title: sendingReminders.value ? 'Sending reminders…' : 'Send fee reminders now',
-            variant: ButtonVariant.outline,
-            loading: sendingReminders.value,
-            onPressed: sendReminders,
-            icon: Icon(sendingReminders.value ? LucideIcons.loaderCircle : LucideIcons.sendHorizontal, size: 16, color: c.foreground),
+        if (role == UserRole.admin && adminCanOpen(adminScope, '/admin/payments'))
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: 6,
+            children: [
+              sectionHeading('FEE REMINDERS'),
+              AppButton(
+                title: sendingReminders.value ? 'Sending reminders…' : 'Send fee reminders now',
+                variant: ButtonVariant.outline,
+                loading: sendingReminders.value,
+                onPressed: sendReminders,
+                icon: Icon(sendingReminders.value ? LucideIcons.loaderCircle : LucideIcons.sendHorizontal, size: 16, color: c.foreground),
+              ),
+              const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 4),
+                child: AppText('Emails every family with an unpaid fee this month. You confirm before anything is sent.', variant: TextVariant.small, tone: TextTone.muted),
+              ),
+            ],
           ),
 
         // Sign Out & Account Management
@@ -421,13 +486,11 @@ class MenuSheet extends HookConsumerWidget {
             spacing: Spacing.md,
             children: [
               AppButton(
-                title: 'Sign Out',
+                title: signingOut.value ? 'Syncing before sign out…' : 'Sign Out',
                 variant: ButtonVariant.secondary,
+                loading: signingOut.value,
                 icon: Icon(LucideIcons.logOut, size: 16, color: c.secondaryForeground),
-                onPressed: () async {
-                  close();
-                  await ref.read(authProvider.notifier).signOut();
-                },
+                onPressed: signOut,
               ),
               if (role != UserRole.admin)
                 Tap(

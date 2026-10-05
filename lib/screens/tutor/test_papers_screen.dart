@@ -3,6 +3,7 @@ import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 
 import '../../auth/auth_provider.dart';
 import '../../core/api.dart';
@@ -25,6 +26,11 @@ enum _TestType { hometest, tuition }
 enum _Mode { batch, individual }
 
 enum _ViewMode { all, filtered }
+
+const _papersPage = 100;
+
+/// PostgREST embedded aggregate `rel(count)` -> `[{count: n}]`.
+int _embeddedCount(Object? v) => v is List && v.isNotEmpty && v.first is Map ? ((v.first as Map)['count'] as num?)?.toInt() ?? 0 : 0;
 
 const _typeOptions = [SelectOption(value: _TestType.hometest, label: 'Home Test'), SelectOption(value: _TestType.tuition, label: 'Tuition Test')];
 
@@ -93,6 +99,9 @@ class TutorTestPapersScreen extends HookConsumerWidget {
     final papers = useState<List<_PaperRow>>(const []);
     final papersLoading = useState(false);
     final papersError = useState<Object?>(null);
+    // Newest [_papersPage] papers; "Load older" grows the window.
+    final papersLimit = useState(_papersPage);
+    final papersHasMore = useState(false);
 
     final base = useAsyncData<_Base>(
       () async {
@@ -130,34 +139,48 @@ class TutorTestPapersScreen extends HookConsumerWidget {
     final fetchTestPapers = useCallback(() async {
       papersLoading.value = true;
       papersError.value = null;
+      final limit = papersLimit.value;
       try {
-        var query = supabase.from('test_papers').select('*, profiles:student_id(full_name, email)').eq('uploaded_by', uid);
-        if (viewMode.value == _ViewMode.filtered) {
-          if (assignmentMode.value == _Mode.batch && selectedBatch.value.isNotEmpty) {
-            query = query.eq('batch_id', selectedBatch.value);
-          } else if (assignmentMode.value == _Mode.individual && selectedStudent.value.isNotEmpty) {
-            query = query.eq('student_id', selectedStudent.value);
+        // Submission totals and graded totals come back as per-paper aggregates (no per-submission download,
+        // no giant `in.(...)` URL). `graded` counts rows with a non-empty grade.
+        Future<List<Map<String, dynamic>>> load({required bool withGraded}) {
+          var query = supabase
+              .from('test_papers')
+              .select('*, profiles:student_id(full_name, email), subs:test_submissions(count)${withGraded ? ', graded:test_submissions(count)' : ''}')
+              .eq('uploaded_by', uid);
+          if (withGraded) query = query.not('graded.grade', 'is', null).neq('graded.grade', '');
+          if (viewMode.value == _ViewMode.filtered) {
+            if (assignmentMode.value == _Mode.batch && selectedBatch.value.isNotEmpty) {
+              query = query.eq('batch_id', selectedBatch.value);
+            } else if (assignmentMode.value == _Mode.individual && selectedStudent.value.isNotEmpty) {
+              query = query.eq('student_id', selectedStudent.value);
+            }
           }
+          return query.order('created_at', ascending: false).range(0, limit - 1);
         }
-        final data = await query.order('created_at', ascending: false);
+
+        List<Map<String, dynamic>> data;
+        var gradedKnown = true;
+        try {
+          data = await load(withGraded: true);
+        } on PostgrestException catch (e, st) {
+          // Filtered embedded count rejected by this PostgREST: keep the list, just without pending counts.
+          captureException(e, stack: st, context: {'op': 'test_papers graded count'});
+          gradedKnown = false;
+          data = await load(withGraded: false);
+        }
         if (!context.mounted) return;
+        papersHasMore.value = data.length >= limit;
         if (data.isEmpty) {
           papers.value = const [];
           return;
         }
-        final submissions = await supabase.from('test_submissions').select('test_paper_id, grade').inFilter('test_paper_id', data.map((p) => p['id'] as String).toList());
-        if (!context.mounted) return;
-        final stats = <String, ({int total, int graded})>{};
-        for (final sub in submissions) {
-          final id = sub['test_paper_id'] as String;
-          final s = stats[id] ?? (total: 0, graded: 0);
-          final grade = sub['grade'];
-          stats[id] = (total: s.total + 1, graded: s.graded + (grade != null && grade != '' ? 1 : 0));
-        }
         papers.value = [
           for (final p in data)
             () {
-              final s = stats[p['id'] as String] ?? (total: 0, graded: 0);
+              final total = _embeddedCount(p['subs']);
+              final graded = gradedKnown ? _embeddedCount(p['graded']).clamp(0, total) : total;
+              final s = (total: total, graded: graded);
               final prof = p['profiles'];
               return _PaperRow(
                 paper: TestPaper.fromJson(p),
@@ -178,12 +201,16 @@ class TutorTestPapersScreen extends HookConsumerWidget {
       }
       // Keyed on what the query actually reads: the default "all" view ignores batch/student, and seeding those
       // from the base data on first load re-ran the paper + submission queries a second time.
-    }, [uid, viewMode.value == _ViewMode.filtered ? '${assignmentMode.value}:${selectedBatch.value}:${selectedStudent.value}' : 'all']);
+    }, [uid, papersLimit.value, viewMode.value == _ViewMode.filtered ? '${assignmentMode.value}:${selectedBatch.value}:${selectedStudent.value}' : 'all']);
 
     useEffect(() {
       fetchTestPapers();
       return null;
     }, [fetchTestPapers]);
+    // Back from grading / the upload wizard: pending counts and new papers show without a manual pull.
+    useRouteRefocus(() {
+      if (!papersLoading.value) fetchTestPapers();
+    });
 
     final batches = base.data?.batches ?? const <Batch>[];
     final students = base.data?.students ?? const <Profile>[];
@@ -220,7 +247,24 @@ class TutorTestPapersScreen extends HookConsumerWidget {
           'test_date': f.testDate,
           'uploaded_by': uid,
         });
-        toast.success('Test paper uploaded successfully');
+        // Same alert as the upload wizard (test_paper_upload_screen): students learn about the paper.
+        var notified = true;
+        try {
+          await api<Object?>('/api/notifications/send', body: {
+            'title': 'New Test Assigned',
+            'message': 'Tutor has assigned a new test: ${f.title}',
+            'recipients': f.assignmentMode == _Mode.batch ? 'batch:${f.selectedBatch}' : 'student:${f.selectedStudent}',
+            'type': 'test',
+            'link': '/student/test-papers',
+          });
+        } catch (_) {
+          notified = false;
+        }
+        if (notified) {
+          toast.success('Test paper uploaded successfully', 'Students have been notified.');
+        } else {
+          toast.info('Test paper uploaded', 'The notification could not be sent.');
+        }
         fetchTestPapers();
         return true;
       } catch (e) {
@@ -379,7 +423,8 @@ class TutorTestPapersScreen extends HookConsumerWidget {
       spacing: 4,
       children: [
         Icon(icon, size: 13, color: c.mutedForeground),
-        AppText(text, variant: TextVariant.small, tone: TextTone.muted),
+        // Flexible: a long student name / email target overflowed the card at 320 dp.
+        Flexible(child: AppText(text, variant: TextVariant.small, tone: TextTone.muted)),
       ],
     );
 
@@ -576,6 +621,13 @@ class TutorTestPapersScreen extends HookConsumerWidget {
                   },
                 ),
             ShowMore(remaining: paperRows.remaining, pageSize: paperRows.pageSize, onTap: paperRows.showMore),
+            if (paperRows.remaining == 0 && papersHasMore.value)
+              AppButton(
+                title: papersLoading.value ? 'Loading…' : 'Load older papers',
+                variant: ButtonVariant.ghost,
+                loading: papersLoading.value,
+                onPressed: () => papersLimit.value += _papersPage,
+              ),
           ],
         ],
       ),

@@ -18,6 +18,7 @@ import '../../models/tuition_timing.dart';
 import '../../navigation/role_nav.dart';
 import '../../navigation/router.dart';
 import '../../theme/theme.dart';
+import '../learning/dashboard_cards.dart' show SyllabusBehindCard;
 import '../../ui/ui.dart';
 import 'components/batch_message_sheet.dart';
 
@@ -192,9 +193,10 @@ class TutorDashboardScreen extends HookConsumerWidget {
           final now = getISTDateParts(DateTime.now());
           final results = await Future.wait<Object?>([
             _or<List<_Row>>(supabase.from('enrollments').select('student_id').inFilter('batch_id', batchIds).eq('is_active', true), const []),
+            // limit(1): the exact count comes from the Content-Range header; without it every matching row was downloaded.
             // "Pending review" = no grade, same as the submissions screens: NULL or a legacy empty string.
-            _or<int?>(supabase.from('homework_submissions').select('id, grade, homework:homework_id!inner(batch_id)').or('grade.is.null,grade.eq.').inFilter('homework.batch_id', batchIds).count(CountOption.exact).then((r) => r.count), null),
-            _or<int?>(supabase.from('attendance').select('id').inFilter('batch_id', batchIds).gte('date', getStartOfWeekIST()).count(CountOption.exact).then((r) => r.count), null),
+            _or<int?>(supabase.from('homework_submissions').select('id, grade, homework:homework_id!inner(batch_id)').or('grade.is.null,grade.eq.').inFilter('homework.batch_id', batchIds).limit(1).count(CountOption.exact).then((r) => r.count), null),
+            _or<int?>(supabase.from('attendance').select('id').inFilter('batch_id', batchIds).gte('date', getStartOfWeekIST()).limit(1).count(CountOption.exact).then((r) => r.count), null),
           ]);
           final enr = results[0] as List<_Row>;
           final studentIds = enr.map((r) => (r['student_id'] ?? '').toString()).toSet().toList();
@@ -293,6 +295,14 @@ class TutorDashboardScreen extends HookConsumerWidget {
     final todayTiming = data?.todayTiming;
 
     final quickActions = <_Action>[
+      _Action('Live Class', 'Start or schedule', LucideIcons.video, Palette.rose[600]!, () => context.push('/tutor/live')),
+      _Action('AI Paper', 'Generate in seconds', LucideIcons.sparkles, Palette.violet[600]!, () => context.push('/tutor/ai-paper')),
+      _Action('AI Grading', 'Photo to marks', LucideIcons.scanLine, Palette.indigo[600]!, () => context.push('/tutor/ai-grading')),
+      _Action('Mock Tests', 'Timed, OMR style', LucideIcons.timer, Palette.cyan[600]!, () => context.push('/tutor/mock-tests')),
+      _Action('Syllabus', 'Track coverage', LucideIcons.listTodo, Palette.emerald[600]!, () => context.push('/tutor/syllabus')),
+      _Action('Topic Mastery', 'Weak chapters', LucideIcons.grid3x3, Palette.amber[600]!, () => context.push('/tutor/topic-mastery')),
+      _Action('Messaging', 'Templates & schedule', LucideIcons.send, Palette.blue[600]!, () => context.push('/tutor/messaging')),
+      _Action('My Payslips', 'Pay & classes', LucideIcons.receipt, Palette.teal[600]!, () => context.push('/tutor/payslips')),
       _Action('Tuition Timings', 'Daily Morning/Evening', LucideIcons.clock, Palette.emerald[600]!, () => context.push('/tutor/timings')),
       _Action('Attendance Register', 'Daily tracking', LucideIcons.clipboardCheck, Palette.blue[600]!, () => context.push('/tutor/attendance')),
       _Action('Collect Fees', 'Cash / GPay entry', LucideIcons.indianRupee, Palette.green[600]!, () => context.push('/tutor/fees')),
@@ -454,6 +464,7 @@ class TutorDashboardScreen extends HookConsumerWidget {
               ),
             ]),
             TodayTuitionScheduleWidget(timing: todayTiming, role: UserRole.tutor, onManage: () => context.push('/tutor/timings')),
+            const SyllabusBehindCard(),
             const AppText('Quick Actions', variant: TextVariant.heading),
             StatGrid(
               children: [

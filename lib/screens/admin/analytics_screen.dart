@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -5,6 +7,7 @@ import 'package:intl/intl.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show CountOption, PostgrestException;
 
+import '../../auth/admin_scope.dart';
 import '../../core/api.dart';
 import '../../core/supabase.dart';
 import '../../hooks/use_async_data.dart';
@@ -19,6 +22,8 @@ import '../../navigation/router.dart';
 import '../../shell/role_shell.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
+import 'overview/student_contact_sheet.dart';
+import 'overview/trend_chart.dart';
 
 class _Stats {
   final int totalStudents, activeStudents, totalTutors, activeTutors, totalBatches, activeBatches, pendingPayments, totalPendingAmount, recentEnrollments, recentHomework, recentMessages;
@@ -39,33 +44,33 @@ class _Stats {
   });
 
   factory _Stats.fromJson(Map m) => _Stats(
-        totalStudents: (m['totalStudents'] as num?)?.toInt() ?? 0,
-        activeStudents: (m['activeStudents'] as num?)?.toInt() ?? 0,
-        totalTutors: (m['totalTutors'] as num?)?.toInt() ?? 0,
-        activeTutors: (m['activeTutors'] as num?)?.toInt() ?? 0,
-        totalBatches: (m['totalBatches'] as num?)?.toInt() ?? 0,
-        activeBatches: (m['activeBatches'] as num?)?.toInt() ?? 0,
-        pendingPayments: (m['pendingPayments'] as num?)?.toInt() ?? 0,
-        totalPendingAmount: (m['totalPendingAmount'] as num?)?.toInt() ?? 0,
-        todayAttendanceRate: (m['todayAttendanceRate'] as num?)?.toDouble() ?? 0,
-        recentEnrollments: (m['recentEnrollments'] as num?)?.toInt() ?? 0,
-        recentHomework: (m['recentHomework'] as num?)?.toInt() ?? 0,
-        recentMessages: (m['recentMessages'] as num?)?.toInt() ?? 0,
-      );
+    totalStudents: (m['totalStudents'] as num?)?.toInt() ?? 0,
+    activeStudents: (m['activeStudents'] as num?)?.toInt() ?? 0,
+    totalTutors: (m['totalTutors'] as num?)?.toInt() ?? 0,
+    activeTutors: (m['activeTutors'] as num?)?.toInt() ?? 0,
+    totalBatches: (m['totalBatches'] as num?)?.toInt() ?? 0,
+    activeBatches: (m['activeBatches'] as num?)?.toInt() ?? 0,
+    pendingPayments: (m['pendingPayments'] as num?)?.toInt() ?? 0,
+    totalPendingAmount: (m['totalPendingAmount'] as num?)?.toInt() ?? 0,
+    todayAttendanceRate: (m['todayAttendanceRate'] as num?)?.toDouble() ?? 0,
+    recentEnrollments: (m['recentEnrollments'] as num?)?.toInt() ?? 0,
+    recentHomework: (m['recentHomework'] as num?)?.toInt() ?? 0,
+    recentMessages: (m['recentMessages'] as num?)?.toInt() ?? 0,
+  );
   Map<String, dynamic> toJson() => {
-        'totalStudents': totalStudents,
-        'activeStudents': activeStudents,
-        'totalTutors': totalTutors,
-        'activeTutors': activeTutors,
-        'totalBatches': totalBatches,
-        'activeBatches': activeBatches,
-        'pendingPayments': pendingPayments,
-        'totalPendingAmount': totalPendingAmount,
-        'todayAttendanceRate': todayAttendanceRate,
-        'recentEnrollments': recentEnrollments,
-        'recentHomework': recentHomework,
-        'recentMessages': recentMessages,
-      };
+    'totalStudents': totalStudents,
+    'activeStudents': activeStudents,
+    'totalTutors': totalTutors,
+    'activeTutors': activeTutors,
+    'totalBatches': totalBatches,
+    'activeBatches': activeBatches,
+    'pendingPayments': pendingPayments,
+    'totalPendingAmount': totalPendingAmount,
+    'todayAttendanceRate': todayAttendanceRate,
+    'recentEnrollments': recentEnrollments,
+    'recentHomework': recentHomework,
+    'recentMessages': recentMessages,
+  };
 }
 
 class _Data {
@@ -100,9 +105,9 @@ class AdminRisk {
     );
   }
   Map<String, dynamic> toJson() => {
-        'risks': risks.map((r) => {'studentId': r.studentId, 'flags': r.flags.map((f) => f.name).toList(), 'reasons': r.reasons}).toList(),
-        'names': names,
-      };
+    'risks': risks.map((r) => {'studentId': r.studentId, 'flags': r.flags.map((f) => f.name).toList(), 'reasons': r.reasons}).toList(),
+    'names': names,
+  };
 }
 
 const adminRiskCacheKey = 'admin-churn-risk';
@@ -112,7 +117,7 @@ typedef AttendanceCounts = ({int total, int present, int late, int absent});
 int _int(Object? v) => v is num ? v.toInt() : int.tryParse('${v ?? ''}') ?? 0;
 int? _intOrNull(Object? v) => v == null ? null : _int(v);
 
-/// Headline numbers from public.admin_overview() (SVR-TUITION 20261004_admin_overview.sql), JSON keys exactly as
+/// Headline numbers from public.admin_overview() (SVR-TUITION 20261003_admin_overview.sql), JSON keys exactly as
 /// the RPC returns them so the cached copy decodes with the same factory. Fields the pre-RPC fallback cannot
 /// fill cheaply are null (their tiles hide).
 class AdminOverview {
@@ -155,36 +160,36 @@ class AdminOverview {
   }
 
   Map<String, dynamic> toJson() => {
-        'students_total': studentsTotal,
-        'students_active': studentsActive,
-        'tutors_total': tutorsTotal,
-        'tutors_active': tutorsActive,
-        'batches_total': batchesTotal,
-        'batches_active': batchesActive,
-        'month_revenue': monthRevenue,
-        'enrollments_7d': enrollments7d,
-        'homework_7d': homework7d,
-        'parents_total': parentsTotal,
-        'pending_count': pendingCount,
-        'pending_amount': pendingAmount,
-        'attendance_today': attendance == null ? null : {'total': attendance!.total, 'present': attendance!.present, 'late': attendance!.late, 'absent': attendance!.absent},
-      };
+    'students_total': studentsTotal,
+    'students_active': studentsActive,
+    'tutors_total': tutorsTotal,
+    'tutors_active': tutorsActive,
+    'batches_total': batchesTotal,
+    'batches_active': batchesActive,
+    'month_revenue': monthRevenue,
+    'enrollments_7d': enrollments7d,
+    'homework_7d': homework7d,
+    'parents_total': parentsTotal,
+    'pending_count': pendingCount,
+    'pending_amount': pendingAmount,
+    'attendance_today': attendance == null ? null : {'total': attendance!.total, 'present': attendance!.present, 'late': attendance!.late, 'absent': attendance!.absent},
+  };
 
   AdminOverview withPending(int? count, int? amount) => AdminOverview(
-        studentsTotal: studentsTotal,
-        studentsActive: studentsActive,
-        tutorsTotal: tutorsTotal,
-        tutorsActive: tutorsActive,
-        batchesTotal: batchesTotal,
-        batchesActive: batchesActive,
-        monthRevenue: monthRevenue,
-        enrollments7d: enrollments7d,
-        homework7d: homework7d,
-        parentsTotal: parentsTotal,
-        pendingCount: count,
-        pendingAmount: amount,
-        attendance: attendance,
-      );
+    studentsTotal: studentsTotal,
+    studentsActive: studentsActive,
+    tutorsTotal: tutorsTotal,
+    tutorsActive: tutorsActive,
+    batchesTotal: batchesTotal,
+    batchesActive: batchesActive,
+    monthRevenue: monthRevenue,
+    enrollments7d: enrollments7d,
+    homework7d: homework7d,
+    parentsTotal: parentsTotal,
+    pendingCount: count,
+    pendingAmount: amount,
+    attendance: attendance,
+  );
 
   /// Present share of today's marks, 0-100. Late is not present (the analytics rate has always counted it so).
   double get attendanceRate {
@@ -230,7 +235,11 @@ final _exports = <_Export>[
   _Export(ExportType.analytics, 'Analytics', Palette.blue[600]!),
 ];
 
-Color _rateColor(double r) => r >= 80 ? Palette.green[600]! : r >= 60 ? Palette.amber[500]! : Palette.red[500]!;
+Color _rateColor(double r) => r >= 80
+    ? Palette.green[600]!
+    : r >= 60
+    ? Palette.amber[500]!
+    : Palette.red[500]!;
 int _pct(int a, int b) => b > 0 ? (a / b * 100).round() : 0;
 
 /// Pre-RPC path (admin_overview not deployed): the original parallel count / ledger queries.
@@ -248,10 +257,7 @@ Future<AdminOverview> _overviewFallback(String weekAgo) async {
     ]),
     supabase.from('payments').select('amount').eq('status', 'pending'),
     supabase.from('attendance').select('status').eq('date', getTodayIST()),
-    Future.wait<int>([
-      supabase.from('enrollments').count(CountOption.exact).gte('enrolled_at', weekAgo),
-      supabase.from('homework_submissions').count(CountOption.exact).gte('submitted_at', weekAgo),
-    ]),
+    Future.wait<int>([supabase.from('enrollments').count(CountOption.exact).gte('enrolled_at', weekAgo), supabase.from('homework_submissions').count(CountOption.exact).gte('submitted_at', weekAgo)]),
   ], eagerError: true);
   final counts = r[0] as List<int>;
   final pend = r[1] as List<Map<String, dynamic>>;
@@ -306,6 +312,9 @@ Future<_Data> _loadAnalytics() async {
   );
 }
 
+/// WhatsApp text for a parent of a flagged student: an invitation to talk, never the internal risk wording.
+String riskMessage(String name) => "Dear Parent, this is SVR Tuition. We'd like to have a quick word about $name's recent progress. Please call us or reply here when convenient. Thank you.";
+
 /// Risk scan, then every flagged student's name: id chunks of 200 (URL length) fetched in parallel, one round.
 Future<AdminRisk> loadAdminRisk() async {
   final risks = await loadChurnRisk();
@@ -333,24 +342,41 @@ class AdminAnalyticsScreen extends HookConsumerWidget {
     final isDark = ref.watch(isDarkProvider);
     final toast = ref.read(toastProvider);
     final data = useAsyncData<_Data>(_loadAnalytics, cacheKey: 'admin-analytics', decode: _Data.fromJson, encode: (v) => v.toJson());
-    final risk = useAsyncData<AdminRisk>(loadAdminRisk, cacheKey: adminRiskCacheKey, decode: AdminRisk.fromJson, encode: (v) => v.toJson());
+    // The churn scan pages several tables: once per mount and on pull, never on every refocus.
+    final risk = useAsyncData<AdminRisk>(loadAdminRisk, cacheKey: adminRiskCacheKey, decode: AdminRisk.fromJson, encode: (v) => v.toJson(), refetchOnFocus: false);
+    final scope = ref.watch(adminScopeProvider);
+    bool can(String path) => adminCanOpen(scope, path);
+    final trendMetric = useState(TrendMetric.attendance);
     final refreshingAnalytics = useState(false);
     final exporting = useState<ExportType?>(null);
     final showAllRisk = useState(false);
     final sendingDigest = useState(false);
 
     Future<void> sendDigest() async {
-      if (!await confirm(context, "Send this week's progress digest (attendance, homework, tests, fees) to every student and linked parent now? It also goes out automatically every Sunday.", title: 'Send weekly digest', confirmLabel: 'Send now')) {
+      if (!await confirm(
+        context,
+        "Send this week's progress digest (attendance, homework, tests, fees) to every student and linked parent now? It also goes out automatically every Sunday.",
+        title: 'Send weekly digest',
+        confirmLabel: 'Send now',
+      )) {
         return;
       }
+      if (!context.mounted || sendingDigest.value) return;
       sendingDigest.value = true;
       try {
-        final r = await api<Map<String, dynamic>?>('/api/admin/engagement', body: {'job': 'digest'});
-        toast.success('Digest sent for ${r?['students'] ?? 0} student(s): ${r?['notifications'] ?? 0} alerts, ${r?['pushSent'] ?? 0} push delivered');
+        // The job runs up to 60 s on the server: outwait it so a slow run is not shown as a failure (and re-sent).
+        final r = await api<Map<String, dynamic>?>('/api/admin/engagement', body: {'job': 'digest'}, timeout: const Duration(seconds: 75));
+        if (r?['skipped'] == true) {
+          toast.info('Digest not sent', r?['reason']?.toString() ?? 'Nothing to send right now.');
+        } else {
+          toast.success('Digest sent for ${r?['students'] ?? 0} student(s): ${r?['notifications'] ?? 0} alerts, ${r?['pushSent'] ?? 0} push delivered');
+        }
+      } on TimeoutException {
+        toast.info('Digest is still sending', 'The server is still working and finishes on its own. Do not send again.');
       } catch (e) {
         toast.error(e is ApiError && e.message.isNotEmpty ? e.message : 'Failed to send weekly digest');
       } finally {
-        sendingDigest.value = false;
+        if (context.mounted) sendingDigest.value = false;
       }
     }
 
@@ -392,48 +418,80 @@ class AdminAnalyticsScreen extends HookConsumerWidget {
     final rc = _rateColor(rate);
     final hairline = 1 / MediaQuery.devicePixelRatioOf(context);
 
-    Widget metric(String title, String value, String subtitle, String badge, bool up, Color color) => Container(
-          padding: const EdgeInsets.all(Spacing.md),
-          decoration: BoxDecoration(color: c.card, borderRadius: BorderRadius.circular(Radii.lg), border: Border.all(color: c.cardBorder)),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            spacing: 2,
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                spacing: Spacing.sm,
-                children: [
-                  Flexible(child: AppText(title, variant: TextVariant.small, tone: TextTone.muted)),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                    decoration: BoxDecoration(color: color.withValues(alpha: 0.13), borderRadius: BorderRadius.circular(Radii.full)),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      spacing: 2,
-                      children: [Icon(up ? LucideIcons.arrowUpRight : LucideIcons.arrowDownRight, size: 12, color: color), AppText(badge, variant: TextVariant.small, color: color)],
-                    ),
+    Widget metric(String title, String value, String subtitle, String badge, bool up, Color color, String path) {
+      final open = can(path);
+      final tile = Container(
+        constraints: const BoxConstraints(minHeight: kTouchTarget),
+        padding: const EdgeInsets.all(Spacing.md),
+        decoration: BoxDecoration(
+          color: c.card,
+          borderRadius: BorderRadius.circular(Radii.lg),
+          border: Border.all(color: c.cardBorder),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          spacing: 2,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              spacing: Spacing.sm,
+              children: [
+                Flexible(
+                  child: AppText(title, variant: TextVariant.small, tone: TextTone.muted),
+                ),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(color: color.withValues(alpha: 0.13), borderRadius: BorderRadius.circular(Radii.full)),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    spacing: 2,
+                    children: [
+                      Icon(up ? LucideIcons.arrowUpRight : LucideIcons.arrowDownRight, size: 12, color: color),
+                      AppText(badge, variant: TextVariant.small, color: color),
+                    ],
                   ),
-                ],
-              ),
-              FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft, child: AppText(value, variant: TextVariant.title, maxLines: 1)),
-              AppText(subtitle, variant: TextVariant.small, tone: TextTone.muted),
-            ],
-          ),
-        );
+                ),
+              ],
+            ),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: AppText(value, variant: TextVariant.title, maxLines: 1),
+            ),
+            Row(
+              spacing: 4,
+              children: [
+                Expanded(
+                  child: AppText(subtitle, variant: TextVariant.small, tone: TextTone.muted, maxLines: 2),
+                ),
+                if (open) Icon(LucideIcons.chevronRight, size: 14, color: c.mutedForeground),
+              ],
+            ),
+          ],
+        ),
+      );
+      if (!open) return tile;
+      return Semantics(
+        button: true,
+        label: '$title $value, $subtitle. Open',
+        excludeSemantics: true,
+        child: Tap(onTap: () => openAdminPath(context, path), scale: 0.98, child: tile),
+      );
+    }
 
     Widget pulseTile(String label, int value) => Container(
-          padding: const EdgeInsets.all(Spacing.md),
-          decoration: BoxDecoration(color: c.surface, borderRadius: BorderRadius.circular(Radii.md)),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            spacing: 2,
-            children: [
-              AppText('$value', variant: TextVariant.heading),
-              AppText(label, variant: TextVariant.small, tone: TextTone.muted, maxLines: 2),
-              const AppText('Last 7 days', variant: TextVariant.small, tone: TextTone.muted),
-            ],
-          ),
-        );
+      padding: const EdgeInsets.all(Spacing.md),
+      decoration: BoxDecoration(color: c.surface, borderRadius: BorderRadius.circular(Radii.md)),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: 2,
+        children: [
+          AppText('$value', variant: TextVariant.heading),
+          AppText(label, variant: TextVariant.small, tone: TextTone.muted, maxLines: 2),
+          const AppText('Last 7 days', variant: TextVariant.small, tone: TextTone.muted),
+        ],
+      ),
+    );
 
     return Scaffold(
       appBar: stackAppBar(context, ref, 'Analytics'),
@@ -457,7 +515,12 @@ class AdminAnalyticsScreen extends HookConsumerWidget {
                   const AppText('ADMIN INSIGHTS', variant: TextVariant.small, tone: TextTone.inverse, style: TextStyle(letterSpacing: 1)),
                   const Row(
                     spacing: Spacing.sm,
-                    children: [Icon(LucideIcons.chartColumn, size: 22, color: Palette.white), Expanded(child: AppText('Analytics Dashboard', variant: TextVariant.title, tone: TextTone.inverse))],
+                    children: [
+                      Icon(LucideIcons.chartColumn, size: 22, color: Palette.white),
+                      Expanded(
+                        child: AppText('Analytics Dashboard', variant: TextVariant.title, tone: TextTone.inverse),
+                      ),
+                    ],
                   ),
                   const AppText('Live academic and payment performance snapshot with export-ready reports.', variant: TextVariant.caption, color: Color.fromRGBO(255, 255, 255, 0.85)),
                   Padding(
@@ -486,10 +549,10 @@ class AdminAnalyticsScreen extends HookConsumerWidget {
               StatGrid(
                 gap: Spacing.sm,
                 children: [
-                  metric('Students', '${s.activeStudents}', 'of ${s.totalStudents} active', '${_pct(s.activeStudents, s.totalStudents)}%', true, Palette.cyan[600]!),
-                  metric('Tutors', '${s.activeTutors}', 'of ${s.totalTutors} active', '${_pct(s.activeTutors, s.totalTutors)}%', true, Palette.emerald[600]!),
-                  metric('Batches', '${s.activeBatches}', 'of ${s.totalBatches} active', '${_pct(s.activeBatches, s.totalBatches)}%', true, Palette.amber[600]!),
-                  metric('Pending Fees', formatRupees(s.totalPendingAmount), '${s.pendingPayments} payment(s)', '${s.pendingPayments}', false, Palette.rose[600]!),
+                  metric('Students', '${s.activeStudents}', 'of ${s.totalStudents} active', '${_pct(s.activeStudents, s.totalStudents)}%', true, Palette.cyan[600]!, '/admin/students'),
+                  metric('Tutors', '${s.activeTutors}', 'of ${s.totalTutors} active', '${_pct(s.activeTutors, s.totalTutors)}%', true, Palette.emerald[600]!, '/admin/tutors'),
+                  metric('Batches', '${s.activeBatches}', 'of ${s.totalBatches} active', '${_pct(s.activeBatches, s.totalBatches)}%', true, Palette.amber[600]!, '/admin/batches'),
+                  metric('Pending Fees', formatRupees(s.totalPendingAmount), '${s.pendingPayments} payment(s)', '${s.pendingPayments}', false, Palette.rose[600]!, '/admin/payments'),
                 ],
               ),
               AppCard(
@@ -515,7 +578,10 @@ class AdminAnalyticsScreen extends HookConsumerWidget {
                           alignment: Alignment.centerLeft,
                           child: FractionallySizedBox(
                             widthFactor: rate.clamp(0, 100) / 100,
-                            child: Container(height: 8, decoration: BoxDecoration(color: rc, borderRadius: BorderRadius.circular(4))),
+                            child: Container(
+                              height: 8,
+                              decoration: BoxDecoration(color: rc, borderRadius: BorderRadius.circular(4)),
+                            ),
                           ),
                         ),
                       ),
@@ -534,7 +600,10 @@ class AdminAnalyticsScreen extends HookConsumerWidget {
                     const CardHeader(title: 'Fee Risk Snapshot'),
                     const AppText('Pending Amount', variant: TextVariant.small, tone: TextTone.muted),
                     AppText(formatRupees(s.totalPendingAmount), variant: TextVariant.title, color: isDark ? Palette.rose[400] : Palette.rose[600]),
-                    const Padding(padding: EdgeInsets.only(top: Spacing.sm), child: AppText('Pending Payments', variant: TextVariant.small, tone: TextTone.muted)),
+                    const Padding(
+                      padding: EdgeInsets.only(top: Spacing.sm),
+                      child: AppText('Pending Payments', variant: TextVariant.small, tone: TextTone.muted),
+                    ),
                     AppText('${s.pendingPayments}', variant: TextVariant.heading),
                     Container(
                       margin: const EdgeInsets.only(top: Spacing.md),
@@ -544,11 +613,22 @@ class AdminAnalyticsScreen extends HookConsumerWidget {
                           painter: _DashedBorderPainter(c.border, Radii.md),
                           child: const Padding(
                             padding: EdgeInsets.all(Spacing.sm),
-                            child: AppText('Run reminders from the Payments page to follow up with students who still have unpaid fees.', variant: TextVariant.small, tone: TextTone.muted),
+                            child: AppText('Follow up on unpaid fees from Payments, or email every family from the menu (Send fee reminders now).', variant: TextVariant.small, tone: TextTone.muted),
                           ),
                         ),
                       ),
                     ),
+                    if (can('/admin/payments'))
+                      Padding(
+                        padding: const EdgeInsets.only(top: Spacing.md),
+                        child: AppButton(
+                          title: s.pendingPayments > 0 ? 'Review ${s.pendingPayments} pending payment${s.pendingPayments == 1 ? '' : 's'}' : 'Open Payments',
+                          variant: ButtonVariant.outline,
+                          fullWidth: true,
+                          icon: Icon(LucideIcons.creditCard, size: 16, color: c.foreground),
+                          onPressed: () => openAdminPath(context, '/admin/payments'),
+                        ),
+                      ),
                   ],
                 ),
               ),
@@ -558,7 +638,7 @@ class AdminAnalyticsScreen extends HookConsumerWidget {
                   children: [
                     CardHeader(
                       title: 'Dropout Risk Radar',
-                      subtitle: 'Attendance drop, missed homework, low scores, overdue fees',
+                      subtitle: 'Attendance drop, missed homework, low scores, overdue fees. Tap a student to contact the parent.',
                       right: risk.data != null ? AppBadge(label: '${risk.data!.risks.length} flagged', tone: risk.data!.risks.isNotEmpty ? BadgeTone.warning : BadgeTone.success) : null,
                     ),
                     if (risk.loading && risk.data == null)
@@ -567,7 +647,15 @@ class AdminAnalyticsScreen extends HookConsumerWidget {
                         children: [Skeleton(widthFactor: 0.6), Skeleton(widthFactor: 0.85, height: 12), Skeleton(widthFactor: 0.5), Skeleton(widthFactor: 0.8, height: 12)],
                       )
                     else if (risk.error != null && risk.data == null)
-                      const AppText('Could not compute risk right now. Pull to refresh.', variant: TextVariant.small, tone: TextTone.muted)
+                      Row(
+                        spacing: Spacing.sm,
+                        children: [
+                          const Expanded(
+                            child: AppText('Could not compute risk right now.', variant: TextVariant.small, tone: TextTone.muted),
+                          ),
+                          AppButton(title: 'Retry', size: ButtonSize.sm, variant: ButtonVariant.outline, onPressed: risk.refetch),
+                        ],
+                      )
                     else if (risk.data == null || risk.data!.risks.isEmpty)
                       const AppText('No students show warning signs. 🎉', variant: TextVariant.small, tone: TextTone.muted)
                     else
@@ -578,25 +666,44 @@ class AdminAnalyticsScreen extends HookConsumerWidget {
                           for (final r in showAllRisk.value ? risk.data!.risks : risk.data!.risks.take(8))
                             () {
                               final high = r.flags.length >= 2;
-                              return Container(
+                              final name = risk.data!.names[r.studentId] ?? 'Student';
+                              return Tap(
+                                scale: 0.99,
+                                semanticsLabel: '$name, ${high ? 'high risk' : 'watch'}. Contact parent',
                                 key: ValueKey(r.studentId),
-                                padding: const EdgeInsets.symmetric(vertical: Spacing.sm),
-                                decoration: BoxDecoration(border: Border(bottom: BorderSide(color: c.border, width: hairline))),
-                                child: Row(
-                                  spacing: Spacing.sm,
-                                  children: [
-                                    Icon(LucideIcons.shieldAlert, size: 18, color: high ? Palette.rose[500] : Palette.amber[500]),
-                                    Expanded(
-                                      child: Column(
-                                        crossAxisAlignment: CrossAxisAlignment.start,
-                                        children: [
-                                          AppText(risk.data!.names[r.studentId] ?? 'Student', variant: TextVariant.label, maxLines: 1),
-                                          AppText(r.reasons.join(' · '), variant: TextVariant.small, tone: TextTone.muted, maxLines: 3),
-                                        ],
-                                      ),
+                                onTap: () => showStudentContactSheet(
+                                  context,
+                                  studentId: r.studentId,
+                                  name: name,
+                                  subtitle: high ? 'High risk · ${r.flags.length} warning signs' : 'Watch · 1 warning sign',
+                                  reasons: r.reasons,
+                                  message: riskMessage(name),
+                                ),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(vertical: Spacing.sm),
+                                  constraints: const BoxConstraints(minHeight: kTouchTarget),
+                                  decoration: BoxDecoration(
+                                    border: Border(
+                                      bottom: BorderSide(color: c.border, width: hairline),
                                     ),
-                                    AppBadge(label: high ? 'High' : 'Watch', tone: high ? BadgeTone.destructive : BadgeTone.warning),
-                                  ],
+                                  ),
+                                  child: Row(
+                                    spacing: Spacing.sm,
+                                    children: [
+                                      Icon(LucideIcons.shieldAlert, size: 18, color: high ? Palette.rose[500] : Palette.amber[500]),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          children: [
+                                            AppText(name, variant: TextVariant.label, maxLines: 1),
+                                            AppText(r.reasons.join(' · '), variant: TextVariant.small, tone: TextTone.muted, maxLines: 3),
+                                          ],
+                                        ),
+                                      ),
+                                      AppBadge(label: high ? 'High' : 'Watch', tone: high ? BadgeTone.destructive : BadgeTone.warning),
+                                      Icon(LucideIcons.chevronRight, size: 16, color: c.mutedForeground),
+                                    ],
+                                  ),
                                 ),
                               );
                             }(),
@@ -680,7 +787,17 @@ class AdminAnalyticsScreen extends HookConsumerWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      const CardHeader(title: '30-Day Trend Snapshot'),
+                      CardHeader(title: '${d.analytics.length}-Day Trend', subtitle: 'Tap a bar to see that day'),
+                      Segmented<TrendMetric>(
+                        value: trendMetric.value,
+                        scrollable: true,
+                        options: [for (final m in TrendMetric.values) SegmentOption(value: m, label: m.label)],
+                        onChanged: (m) => trendMetric.value = m,
+                      ),
+                      const SizedBox(height: Spacing.md),
+                      TrendChart(key: ValueKey(trendMetric.value), rows: d.analytics, metric: trendMetric.value),
+                      const SizedBox(height: Spacing.lg),
+                      const AppText('Last 10 days', variant: TextVariant.label, tone: TextTone.muted),
                       TrendTable(rows: d.analytics),
                     ],
                   ),
@@ -694,10 +811,14 @@ class AdminAnalyticsScreen extends HookConsumerWidget {
 }
 
 Widget _trendRow(ThemeColors c, double hairline, List<Widget> cells) => Container(
-      padding: const EdgeInsets.symmetric(vertical: 6),
-      decoration: BoxDecoration(border: Border(bottom: BorderSide(color: c.border, width: hairline))),
-      child: Row(children: cells),
-    );
+  padding: const EdgeInsets.symmetric(vertical: 6),
+  decoration: BoxDecoration(
+    border: Border(
+      bottom: BorderSide(color: c.border, width: hairline),
+    ),
+  ),
+  child: Row(children: cells),
+);
 
 /// Last 10 days of `analytics_daily`. Five columns need ~420 dp (more at large text): narrower screens scroll
 /// the table sideways instead of wrapping rupee figures mid-word.
@@ -712,8 +833,10 @@ class TrendTable extends ConsumerWidget {
     final hairline = 1 / MediaQuery.devicePixelRatioOf(context);
     final minWidth = 420 * MediaQuery.textScalerOf(context).scale(1);
     final shown = rows.length > 10 ? rows.sublist(rows.length - 10) : rows;
-    Widget cell(String text, {int flex = 10, Color? color, TextTone tone = TextTone.defaultTone}) =>
-        Expanded(flex: flex, child: AppText(text, variant: TextVariant.small, color: color, tone: tone, maxLines: 1));
+    Widget cell(String text, {int flex = 10, Color? color, TextTone tone = TextTone.defaultTone}) => Expanded(
+      flex: flex,
+      child: AppText(text, variant: TextVariant.small, color: color, tone: tone, maxLines: 1),
+    );
     return LayoutBuilder(
       builder: (context, box) => SingleChildScrollView(
         scrollDirection: Axis.horizontal,
@@ -754,13 +877,17 @@ class _ThreeGrid extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
-        builder: (context, box) {
-          const gap = Spacing.sm;
-          final cols = layoutOf(context).isSmall ? 2 : 3;
-          final w = (box.maxWidth - gap * (cols - 1)) / cols;
-          return Wrap(spacing: gap, runSpacing: gap, children: [for (final ch in children) SizedBox(width: w, child: ch)]);
-        },
+    builder: (context, box) {
+      const gap = Spacing.sm;
+      final cols = layoutOf(context).isSmall ? 2 : 3;
+      final w = (box.maxWidth - gap * (cols - 1)) / cols;
+      return Wrap(
+        spacing: gap,
+        runSpacing: gap,
+        children: [for (final ch in children) SizedBox(width: w, child: ch)],
       );
+    },
+  );
 }
 
 class _DashedBorderPainter extends CustomPainter {

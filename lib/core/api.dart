@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import '../lib/error_reporter.dart';
 import '../lib/isolates.dart';
 import 'env.dart';
 import 'retry.dart';
@@ -67,10 +68,29 @@ Future<T> api<T>(
       }
       throw ApiError(res.statusCode, message, json);
     }
-    return json as T;
+    // A 2xx whose body is not what the caller expects (plain text, empty body for a Map, a proxy page) is a
+    // server fault the screen can show, not a TypeError that crashes it.
+    if (json is T) return json;
+    throw ApiError(res.statusCode, 'Unexpected response from the server. Please try again.', {'bodyPreview': text.length > 120 ? text.substring(0, 120) : text});
   }
 
-  return m == 'GET' ? withRetry(request) : request();
+  try {
+    return m == 'GET' ? await withRetry(request) : await request();
+  } catch (e) {
+    _reportApiFailure(e, m, path);
+    rethrow;
+  }
+}
+
+/// Server faults (5xx, a missing route, a timeout) reach the admin's System Health screen, grouped per route.
+/// Validation errors (4xx) and offline failures are the user's to see, not reported.
+void _reportApiFailure(Object e, String method, String path) {
+  final status = e is ApiError ? e.status : null;
+  final timedOut = e is TimeoutException;
+  if (!timedOut && (status == null || (status < 500 && status != 404))) return;
+  final route = path.split('?').first.replaceAll(RegExp(r'[0-9a-f]{8}-[0-9a-f-]{27,}', caseSensitive: false), ':id');
+  final detail = timedOut ? 'timed out' : 'HTTP $status${e is ApiError && e.message.isNotEmpty ? ': ${e.message}' : ''}';
+  reportAppError(e, null, kind: 'api', message: '$method $route → $detail', context: {'path': route, 'method': method, 'status': ?status});
 }
 
 /// Check if a URL has the exact same origin as the configured API URL to prevent token leakage.

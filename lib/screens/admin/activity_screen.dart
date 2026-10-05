@@ -6,7 +6,7 @@ import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
-import '../../components/doubts/batch_faq.dart' show isMissingSchema;
+import '../../components/students/student_quick_sheet.dart';
 import '../../core/retry.dart' show errorMessage;
 import '../../core/supabase.dart';
 import '../../hooks/use_async_data.dart';
@@ -40,7 +40,7 @@ class ActivityEntry {
   final AuditAction action;
   /// 'System' when the change came from the service role (no signed-in actor).
   final String actorName;
-  final String? actorRole, studentName, method, oldStatus, newStatus;
+  final String? actorRole, studentId, studentName, method, oldStatus, newStatus;
   final int? amount, oldAmount, month, year;
   final String at;
 
@@ -49,6 +49,7 @@ class ActivityEntry {
     required this.action,
     required this.actorName,
     this.actorRole,
+    this.studentId,
     this.studentName,
     this.amount,
     this.oldAmount,
@@ -68,6 +69,7 @@ class ActivityEntry {
         'action': auditActionKey(action),
         'actor_name': actorName,
         'actor_role': actorRole,
+        'student_id': studentId,
         'student_name': studentName,
         'amount': amount,
         'old_amount': oldAmount,
@@ -84,6 +86,7 @@ class ActivityEntry {
         action: parseAuditAction(j['action']),
         actorName: _str(j['actor_name']) ?? 'Unknown',
         actorRole: _str(j['actor_role']),
+        studentId: _str(j['student_id']),
         studentName: _str(j['student_name']),
         amount: _int(j['amount']),
         oldAmount: _int(j['old_amount']),
@@ -130,6 +133,7 @@ ActivityEntry auditEntry(Map<String, dynamic> r, People people) {
     action: parseAuditAction(r['action']),
     actorName: _actorName(actor, people),
     actorRole: actor is String ? _str(r['actor_role']) ?? people[actor]?.role : null,
+    studentId: student is String ? student : null,
     studentName: student is String ? people[student]?.name : null,
     amount: _int(r['amount']),
     oldAmount: _int(r['old_amount']),
@@ -155,6 +159,7 @@ List<ActivityEntry> legacyEntries(List<Map<String, dynamic>> rows, AuditAction? 
       action: !verified ? AuditAction.recorded : status == 'failed' ? AuditAction.rejected : AuditAction.approved,
       actorName: _actorName(actor, people),
       actorRole: actor is String ? people[actor]?.role : null,
+      studentId: student is String ? student : null,
       studentName: student is String ? people[student]?.name : null,
       amount: _int(r['amount']),
       method: _str(r['payment_method']),
@@ -269,28 +274,44 @@ class AdminActivityScreen extends HookConsumerWidget {
     );
     final data = feed.data;
 
-    Future<void> loadMore() async {
-      if (data == null || !data.more || loadingMore.value) return;
+    // Latest feed for loadMore: a closure from an older build must not page from a stale offset / cursor.
+    final latest = useRef(data);
+    latest.value = data;
+    // One page request at a time; after a failure only the Load more button retries (no toast per scroll tick).
+    final inFlight = useRef(false);
+    final failed = useState(false);
+
+    Future<void> loadMore({bool manual = false}) async {
+      final cur = latest.value;
+      if (cur == null || !cur.more || inFlight.value || (failed.value && !manual)) return;
+      inFlight.value = true;
+      failed.value = false;
       loadingMore.value = true;
+      final forFilter = filter.value;
       try {
         final page = await loadActivity(
-          filter: f,
+          filter: forFilter,
           limit: activityPage,
           people: people.value,
-          legacy: data.legacy,
-          offset: data.rows,
-          after: data.legacy || data.items.isEmpty ? null : data.items.last,
+          legacy: cur.legacy,
+          offset: cur.rows,
+          after: cur.legacy || cur.items.isEmpty ? null : cur.items.last,
         );
-        if (!context.mounted || f != filter.value) return;
-        windowSize.value = data.rows + page.rows;
+        if (!context.mounted || forFilter != filter.value) return;
         feed.setData((prev) {
-          final base = prev ?? data;
+          final base = prev ?? cur;
           final seen = {for (final i in base.items) i.id};
-          return ActivityFeed(items: [...base.items, ...page.items.where((i) => !seen.contains(i.id))], legacy: page.legacy, more: page.more, rows: base.rows + page.rows);
+          final next = ActivityFeed(items: [...base.items, ...page.items.where((i) => !seen.contains(i.id))], legacy: page.legacy, more: page.more, rows: base.rows + page.rows);
+          windowSize.value = next.rows;
+          latest.value = next;
+          return next;
         });
       } catch (e) {
-        if (context.mounted) ref.read(toastProvider).error('Could not load older activity', errorMessage(e));
+        if (!context.mounted) return;
+        failed.value = true;
+        ref.read(toastProvider).error('Could not load older activity', errorMessage(e));
       } finally {
+        inFlight.value = false;
         if (context.mounted) loadingMore.value = false;
       }
     }
@@ -327,6 +348,7 @@ class AdminActivityScreen extends HookConsumerWidget {
                     if (value == f) return;
                     haptics.selection();
                     windowSize.value = activityPage;
+                    failed.value = false;
                     filter.value = value;
                   },
                 ),
@@ -363,14 +385,20 @@ class AdminActivityScreen extends HookConsumerWidget {
         sliver: SliverList.builder(
           itemCount: items.length,
           addAutomaticKeepAlives: false,
-          itemBuilder: (_, i) => Padding(padding: const EdgeInsets.only(bottom: Spacing.sm), child: ActivityRow(entry: items[i])),
+          itemBuilder: (_, i) => Padding(padding: const EdgeInsets.only(bottom: Spacing.sm), child: ActivityRow(key: ValueKey(items[i].id), entry: items[i])),
         ),
       ));
       slivers.add(box(Padding(
         padding: const EdgeInsets.symmetric(vertical: Spacing.md),
         child: Center(
           child: data.more
-              ? AppButton(title: 'Load more', variant: ButtonVariant.ghost, loading: loadingMore.value, icon: const Icon(LucideIcons.chevronDown, size: 16), onPressed: loadMore)
+              ? AppButton(
+                  title: failed.value ? 'Retry loading older activity' : 'Load more',
+                  variant: failed.value ? ButtonVariant.outline : ButtonVariant.ghost,
+                  loading: loadingMore.value,
+                  icon: Icon(failed.value ? LucideIcons.rotateCcw : LucideIcons.chevronDown, size: 16),
+                  onPressed: () => loadMore(manual: true),
+                )
               : const AppText('No older activity', variant: TextVariant.caption, tone: TextTone.muted),
         ),
       )));
@@ -477,9 +505,11 @@ class ActivityRow extends HookConsumerWidget {
     final verb = e.action == AuditAction.statusChanged ? 'marked a payment ${formatPaymentStatusLabel(e.newStatus)}' : '${e.action.name} a payment';
     final role = e.actorRole;
 
+    final canOpenStudent = e.studentId != null;
+    final expandable = e.hasDiff || canOpenStudent;
     return AppCard(
       padding: const EdgeInsets.all(Spacing.md),
-      onTap: e.hasDiff
+      onTap: expandable
           ? () {
               haptics.selection();
               open.value = !open.value;
@@ -521,9 +551,9 @@ class ActivityRow extends HookConsumerWidget {
                   ],
                 ),
               ),
-              if (e.hasDiff)
+              if (expandable)
                 Semantics(
-                  label: open.value ? 'Hide changes' : 'Show changes',
+                  label: open.value ? 'Hide details' : 'Show details',
                   child: AnimatedRotation(
                     turns: open.value ? 0.5 : 0,
                     duration: const Duration(milliseconds: 160),
@@ -532,7 +562,19 @@ class ActivityRow extends HookConsumerWidget {
                 ),
             ],
           ),
-          if (open.value) _Diff(entry: e),
+          if (open.value && e.hasDiff) _Diff(entry: e),
+          if (open.value && canOpenStudent)
+            Padding(
+              padding: const EdgeInsets.only(top: Spacing.sm),
+              child: AppButton(
+                title: 'Open ${e.studentName ?? 'student'}',
+                size: ButtonSize.sm,
+                variant: ButtonVariant.outline,
+                fullWidth: true,
+                icon: Icon(LucideIcons.userRound, size: 16, color: c.foreground),
+                onPressed: () => showStudentQuickSheet(context, student: QuickStudent(id: e.studentId!, fullName: e.studentName, email: '')),
+              ),
+            ),
         ],
       ),
     );

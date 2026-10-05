@@ -96,10 +96,12 @@ class TutorHomeworkSubmissionsScreen extends HookConsumerWidget {
     final data = useAsyncData<_Data>(
       () async {
         final results = await Future.wait([
-          supabase.from('homework').select('*').eq('id', homeworkId).single(),
+          // maybeSingle: a deleted / foreign homework id shows "Homework not found" instead of an error screen.
+          supabase.from('homework').select('*').eq('id', homeworkId).maybeSingle(),
           supabase.from('homework_submissions').select('*').eq('homework_id', homeworkId).order('submitted_at', ascending: false),
         ]);
-        final hw = results[0] as Map<String, dynamic>;
+        final hw = results[0] as Map<String, dynamic>?;
+        if (hw == null) return const _Data(homework: null, submissions: []);
         final subs = (results[1] as List).cast<Map<String, dynamic>>();
         var submissions = <_Submission>[];
         if (subs.isNotEmpty) {
@@ -116,7 +118,8 @@ class TutorHomeworkSubmissionsScreen extends HookConsumerWidget {
     );
 
     // A class can exceed 30 submissions; page the cards instead of mounting every one.
-    final subRows = useWindowed(data.data?.submissions ?? const <_Submission>[], resetKeys: [data.data]);
+    // Reset on homework change only: each grade save refetches, and must not collapse "Show more".
+    final subRows = useWindowed(data.data?.submissions ?? const <_Submission>[], resetKeys: [homeworkId]);
 
     // Which card's Save triggered the refetch that is about to land.
     final justSaved = useRef<String?>(null);

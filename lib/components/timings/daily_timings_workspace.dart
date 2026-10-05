@@ -99,20 +99,23 @@ class DailyTimingsWorkspace extends HookConsumerWidget {
     final monthEndIso = useMemoized(() => getEndOfMonthIST(DateTime(selectedYear, selectedMonth, 1)), [selectedYear, selectedMonth]);
     final batch = selectedBatchId.value;
 
+    // Flicking months fires overlapping fetches: only the latest one may write the grid.
+    final runId = useRef(0);
     final fetchMonthlyTimings = useCallback(() async {
+      final run = ++runId.value;
       loading.value = true;
       try {
         final base = supabase.from('tuition_timings').select().gte('date', monthStartIso).lte('date', monthEndIso);
         final query = batch != null ? base.eq('batch_id', batch) : base.isFilter('batch_id', null);
         final data = await query.order('date', ascending: true);
-        if (!context.mounted) return;
+        if (!context.mounted || run != runId.value) return;
         timings.value = data.map(TuitionTiming.fromJson).toList();
       } catch (err, st) {
         captureException(err, stack: st);
-        if (!context.mounted) return;
+        if (!context.mounted || run != runId.value) return;
         timings.value = const [];
       } finally {
-        if (context.mounted) loading.value = false;
+        if (context.mounted && run == runId.value) loading.value = false;
       }
     }, [monthStartIso, monthEndIso, batch]);
 
@@ -227,6 +230,7 @@ class DailyTimingsWorkspace extends HookConsumerWidget {
         existingTiming: existing ?? timingsMap[dateStr],
         onSave: (payload, bulk) => handleSaveTiming(payload, bulk, dateStr),
         onDelete: handleDeleteTiming,
+        allowCenterWide: !preferBatchScope,
       );
     }
 
@@ -491,7 +495,8 @@ class DailyTimingsWorkspace extends HookConsumerWidget {
     }
 
     final batchOptions = [
-      const SelectOption<String>(value: _center, label: '🏫 Center-Wide (General Daily Schedule)'),
+      // Tutors cannot write the centre-wide schedule (RLS), so they are not offered it.
+      if (!preferBatchScope || batches.isEmpty) const SelectOption<String>(value: _center, label: '🏫 Center-Wide (General Daily Schedule)'),
       for (final b in batches) SelectOption<String>(value: b.id, label: '📚 ${b.name} - ${b.subject}'),
     ];
 

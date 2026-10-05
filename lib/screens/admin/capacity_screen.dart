@@ -219,15 +219,26 @@ class AdminCapacityScreen extends HookConsumerWidget {
       );
     }
 
-    Widget rankCard(String title, String empty, List<CapacityBatch> list, String suggestion) => AppCard(
+    void openBatches() {
+      haptics.selection();
+      context.go('/admin/batches');
+    }
+
+    Widget rankCard(String title, String empty, List<CapacityBatch> list, String suggestion, String actionLabel, IconData actionIcon) => AppCard(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               CardHeader(title: '$title (${list.length})'),
               if (list.isEmpty)
                 AppText(empty, variant: TextVariant.caption, tone: TextTone.muted)
-              else
+              else ...[
                 for (final b in list) CapacityBatchRow(key: ValueKey(b.id), batch: b, suggestion: suggestion, onOpen: canBatches ? () => openRoster(b.id) : null),
+                if (canBatches)
+                  Padding(
+                    padding: const EdgeInsets.only(top: Spacing.sm),
+                    child: AppButton(title: actionLabel, variant: ButtonVariant.outline, fullWidth: true, icon: Icon(actionIcon, size: 16, color: c.foreground), onPressed: openBatches),
+                  ),
+              ],
             ],
           ),
         );
@@ -246,18 +257,24 @@ class AdminCapacityScreen extends HookConsumerWidget {
         actionLabel: canBatches ? 'Open Batches' : null,
       );
     } else {
-      final over = rankCard('Over 90% full', 'No batch is above 90% full.', ranks.over, 'Consider opening a new batch');
-      final under = rankCard('Under 40% full', 'Every batch is at least 40% full.', ranks.under, 'Consider merging or promoting this batch');
+      final over = rankCard('Over 90% full', 'No batch is above 90% full.', ranks.over, 'Nearly full: open a new batch for this slot, or raise its capacity', 'Open a new batch', LucideIcons.calendarPlus);
+      final under = rankCard('Under 40% full', 'Every batch is at least 40% full.', ranks.under, 'Mostly empty: merge it with another batch, or promote it', 'Merge or edit batches', LucideIcons.merge);
+      final byFill = [...batches]..sort((a, b) => b.fill.compareTo(a.fill));
       body = Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: Spacing.md,
         children: [
           StatGrid(
             children: [
-              StatTile(label: 'Active batches', value: batches.length, color: Palette.indigo[600]),
-              StatTile(label: 'Seats filled', value: '${totals.enrolled}/${totals.capacity}', color: Palette.emerald[600]),
-              StatTile(label: 'Overall fill', value: _pct(totals.fill), color: capacityFillColor(totals.fill)),
-              StatTile(label: 'Over 90% full', value: ranks.over.length, color: Palette.red[600]),
+              StatTile(label: 'Active batches', value: batches.length, color: Palette.indigo[600], onTap: canBatches ? openBatches : null),
+              StatTile(label: 'Seats filled', value: '${totals.enrolled}/${totals.capacity}', color: Palette.emerald[600], onTap: () => openList('All batches, fullest first', byFill)),
+              StatTile(label: 'Overall fill', value: _pct(totals.fill), color: capacityFillColor(totals.fill), onTap: () => openList('All batches, fullest first', byFill)),
+              StatTile(
+                label: 'Over 90% full',
+                value: ranks.over.length,
+                color: Palette.red[600],
+                onTap: ranks.over.isEmpty ? null : () => openList('Over 90% full', ranks.over),
+              ),
             ],
           ),
           AppCard(

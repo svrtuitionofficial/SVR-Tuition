@@ -213,6 +213,38 @@ bool _validDate(String v) {
   return d != null && formatDate(d) == v;
 }
 
+/// The web app stored batch names HTML-escaped (`Maths &amp; Science`, `Class 8 &#x2F; A`), so a name typed in
+/// the CSV never matched. Decodes the named entities the server's sanitizer emits plus any numeric reference.
+String decodeHtmlEntities(String v) {
+  if (!v.contains('&')) return v;
+  const named = {'amp': '&', 'quot': '"', 'apos': "'", 'lt': '<', 'gt': '>', 'nbsp': ' '};
+  return v.replaceAllMapped(RegExp(r'&(#x[0-9a-fA-F]+|#[0-9]+|[a-zA-Z]+);'), (m) {
+    final e = m[1]!;
+    if (e.startsWith('#x') || e.startsWith('#X')) {
+      final n = int.tryParse(e.substring(2), radix: 16);
+      return n == null ? m[0]! : String.fromCharCode(n);
+    }
+    if (e.startsWith('#')) {
+      final n = int.tryParse(e.substring(1));
+      return n == null ? m[0]! : String.fromCharCode(n);
+    }
+    return named[e.toLowerCase()] ?? m[0]!;
+  });
+}
+
+/// Batch-name match key: entity-decoded, whitespace collapsed, lower-cased (the file and the DB both go through it).
+String importBatchKey(String name) => decodeHtmlEntities(name).trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase();
+
+/// Login list to hand out after an import: one line per account that was created, with the password it got.
+String importLoginListCsv(List<ImportRow> rows, Map<int, ImportResult> results, String defaultPassword) => toCsv(
+      ['Name', 'Email', 'Temporary Password'],
+      [
+        for (final r in rows)
+          if (const {ImportOutcome.created, ImportOutcome.enrolled, ImportOutcome.enrolFailed}.contains(results[r.line]?.outcome))
+            [r.f('full_name'), r.f('email'), r.f('password').isNotEmpty ? r.f('password') : defaultPassword],
+      ],
+    );
+
 String formatDate(DateTime d) => '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
 
 /// The dry run: every row gets its errors; nothing is written. [batchesByName] keys are lower-cased names of
@@ -276,7 +308,7 @@ List<ImportRow> validateImport(
     ImportBatch? batch;
     final batchName = fields['batch']!;
     if (batchName.isNotEmpty) {
-      batch = batchesByName[batchName.toLowerCase()];
+      batch = batchesByName[importBatchKey(batchName)];
       if (batch == null) {
         errors.add('Unknown batch "$batchName"');
       } else if (errors.isEmpty && batch.seatsLeft != null) {
@@ -328,13 +360,13 @@ Future<Set<String>> _existingEmails(Iterable<String> emails) async {
 Future<Map<String, ImportBatch>> _matchBatches(Set<String> lowerNames) async {
   if (lowerNames.isEmpty) return const {};
   final rows = await supabase.from('batches').select('id, name, capacity').eq('is_active', true);
-  final matched = rows.where((b) => lowerNames.contains((b['name'] as String? ?? '').trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase())).toList();
+  final matched = rows.where((b) => lowerNames.contains(importBatchKey(b['name'] as String? ?? ''))).toList();
   final counts = await Future.wait(matched.map((b) => supabase.from('enrollments').count(CountOption.exact).eq('batch_id', b['id'] as String).eq('is_active', true).then<int?>((n) => n, onError: (_) => null)));
   return {
     for (var i = 0; i < matched.length; i++)
-      (matched[i]['name'] as String).trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase(): ImportBatch(
+      importBatchKey(matched[i]['name'] as String): ImportBatch(
         id: matched[i]['id'] as String,
-        name: matched[i]['name'] as String,
+        name: decodeHtmlEntities(matched[i]['name'] as String),
         seatsLeft: counts[i] == null ? null : max(((matched[i]['capacity'] as num?)?.toInt() ?? 0) - counts[i]!, 0),
       ),
   };
@@ -377,6 +409,9 @@ class AdminImportScreen extends HookConsumerWidget {
     final finished = useState(false);
     final abort = useRef<AbortController?>(null);
     final pwCtl = useTextEditingController();
+    // Default password and account ids of the last run: the login list and "Retry failed" need them.
+    final usedPw = useRef('');
+    final createdIds = useRef(<int, String>{});
     final defaultPw = useDebouncedText(pwCtl);
     useEffect(() => () => abort.value?.abort(), const []);
 
@@ -396,7 +431,7 @@ class AdminImportScreen extends HookConsumerWidget {
       ctxError.value = null;
       try {
         final emails = {for (final r in p.records) (r.fields['email'] ?? '').trim()}..remove('');
-        final batchNames = {for (final r in p.records) (r.fields['batch'] ?? '').trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase()}..remove('');
+        final batchNames = {for (final r in p.records) importBatchKey(r.fields['batch'] ?? '')}..remove('');
         final both = await Future.wait([_existingEmails(emails), _matchBatches(batchNames)]);
         if (!context.mounted) return;
         ctx.value = (existing: both[0] as Set<String>, batches: both[1] as Map<String, ImportBatch>);
@@ -448,6 +483,38 @@ class AdminImportScreen extends HookConsumerWidget {
       results.value = const {};
       finished.value = false;
       errorsOnly.value = false;
+      createdIds.value = {};
+    }
+
+    void put(int line, ImportResult r) {
+      if (context.mounted) results.value = {...results.value, line: r};
+    }
+
+    /// Creates the account (unless [existingId]: already created, only the enrolment failed) and enrols it.
+    Future<void> importOne(ImportRow r, String pw, {String? existingId}) async {
+      put(r.line, const ImportResult(ImportOutcome.running));
+      var id = existingId;
+      if (id == null) {
+        try {
+          final res = await api<Map<String, dynamic>>('/api/admin/users', method: 'POST', body: r.createBody(pw));
+          id = (res['user'] as Map?)?['id'] as String?;
+          if (id != null) createdIds.value[r.line] = id;
+        } catch (e) {
+          put(r.line, ImportResult(ImportOutcome.failed, errorMessage(e, 'Could not create the account')));
+          return;
+        }
+      }
+      if (r.batch == null || id == null) {
+        put(r.line, const ImportResult(ImportOutcome.created));
+        return;
+      }
+      try {
+        // Brand-new student: no earlier enrolment to reactivate, so the insert branch of batch_enrollments_screen.
+        await supabase.from('enrollments').insert({'student_id': id, 'batch_id': r.batch!.id, 'is_active': true});
+        put(r.line, const ImportResult(ImportOutcome.enrolled));
+      } catch (e) {
+        put(r.line, ImportResult(ImportOutcome.enrolFailed, 'Account created, but enrolling in ${r.batch!.name} failed: ${errorMessage(e, 'unknown error')}'));
+      }
     }
 
     Future<void> commit() async {
@@ -473,33 +540,11 @@ class AdminImportScreen extends HookConsumerWidget {
       running.value = true;
       cancelling.value = false;
       results.value = const {};
-      void put(int line, ImportResult r) {
-        if (context.mounted) results.value = {...results.value, line: r};
-      }
+      createdIds.value = {};
 
       final pw = defaultPw;
-      await runPool<ImportRow, void>(ready, 3, (r, _) async {
-        put(r.line, const ImportResult(ImportOutcome.running));
-        String? id;
-        try {
-          final res = await api<Map<String, dynamic>>('/api/admin/users', method: 'POST', body: r.createBody(pw));
-          id = (res['user'] as Map?)?['id'] as String?;
-        } catch (e) {
-          put(r.line, ImportResult(ImportOutcome.failed, errorMessage(e, 'Could not create the account')));
-          return;
-        }
-        if (r.batch == null || id == null) {
-          put(r.line, const ImportResult(ImportOutcome.created));
-          return;
-        }
-        try {
-          // Brand-new student: no earlier enrolment to reactivate, so the insert branch of batch_enrollments_screen.
-          await supabase.from('enrollments').insert({'student_id': id, 'batch_id': r.batch!.id, 'is_active': true});
-          put(r.line, const ImportResult(ImportOutcome.enrolled));
-        } catch (e) {
-          put(r.line, ImportResult(ImportOutcome.enrolFailed, 'Account created, but enrolling in ${r.batch!.name} failed: ${errorMessage(e, 'unknown error')}'));
-        }
-      }, ctl);
+      usedPw.value = pw;
+      await runPool<ImportRow, void>(ready, 3, (r, _) => importOne(r, pw), ctl);
       if (!context.mounted) return;
       results.value = {
         ...results.value,
@@ -517,6 +562,33 @@ class AdminImportScreen extends HookConsumerWidget {
       } else {
         haptics.errorPattern();
         toast.info('Imported $created of $n', failed > 0 ? '$failed need attention — download the error report.' : 'Import cancelled.');
+      }
+    }
+
+    final retryable = [
+      for (final r in rows)
+        if (const {ImportOutcome.failed, ImportOutcome.enrolFailed, ImportOutcome.cancelled}.contains(results.value[r.line]?.outcome)) r,
+    ];
+
+    Future<void> retryFailed() async {
+      if (retryable.isEmpty) return;
+      haptics.mediumClick();
+      final ctl = AbortController();
+      abort.value = ctl;
+      running.value = true;
+      cancelling.value = false;
+      final targets = [...retryable];
+      await runPool<ImportRow, void>(targets, 3, (r, _) => importOne(r, usedPw.value, existingId: createdIds.value[r.line]), ctl);
+      if (!context.mounted) return;
+      running.value = false;
+      abort.value = null;
+      final stillBad = targets.where((r) => results.value[r.line]?.outcome != ImportOutcome.created && results.value[r.line]?.outcome != ImportOutcome.enrolled).length;
+      if (stillBad == 0) {
+        haptics.successPattern();
+        toast.success('Retried ${targets.length} row${targets.length == 1 ? '' : 's'}', 'All of them went through');
+      } else {
+        haptics.errorPattern();
+        toast.info('${targets.length - stillBad} of ${targets.length} went through', '$stillBad still need attention — see the row messages.');
       }
     }
 
@@ -653,6 +725,16 @@ class AdminImportScreen extends HookConsumerWidget {
                   haptics.lightClick();
                 },
                 onStartOver: reset,
+                retryCount: retryable.length,
+                onRetry: retryFailed,
+                onShareLogins: () {
+                  final csv = importLoginListCsv(rows, results.value, usedPw.value);
+                  if (csv.split('\n').where((l) => l.trim().isNotEmpty).length <= 1) {
+                    toast.info('No accounts were created', 'There is no login list to share yet.');
+                    return;
+                  }
+                  share(csv, 'student_logins_${getTodayIST()}.csv');
+                },
               ),
       ),
     );
@@ -797,6 +879,11 @@ class ImportCommitBar extends ConsumerWidget {
   final int ready, done;
   final bool running, finished, cancelling;
   final VoidCallback onImport, onCancel, onStartOver;
+  /// Rows that failed, half-failed (account but no enrolment) or were cancelled; offered for a retry when finished.
+  final int retryCount;
+  final VoidCallback? onRetry;
+  /// Shares name / email / temporary password of the created accounts.
+  final VoidCallback? onShareLogins;
   const ImportCommitBar({
     super.key,
     required this.ready,
@@ -807,6 +894,9 @@ class ImportCommitBar extends ConsumerWidget {
     required this.onImport,
     required this.onCancel,
     required this.onStartOver,
+    this.retryCount = 0,
+    this.onRetry,
+    this.onShareLogins,
   });
 
   @override
@@ -834,18 +924,34 @@ class ImportCommitBar extends ConsumerWidget {
                   borderRadius: BorderRadius.circular(Radii.full),
                   child: LinearProgressIndicator(value: ready == 0 ? 0 : done / ready, minHeight: 6, backgroundColor: c.muted, color: c.primary),
                 ),
-              Row(
-                spacing: Spacing.md,
-                children: [
-                  Expanded(child: AppText(status, variant: TextVariant.caption, tone: TextTone.muted, maxLines: 2, overflow: TextOverflow.ellipsis, style: _tabular)),
-                  if (running)
-                    AppButton(title: 'Cancel', size: ButtonSize.sm, variant: ButtonVariant.outline, disabled: cancelling, onPressed: onCancel)
-                  else if (finished)
-                    AppButton(title: 'New import', size: ButtonSize.sm, variant: ButtonVariant.outline, onPressed: onStartOver)
-                  else
-                    AppButton(title: 'Import $ready', size: ButtonSize.sm, disabled: ready == 0, onPressed: onImport, icon: const Icon(LucideIcons.upload, size: 16, color: Palette.white)),
-                ],
-              ),
+              if (finished && !running)
+                AppText(status, variant: TextVariant.caption, tone: TextTone.muted, maxLines: 2, overflow: TextOverflow.ellipsis, style: _tabular),
+              if (finished && !running)
+                // Wrap, not Row: three actions do not fit one line at 320 dp / 1.6x text.
+                Wrap(
+                  spacing: Spacing.sm,
+                  runSpacing: Spacing.xs,
+                  alignment: WrapAlignment.end,
+                  children: [
+                    if (retryCount > 0 && onRetry != null)
+                      AppButton(title: 'Retry $retryCount failed', size: ButtonSize.sm, onPressed: onRetry, icon: const Icon(LucideIcons.rotateCcw, size: 16, color: Palette.white)),
+                    if (onShareLogins != null)
+                      AppButton(title: 'Share login list', size: ButtonSize.sm, variant: ButtonVariant.outline, onPressed: onShareLogins, icon: Icon(LucideIcons.share2, size: 16, color: c.foreground)),
+                    AppButton(title: 'New import', size: ButtonSize.sm, variant: ButtonVariant.ghost, onPressed: onStartOver),
+                  ],
+                )
+              else
+                Row(
+                  spacing: Spacing.md,
+                  children: [
+                    Expanded(child: AppText(status, variant: TextVariant.caption, tone: TextTone.muted, maxLines: 2, overflow: TextOverflow.ellipsis, style: _tabular)),
+                    if (running)
+                      AppButton(title: 'Cancel', size: ButtonSize.sm, variant: ButtonVariant.outline, disabled: cancelling, onPressed: onCancel)
+                    else
+                      AppButton(title: 'Import $ready', size: ButtonSize.sm, disabled: ready == 0, onPressed: onImport, icon: const Icon(LucideIcons.upload, size: 16, color: Palette.white)),
+                  ],
+                ),
+
             ],
           ),
         ),

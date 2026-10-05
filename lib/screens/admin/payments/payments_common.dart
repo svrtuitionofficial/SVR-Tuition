@@ -2,8 +2,9 @@
 library;
 
 import 'package:flutter/material.dart';
-import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException, PostgrestList, PostgrestTransformBuilder;
+import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestList, PostgrestTransformBuilder;
 
+import '../../../lib/date_utils.dart' show monthNames;
 import '../../../lib/tuition_dues.dart';
 import '../../../models/payment.dart';
 import '../../../models/profile.dart';
@@ -18,15 +19,15 @@ const adminPaymentColumns =
 /// [query] must be ordered by a unique key (e.g. `.order('id')`) so pages do not overlap.
 Future<List<Map<String, dynamic>>> fetchAllRows(PostgrestTransformBuilder<PostgrestList> Function() query, {int page = 1000}) async {
   final out = <Map<String, dynamic>>[];
-  for (var from = 0;; from += page) {
+  for (var from = 0; ; from += page) {
     final rows = await query().range(from, from + page - 1);
     out.addAll(rows);
     if (rows.length < page) return out;
   }
 }
 
-/// A table / column / RPC that is not deployed yet (degrade to the previous behaviour instead of failing).
-bool isMissingSchema(Object e) => e is PostgrestException && const {'42P01', 'PGRST205', 'PGRST202', '42703', 'PGRST204'}.contains(e.code);
+// `isMissingSchema` (table / column / RPC not deployed yet) now comes from ui/setup_needed.dart via ui.dart: the copy
+// that lived here made every file importing both ambiguous.
 
 bool nz(String? s) => s != null && s.isNotEmpty;
 
@@ -58,6 +59,45 @@ String decodeHtml(String? s) => (s ?? '')
 const presetAmounts = [500, 1000, 1500, 2000, 2500, 3000];
 
 const statusTone = <String, BadgeTone>{'paid': BadgeTone.success, 'pending': BadgeTone.warning, 'failed': BadgeTone.destructive};
+
+/// What a sheet changed, so the screen re-reads just those rows instead of the whole ledger.
+typedef PaymentChange = ({List<String> upserted, List<String> deleted});
+
+/// "September" for 9; null for a missing / out-of-range month (old rows, bad imports) instead of a RangeError.
+String? monthNameOf(int? month) => month != null && month >= 1 && month <= 12 ? monthNames[month - 1] : null;
+
+/// "September 2026" / "2026" / "this term" for a payment's fee period.
+String feePeriodLabel(int? month, int? year) {
+  final m = monthNameOf(month);
+  if (m != null && year != null) return '$m $year';
+  return year != null ? '$year' : (m ?? 'this term');
+}
+
+/// Dues for the previous AND current calendar year, so November / December arrears do not vanish on 1 January.
+/// [payments] are raw rows, newest first (the fee is the latest non-zero paid amount, as in `computeStudentDues`).
+StudentDuesSummary computeDuesAcrossYears(String? createdAt, List<PaymentJson> payments, int currentYear) {
+  final prev = computeStudentDues(createdAt, payments, currentYear - 1);
+  final cur = computeStudentDues(createdAt, payments, currentYear);
+  final unpaid = [...prev.unpaidMonths, ...cur.unpaidMonths];
+  return StudentDuesSummary(
+    months: [...prev.months, ...cur.months],
+    monthlyFeePaise: cur.monthlyFeePaise,
+    totalPaidPaise: cur.totalPaidPaise,
+    thisYearPaidPaise: cur.thisYearPaidPaise,
+    previousDuesPaise: prev.totalDuePaise + cur.previousDuesPaise,
+    currentMonthDuePaise: cur.currentMonthDuePaise,
+    totalDuePaise: prev.totalDuePaise + cur.totalDuePaise,
+    oldestUnpaidMonth: unpaid.firstOrNull,
+    currentMonthState: cur.currentMonthState,
+    nextMonthState: cur.nextMonthState,
+    unpaidMonths: unpaid,
+    advanceMonths: cur.advanceMonths,
+    availableYears: cur.availableYears,
+  );
+}
+
+/// A UPI id the apps can pay into: `name@handle` (letters, digits, . _ -), no spaces.
+bool isValidUpiId(String v) => RegExp(r'^[a-zA-Z0-9._-]{2,256}@[a-zA-Z][a-zA-Z0-9.-]{1,63}$').hasMatch(v.trim());
 
 class StudentDuesItem {
   final Profile student;
@@ -125,7 +165,16 @@ class PresetChip extends StatelessWidget {
   final Color border;
   final Color foreground;
   final FontWeight? weight;
-  const PresetChip({super.key, required this.label, required this.selected, required this.onTap, required this.surface, required this.border, required this.foreground, this.weight});
+  const PresetChip({
+    super.key,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+    required this.surface,
+    required this.border,
+    required this.foreground,
+    this.weight,
+  });
 
   @override
   Widget build(BuildContext context) {

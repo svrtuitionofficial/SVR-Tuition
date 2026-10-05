@@ -9,6 +9,7 @@ import 'core/storage.dart';
 import 'core/supabase.dart';
 import 'lib/background_sync.dart';
 import 'lib/device_profile.dart';
+import 'lib/error_reporter.dart';
 import 'lib/monitoring.dart';
 import 'lib/push.dart';
 
@@ -34,5 +35,9 @@ Future<void> main() async {
     });
   });
   // Crash reporting wraps runApp so even provider-mount errors are captured. No-op without SENTRY_DSN.
-  await runWithMonitoring(() async => runApp(const ProviderScope(child: SvrApp())));
+  await runWithMonitoring(() async {
+    // After Sentry (when enabled) so both receive uncaught errors; the admin's Health screen gets them either way.
+    initErrorReporting();
+    runApp(const ProviderScope(child: SvrApp()));
+  });
 }

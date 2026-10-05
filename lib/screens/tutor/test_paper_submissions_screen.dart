@@ -71,16 +71,18 @@ class TutorTestPaperSubmissionsScreen extends HookConsumerWidget {
     final data = useAsyncData<_Data>(
       () async {
         final results = await Future.wait([
-          supabase.from('test_papers').select('*').eq('id', testPaperId).single(),
+          // maybeSingle: a deleted paper shows "Test paper not found" instead of an error screen.
+          supabase.from('test_papers').select('*').eq('id', testPaperId).maybeSingle(),
           supabase.from('test_submissions').select('*').eq('test_paper_id', testPaperId).order('submitted_at', ascending: false),
         ]);
-        final paper = results[0] as Map<String, dynamic>;
+        final paper = results[0] as Map<String, dynamic>?;
+        if (paper == null) return const _Data(paper: null, submissions: []);
         final subs = (results[1] as List).cast<Map<String, dynamic>>();
         Batch? batch;
         final batchId = paper['batch_id'] as String?;
         if (batchId != null) {
-          final b = await supabase.from('batches').select('*').eq('id', batchId).single();
-          batch = Batch.fromJson(b);
+          final b = await supabase.from('batches').select('*').eq('id', batchId).maybeSingle();
+          if (b != null) batch = Batch.fromJson(b);
         }
         var submissions = <_SubmissionWithStudent>[];
         if (subs.isNotEmpty) {

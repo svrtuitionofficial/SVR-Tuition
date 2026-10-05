@@ -4,6 +4,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import '../../core/retry.dart';
 import '../../core/supabase.dart';
 import '../../hooks/use_async_data.dart';
 import '../../hooks/use_layout.dart';
@@ -14,6 +15,7 @@ import '../../models/batch.dart';
 import '../../models/exam.dart';
 import '../../shell/role_shell.dart';
 import '../../theme/theme.dart';
+import '../learning/chapter_picker.dart' show ChapterPickerField;
 import '../../ui/ui.dart';
 import 'components/paged_select.dart';
 
@@ -30,6 +32,41 @@ class _Data {
     );
   }
   Map<String, dynamic> toJson() => {'batches': batches.map((b) => b.toJson()).toList(), 'exams': exams.map((e) => e.toJson()).toList()};
+}
+
+enum ExamWhen { upcoming, past, all }
+
+/// `HH:mm` of a Postgres TIME (`09:00:00`) or an already-short value; empty stays empty.
+String examHhmm(String? t) => t == null || t.length < 5 ? (t ?? '') : t.substring(0, 5);
+
+/// Exam dates (YYYY-MM-DD) in display order: today onwards ascending (next exam first), then past dates
+/// newest first. [when] keeps only one side.
+List<String> orderExamDates(Iterable<String> dates, String today, ExamWhen when) {
+  final unique = dates.toSet();
+  final up = [for (final d in unique) if (d.compareTo(today) >= 0) d]..sort();
+  final past = [for (final d in unique) if (d.compareTo(today) < 0) d]..sort((a, b) => b.compareTo(a));
+  return switch (when) {
+    ExamWhen.upcoming => up,
+    ExamWhen.past => past,
+    ExamWhen.all => [...up, ...past],
+  };
+}
+
+/// Field errors of the exam form (empty = valid). Times are `HH:mm`.
+Map<String, String> validateExamForm({required String name, required String batchId, required String date, required String start, required String end, required String totalMarks}) {
+  final e = <String, String>{};
+  if (name.trim().isEmpty) e['name'] = 'Exam name is required';
+  if (batchId.isEmpty) e['batch'] = 'Pick a batch';
+  if (date.isEmpty) e['date'] = 'Pick the exam date';
+  if (start.isEmpty) e['start'] = 'Pick a start time';
+  if (end.isEmpty) {
+    e['end'] = 'Pick an end time';
+  } else if (start.isNotEmpty && examHhmm(end).compareTo(examHhmm(start)) <= 0) {
+    e['end'] = 'End time must be after the start time';
+  }
+  final marks = int.tryParse(totalMarks.trim());
+  if (marks == null || marks <= 0) e['marks'] = 'Enter total marks greater than 0';
+  return e;
 }
 
 /// Port of `screens/admin/ExamsScreen.tsx`.
@@ -50,7 +87,7 @@ class AdminExamsScreen extends HookConsumerWidget {
         // Only the rendered columns; exams page past PostgREST's 1000-row cap (ascending, so the newest were the ones dropped).
         final results = await Future.wait([
           supabase.from('batches').select('id, name, subject, is_active').order('name'),
-          selectAll((f, t) => supabase.from('exams').select('id, name, batch_id, category, exam_date, start_time, end_time, total_marks').order('exam_date', ascending: true).order('id').range(f, t)),
+          selectAll((f, t) => supabase.from('exams').select('id, name, description, batch_id, category, exam_date, start_time, end_time, total_marks').order('exam_date', ascending: true).order('id').range(f, t)),
         ]);
         return _Data(batches: results[0].map(Batch.fromJson).toList(), exams: results[1].map(Exam.fromJson).toList());
       },
@@ -63,14 +100,19 @@ class AdminExamsScreen extends HookConsumerWidget {
     final batchMap = useMemoized(() => {for (final b in batches) b.id: b}, [d]);
 
     final filter = useState('all');
+    final when = useState(ExamWhen.upcoming);
+    final today = getTodayIST();
     final groups = useMemoized(() {
       final list = (d?.exams ?? const <Exam>[]).where((e) => filter.value == 'all' || e.category == filter.value);
       final map = <String, List<Exam>>{};
       for (final e in list) {
         map.putIfAbsent(e.examDate, () => []).add(e);
       }
-      return map.entries.toList()..sort((a, b) => a.key.compareTo(b.key));
-    }, [d, filter.value]);
+      for (final l in map.values) {
+        l.sort((a, b) => examHhmm(a.startTime).compareTo(examHhmm(b.startTime)));
+      }
+      return [for (final k in orderExamDates(map.keys, today, when.value)) MapEntry(k, map[k]!)];
+    }, [d, filter.value, when.value, today]);
     final groupRows = useWindowed(groups, pageSize: 15);
 
     Future<void> openSheet(Exam? editing) async {
@@ -80,7 +122,8 @@ class AdminExamsScreen extends HookConsumerWidget {
         scroll: false,
         builder: (_) => _ExamSheet(batches: batches, editing: editing),
       );
-      if (saved == true) await data.refetch();
+      // Refetch on every close: a swipe-down while the save was in flight must not hide the new exam.
+      if (saved == true || context.mounted) await data.refetch();
     }
 
     Future<void> remove(String id) async {
@@ -88,11 +131,11 @@ class AdminExamsScreen extends HookConsumerWidget {
       if (!ok) return;
       try {
         await supabase.from('exams').delete().eq('id', id);
-      } catch (_) {
-        toast.error('Failed to delete exam');
+      } catch (e) {
+        toast.error('Failed to delete exam', errorMessage(e, 'Unknown error'));
         return;
       }
-      toast.success('Exam deleted');
+      toast.success('Exam deleted', 'Its marks were removed too');
       await data.refetch();
     }
 
@@ -137,7 +180,17 @@ class AdminExamsScreen extends HookConsumerWidget {
                 ),
               ],
             ),
+            Segmented<ExamWhen>(
+              value: when.value,
+              onChanged: (v) => when.value = v,
+              options: const [
+                SegmentOption(value: ExamWhen.upcoming, label: 'Upcoming'),
+                SegmentOption(value: ExamWhen.past, label: 'Past'),
+                SegmentOption(value: ExamWhen.all, label: 'All'),
+              ],
+            ),
             Segmented<String>(
+              scrollable: true,
               value: filter.value,
               onChanged: (v) => filter.value = v,
               options: const [
@@ -152,7 +205,8 @@ class AdminExamsScreen extends HookConsumerWidget {
               ErrorState(error: data.error, onRetry: data.refetch)
             else if (groups.isEmpty)
               EmptyState(
-                title: 'No exams scheduled',
+                title: when.value == ExamWhen.past ? 'No past exams' : when.value == ExamWhen.upcoming ? 'No upcoming exams' : 'No exams scheduled',
+                description: when.value == ExamWhen.upcoming && (d?.exams.isNotEmpty ?? false) ? 'Every exam on record is in the past. Switch to Past to see them.' : null,
                 icon: Icon(LucideIcons.calendar, size: 26, color: c.mutedForeground),
                 action: () => openSheet(null),
                 actionLabel: 'Schedule First Exam',
@@ -179,6 +233,7 @@ class AdminExamsScreen extends HookConsumerWidget {
                           children: [
                             Icon(LucideIcons.calendar, size: 16, color: indigo),
                             Expanded(child: AppText(DateFormat('EEEE, MMMM d, y').format(DateTime.parse('${group.key}T12:00:00')), variant: TextVariant.subheading)),
+                            if (group.key == today) const AppBadge(label: 'Today', tone: BadgeTone.warning) else if (group.key.compareTo(today) < 0) const AppBadge(label: 'Done', tone: BadgeTone.neutral),
                           ],
                         ),
                       ),
@@ -219,7 +274,7 @@ class AdminExamsScreen extends HookConsumerWidget {
                                         child: Text.rich(
                                           TextSpan(
                                             style: textStyleFor(TextVariant.small, c, TextTone.muted),
-                                            text: '${e.startTime ?? ''} - ${e.endTime ?? ''} · ${e.totalMarks} marks · ',
+                                            text: '${examHhmm(e.startTime)} - ${examHhmm(e.endTime)} · ${e.totalMarks} marks · ',
                                             children: [
                                               TextSpan(
                                                 text: batchMap[e.batchId]?.name ?? 'Unknown batch',
@@ -229,6 +284,7 @@ class AdminExamsScreen extends HookConsumerWidget {
                                           ),
                                         ),
                                       ),
+                                      if (e.description?.trim().isNotEmpty ?? false) AppText(e.description!.trim(), variant: TextVariant.small, tone: TextTone.muted, maxLines: 2),
                                       Padding(
                                         padding: const EdgeInsets.only(top: 4),
                                         child: AppBadge(label: school ? 'School' : 'Tuition', tone: school ? BadgeTone.success : BadgeTone.violet),
@@ -276,43 +332,70 @@ class _ExamSheet extends HookConsumerWidget {
     final toast = ref.read(toastProvider);
     final e = editing;
     final name = useTextEditingController(text: e?.name ?? '');
+    final description = useTextEditingController(text: e?.description ?? '');
+    final errors = useState<Map<String, String>>(const {});
     final batchId = useState(e?.batchId ?? '');
     final category = useState((e?.category?.isNotEmpty == true ? e!.category! : 'tuition'));
     final examDate = useState(e?.examDate ?? getTodayIST());
-    final startTime = useState(e?.startTime?.isNotEmpty == true ? e!.startTime! : '09:00');
-    final endTime = useState(e?.endTime?.isNotEmpty == true ? e!.endTime! : '12:00');
+    final startTime = useState(e?.startTime?.isNotEmpty == true ? examHhmm(e!.startTime) : '09:00');
+    final endTime = useState(e?.endTime?.isNotEmpty == true ? examHhmm(e!.endTime) : '12:00');
     final totalMarks = useTextEditingController(text: e != null ? '${e.totalMarks}' : '100');
     final saving = useState(false);
+    // Chapter tag (syllabus tracker / topic mastery). Loaded separately: the column only exists after
+    // 20261006_learning.sql, and the exam list must keep working before that.
+    final chapterId = useState<String?>(null);
+    final chapterLoaded = useRef<String?>(null);
+    useEffect(() {
+      if (e == null) return null;
+      supabase.from('exams').select('chapter_id').eq('id', e.id).maybeSingle().then((r) {
+        if (!context.mounted) return;
+        chapterLoaded.value = r?['chapter_id'] as String?;
+        chapterId.value = chapterLoaded.value;
+      }).catchError((_) {});
+      return null;
+    }, [e?.id]);
     useListenable(name);
 
     Future<void> submit() async {
-      if (name.text.trim().isEmpty || batchId.value.isEmpty || examDate.value.isEmpty || startTime.value.isEmpty || endTime.value.isEmpty) {
-        toast.error('Please fill in all required fields');
+      final v = validateExamForm(name: name.text, batchId: batchId.value, date: examDate.value, start: startTime.value, end: endTime.value, totalMarks: totalMarks.text);
+      errors.value = v;
+      if (v.isNotEmpty) {
+        toast.error('Please fix the highlighted fields');
         return;
       }
       saving.value = true;
       final payload = {
         'name': name.text.trim(),
+        'description': description.text.trim().isEmpty ? null : description.text.trim(),
         'batch_id': batchId.value,
         'exam_date': examDate.value,
         'start_time': startTime.value,
         'end_time': endTime.value,
-        'total_marks': int.tryParse(totalMarks.text.trim()) ?? 100,
+        'total_marks': int.parse(totalMarks.text.trim()),
         'category': category.value,
       };
       try {
+        final String id;
         if (e != null) {
           await supabase.from('exams').update(payload).eq('id', e.id);
+          id = e.id;
         } else {
-          await supabase.from('exams').insert(payload);
+          id = (await supabase.from('exams').insert(payload).select('id').single())['id'] as String;
         }
-      } catch (_) {
-        saving.value = false;
-        toast.error('Failed to save exam');
+        if (chapterId.value != chapterLoaded.value) {
+          try {
+            await supabase.from('exams').update({'chapter_id': chapterId.value}).eq('id', id);
+          } catch (err) {
+            toast.info('Exam saved without the chapter tag', isMissingSchema(err) ? 'Chapter tags need the learning database update.' : errorMessage(err));
+          }
+        }
+      } catch (err) {
+        if (context.mounted) saving.value = false;
+        toast.error('Failed to save exam', errorMessage(err, 'Unknown error'));
         return;
       }
-      saving.value = false;
-      toast.success(e != null ? 'Exam updated successfully' : 'Exam created successfully');
+      if (context.mounted) saving.value = false;
+      toast.success(e != null ? 'Exam updated' : 'Exam created', '${name.text.trim()} on ${DateFormat('d MMM y').format(DateTime.parse('${examDate.value}T12:00:00'))}');
       if (context.mounted) Navigator.of(context).pop(true);
     }
 
@@ -329,13 +412,18 @@ class _ExamSheet extends HookConsumerWidget {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 spacing: Spacing.md,
                 children: [
-                  AppInput(label: 'Exam Name', required: true, placeholder: 'e.g., Mid-Term Mathematics', controller: name),
+                  AppInput(label: 'Exam Name', required: true, placeholder: 'e.g., Mid-Term Mathematics', controller: name, error: errors.value['name']),
+                  AppInput(label: 'Description', placeholder: 'Syllabus, chapters, instructions (optional)', controller: description, multiline: true),
                   AppSelect<String>(
                     label: 'Batch',
                     required: true,
                     placeholder: 'Select batch',
                     value: batchId.value.isEmpty ? null : batchId.value,
-                    onChanged: (v) => batchId.value = v,
+                    onChanged: (v) {
+                      if (v != batchId.value) chapterId.value = null; // chapters belong to one batch
+                      batchId.value = v;
+                    },
+                    error: errors.value['batch'],
                     // Only active batches can be chosen; an exam already on a deactivated batch keeps it
                     // (flagged) so editing the exam does not silently resubmit an id the admin cannot see.
                     options: [
@@ -344,6 +432,14 @@ class _ExamSheet extends HookConsumerWidget {
                     ],
                     searchable: true,
                   ),
+                  if (batchId.value.isNotEmpty)
+                    ChapterPickerField(
+                      key: ValueKey(batchId.value),
+                      batchId: batchId.value,
+                      value: chapterId.value,
+                      label: 'Chapter (optional)',
+                      onChanged: (v) => chapterId.value = v,
+                    ),
                   AppSelect<String>(
                     label: 'Category',
                     required: true,
@@ -354,19 +450,20 @@ class _ExamSheet extends HookConsumerWidget {
                       SelectOption(value: 'school', label: 'School Exam'),
                     ],
                   ),
-                  DateField(label: 'Exam Date', required: true, value: examDate.value, onChanged: (v) => examDate.value = v),
+                  DateField(label: 'Exam Date', required: true, value: examDate.value, onChanged: (v) => examDate.value = v, error: errors.value['date']),
                   Row(
                     spacing: Spacing.md,
                     children: [
                       Expanded(
-                        child: DateField(label: 'Start Time', required: true, mode: DateFieldMode.time, value: startTime.value, onChanged: (v) => startTime.value = v),
+                        child: DateField(label: 'Start Time', required: true, mode: DateFieldMode.time, value: startTime.value, onChanged: (v) => startTime.value = v, error: errors.value['start']),
                       ),
                       Expanded(
-                        child: DateField(label: 'End Time', required: true, mode: DateFieldMode.time, value: endTime.value, onChanged: (v) => endTime.value = v),
+                        child: DateField(label: 'End Time', required: true, mode: DateFieldMode.time, value: endTime.value, onChanged: (v) => endTime.value = v, error: errors.value['end']),
                       ),
                     ],
                   ),
-                  AppInput(label: 'Total Marks', required: true, keyboardType: TextInputType.number, controller: totalMarks),
+                  AppInput(label: 'Total Marks', required: true, keyboardType: TextInputType.number, controller: totalMarks, error: errors.value['marks']),
+
                 ],
               ),
             ),

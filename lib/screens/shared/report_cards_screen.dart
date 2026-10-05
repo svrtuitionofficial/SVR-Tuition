@@ -8,25 +8,28 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../auth/auth_provider.dart';
 import '../../core/api.dart';
+import '../../core/env.dart';
 import '../../core/supabase.dart';
 import '../../hooks/use_async_data.dart';
-import '../../lib/confirm.dart';
 import '../../lib/date_utils.dart' show getISTDateParts, monthNames;
 import '../../lib/device_tier.dart';
-import '../../lib/files.dart';
 import '../../lib/haptics.dart';
 import '../../lib/my_batches.dart';
-import '../../lib/whatsapp.dart';
 import '../../models/profile.dart' show UserRole;
 import '../../shell/role_shell.dart' show stackAppBar;
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
+import '../admin/components/check_row.dart' show CheckMark;
+import '../admin/components/paged_select.dart' show selectAll;
+import '../ai/remarks_screen.dart' show AiRemarksScreen;
+import 'report_cards/report_card_models.dart';
+import 'report_cards/report_card_sheets.dart';
 
-/// Monthly report cards for tutors and admins (web `components/shared/report-cards/ReportCardsClient.tsx`).
-/// The server builds/emails the PDFs (`/api/report-cards/{roster,send,pdf}`); this screen picks month + scope,
-/// drives the chunked email run and hands WhatsApp messages (with the teacher's one-line note) to WhatsApp.
+export 'report_cards/report_card_models.dart';
 
-typedef ReportMonth = ({int month, int year});
+/// Monthly report cards for tutors and admins. The server builds and emails the PDFs
+/// (`/api/report-cards/{roster,send,pdf}`); this screen picks the month + scope, shows each student's
+/// email / WhatsApp status, opens the PDF in-app, and sends one, a selection or everyone by email or WhatsApp.
 
 /// The current IST month and the [count]-1 before it, newest first, so a future month can never be picked.
 /// Index 1 (last month) is the default: a report card covers a finished month.
@@ -38,6 +41,7 @@ List<ReportMonth> recentReportMonths(DateTime now, {int count = 12}) {
 }
 
 String reportMonthLabel(ReportMonth m) => '${monthNames[m.month - 1]} ${m.year}';
+String reportMonthShort(ReportMonth m) => '${monthNames[m.month - 1].substring(0, 3)} ${m.year}';
 
 /// `/api/report-cards/pdf?format=json`: the headline numbers and a 30-day signed PDF link.
 class ReportCardSummary {
@@ -57,7 +61,7 @@ class ReportCardSummary {
     this.lateMinutes,
   });
   factory ReportCardSummary.fromJson(Map<String, dynamic> j) => ReportCardSummary(
-        link: (j['link'] ?? '').toString(),
+        link: fixReportCardLink((j['link'] ?? '').toString(), Env.apiUrl),
         studentName: (j['studentName'] as String?) ?? 'Student',
         monthLabel: (j['monthLabel'] ?? '').toString(),
         feeStatus: (j['feeStatus'] as String?) ?? '-',
@@ -71,7 +75,7 @@ class ReportCardSummary {
 }
 
 // JS prints 87 as "87"; Dart doubles would print "87.0".
-String _num(num v) => v == v.truncate() ? v.toInt().toString() : v.toStringAsFixed(1);
+String rcNum(num v) => v == v.truncate() ? v.toInt().toString() : v.toStringAsFixed(1);
 
 /// Prefilled WhatsApp text (web `reportCardWhatsAppMessage`) plus the teacher's optional one-line [note],
 /// which lives only in this message.
@@ -82,9 +86,9 @@ String reportCardWhatsAppMessage({required String relation, required String cont
     '${relation == 'Student' ? 'Hi' : 'Dear'} $contactName,',
     '',
     'Monthly report card of ${s.studentName} for ${s.monthLabel}:',
-    '• Attendance: ${s.attendancePercent == null ? '-' : '${_num(s.attendancePercent!)}%'}',
-    if (late > 0) '• Late arrivals: $late${s.lateMinutes == null ? '' : ' (${_num(s.lateMinutes!)} min total)'}',
-    '• Average score: ${s.averagePercent == null ? '-' : '${_num(s.averagePercent!)}% (Grade ${s.grade})'}',
+    '• Attendance: ${s.attendancePercent == null ? '-' : '${rcNum(s.attendancePercent!)}%'}',
+    if (late > 0) '• Late arrivals: $late${s.lateMinutes == null ? '' : ' (${rcNum(s.lateMinutes!)} min total)'}',
+    '• Average score: ${s.averagePercent == null ? '-' : '${rcNum(s.averagePercent!)}% (Grade ${s.grade})'}',
     '• Fee: ${s.feeStatus}',
     if (line.isNotEmpty) ...['', '$noteLabel: $line'],
     '',
@@ -156,49 +160,7 @@ Future<EmailRun> runEmailChunks(
 }
 
 /// Roster/send answer 404 or `code: 'unavailable'` until the report-card migration is deployed.
-bool _unavailable(Object? e) => e is ApiError && (e.status == 404 || (e.body is Map && (e.body as Map)['code'] == 'unavailable'));
-
-class _Student {
-  final String id, name;
-  const _Student(this.id, this.name);
-}
-
-class _Target {
-  final String studentId, phone, contactName, relation;
-  final bool sent;
-  const _Target({required this.studentId, required this.phone, required this.contactName, required this.relation, required this.sent});
-  String get key => '$studentId|$phone';
-}
-
-class _Roster {
-  final List<_Student> students;
-  final Map<String, List<_Target>> targets;
-  final int queue, emailed;
-  final bool tracking;
-  const _Roster(this.students, this.targets, this.queue, this.emailed, this.tracking);
-
-  factory _Roster.fromJson(Map<String, dynamic> j) {
-    final students = [
-      for (final s in (j['students'] as List?) ?? const [])
-        if (s is Map) _Student((s['id'] ?? '').toString(), (s['name'] as String?)?.trim().isNotEmpty == true ? s['name'] as String : 'Student'),
-    ];
-    final targets = <String, List<_Target>>{};
-    var queue = 0;
-    for (final w in (j['whatsapp'] as List?) ?? const []) {
-      if (w is! Map) continue;
-      final t = _Target(
-        studentId: (w['studentId'] ?? '').toString(),
-        phone: (w['phone'] ?? '').toString(),
-        contactName: (w['contactName'] as String?)?.trim().isNotEmpty == true ? w['contactName'] as String : ((w['studentName'] as String?) ?? 'Student'),
-        relation: (w['relation'] as String?)?.isNotEmpty == true ? w['relation'] as String : 'Parent',
-        sent: w['sent'] == true,
-      );
-      (targets[t.studentId] ??= []).add(t);
-      queue++;
-    }
-    return _Roster(students, targets, queue, (j['emailed'] as num?)?.toInt() ?? 0, j['tracking'] != false);
-  }
-}
+bool reportCardsUnavailable(Object? e) => e is ApiError && (e.status == 404 || (e.body is Map && (e.body as Map)['code'] == 'unavailable'));
 
 const _tabular = TextStyle(fontFeatures: [FontFeature.tabularFigures()]);
 
@@ -217,13 +179,17 @@ class ReportCardsScreen extends HookConsumerWidget {
     final month = useState(months[1]);
     final scope = useState('all');
     final pickedBatch = useState<String?>(null);
+    final filter = useState(RcFilter.all);
+    final query = useState('');
+    final selecting = useState(false);
+    final selected = useMemoized(() => ValueNotifier<Set<String>>(const {}));
+    useEffect(() => selected.dispose, [selected]);
     final running = useState(false);
     final stopping = useState(false);
     final run = useState<EmailRun?>(null);
     final waiting = useState<int?>(null);
-    // WhatsApp hand-offs made here (optimistic); rows listen to it so one send does not rebuild the list.
-    final sentHere = useMemoized(() => ValueNotifier<Set<String>>(const {}));
-    useEffect(() => sentHere.dispose, [sentHere]);
+    // WhatsApp hand-offs made here (optimistic) until the send history reloads.
+    final sentHere = useState<Set<String>>(const {});
     final summaries = useMemoized(() => <String, ReportCardSummary>{});
 
     final batches = useAsyncData<List<Map<String, dynamic>>>(
@@ -249,34 +215,68 @@ class ReportCardsScreen extends HookConsumerWidget {
     final scopeQuery = 'month=${m.month}&year=${m.year}&scope=${scope.value}${batchId != null ? '&batchId=${Uri.encodeQueryComponent(batchId)}' : ''}';
 
     final roster = useAsyncData<Map<String, dynamic>>(
-      () => api<Map<String, dynamic>>('/api/report-cards/roster?$scopeQuery'),
+      () => api<Map<String, dynamic>>('/api/report-cards/roster?$scopeQuery', timeout: const Duration(seconds: 45)),
       cacheKey: 'report-card-roster:$uid:$scopeQuery',
       keys: [uid, scopeQuery],
       enabled: scopeReady,
       decode: (j) => Map<String, dynamic>.from(j as Map),
     );
-    final r = useMemoized(() => roster.data == null ? null : _Roster.fromJson(roster.data!), [roster.data]);
+    // The month's send history (RLS: admin everything, tutors their students). Tolerates a missing table.
+    final sends = useAsyncData<List<Map<String, dynamic>>>(
+      () async {
+        try {
+          return await selectAll((from, to) => supabase
+              .from('report_card_sends')
+              .select('student_id, channel, status, recipient, error, sent_at')
+              .eq('month', m.month)
+              .eq('year', m.year)
+              .order('sent_at', ascending: false)
+              .range(from, to));
+        } catch (_) {
+          return const <Map<String, dynamic>>[];
+        }
+      },
+      cacheKey: 'report-card-sends:$uid:${m.year}-${m.month}',
+      keys: [uid, m.month, m.year],
+      decode: (j) => [for (final r in j as List) Map<String, dynamic>.from(r as Map)],
+    );
+
+    final r = useMemoized(() => roster.data == null ? null : RcRoster.fromJson(roster.data!), [roster.data]);
+    final statuses = useMemoized(
+      () => r == null ? const <String, RcStatus>{} : buildRcStatuses(r, sends.data ?? const [], sentHere: sentHere.value),
+      [r, sends.data, sentHere.value],
+    );
+    final counts = useMemoized(() => r == null ? const <RcFilter, int>{} : rcFilterCounts(r.students, statuses), [r, statuses]);
+    final visible = useMemoized(() => r == null ? const <RcStudent>[] : filterRcStudents(r.students, statuses, filter.value, query.value), [r, statuses, filter.value, query.value]);
 
     useEffect(() {
       run.value = null;
       sentHere.value = const {};
+      selected.value = const {};
+      selecting.value = false;
       return null;
     }, [scopeQuery]);
 
-    Future<void> emailAll(_Roster d) async {
-      final n = d.students.length;
-      final ok = await confirm(
-        context,
-        'Email the ${reportMonthLabel(m)} report card to $n student${n == 1 ? '' : 's'} and their linked parents? Students already emailed for this month are skipped.',
-        title: 'Send report cards',
-        confirmLabel: 'Send',
-      );
-      if (!ok || !context.mounted) return;
+    Future<void> reload() async {
+      await Future.wait([if (scopeReady) roster.refetch(), sends.refetch()]);
+    }
+
+    void markWhatsApp(String key) => sentHere.value = {...sentHere.value, key};
+
+    Future<void> emailStudents({required String scopeName, List<String>? ids, bool force = false, required String title}) async {
       haptics.mediumClick();
       stopping.value = false;
       running.value = true;
       run.value = const EmailRun();
-      final body = {'month': m.month, 'year': m.year, 'scope': scope.value, 'batchId': ?batchId, 'channel': 'email'};
+      final body = {
+        'month': m.month,
+        'year': m.year,
+        'scope': scopeName,
+        'batchId': ?(scopeName == 'batch' ? batchId : null),
+        'studentIds': ?ids,
+        'channel': 'email',
+        if (force) 'force': true,
+      };
       try {
         final res = await runEmailChunks(
           // Each call runs up to ~45 s server side (maxDuration 60): outlast it.
@@ -298,16 +298,18 @@ class ReportCardsScreen extends HookConsumerWidget {
           toast.info('Gmail daily limit reached', '${res.remaining} left — send again tomorrow to continue.');
         } else if (res.failed > 0) {
           haptics.errorPattern();
-          toast.error('${res.failed} report card${res.failed == 1 ? '' : 's'} failed', 'Sent ${res.sent}, skipped ${res.skipped}.');
+          toast.error('${res.failed} email${res.failed == 1 ? '' : 's'} failed', 'Sent ${res.sent}, skipped ${res.skipped}. Open "Email failed" to see why.');
+        } else if (res.sent == 0 && res.skipped > 0) {
+          toast.info('Nothing new to send', '${res.skipped} already emailed for ${reportMonthLabel(m)}. Use "Send again" on a student to resend.');
         } else {
           haptics.successPattern();
-          toast.success('Report cards sent', 'Sent ${res.sent}, skipped ${res.skipped}.');
+          toast.success(title, 'Sent ${res.sent}${res.skipped > 0 ? ', skipped ${res.skipped} already emailed' : ''}.');
         }
-        unawaited(roster.refetch());
+        unawaited(reload());
       } catch (e) {
         if (!context.mounted) return;
         haptics.errorPattern();
-        if (_unavailable(e)) {
+        if (reportCardsUnavailable(e)) {
           toast.error('Report cards are not available yet', 'They will work after the next server update.');
         } else if (e is ApiError && e.status == 503) {
           toast.error('Email is not available right now', e.message);
@@ -322,18 +324,103 @@ class ReportCardsScreen extends HookConsumerWidget {
       }
     }
 
-    void openSheet(_Student s, _Roster d) {
+    Future<void> emailAll(RcRoster d) async {
+      final pending = d.students.where((s) => !(statuses[s.id]?.emailed ?? false)).length;
+      final go = await showEmailConfirm(
+        context,
+        count: d.students.length,
+        alreadyEmailed: d.students.length - pending,
+        monthLabel: reportMonthLabel(m),
+        allowResend: false,
+      );
+      if (go == null || !context.mounted) return;
+      await emailStudents(scopeName: scope.value, title: 'Report cards emailed');
+    }
+
+    Future<void> emailSelected(List<RcStudent> list) async {
+      if (list.isEmpty) return;
+      final already = list.where((s) => statuses[s.id]?.emailed ?? false).length;
+      final go = await showEmailConfirm(context, count: list.length, alreadyEmailed: already, monthLabel: reportMonthLabel(m), allowResend: list.length <= 100);
+      if (go == null || !context.mounted) return;
+      await emailStudents(scopeName: 'students', ids: [for (final s in list) s.id], force: go.resend, title: 'Report cards emailed');
+    }
+
+    Future<ReportCardSummary> summaryFor(RcStudent s) async {
+      final key = '${m.year}-${m.month}|${s.id}';
+      final hit = summaries[key];
+      if (hit != null) return hit;
+      final j = await api<Map<String, dynamic>>(
+        '/api/report-cards/pdf?studentId=${Uri.encodeQueryComponent(s.id)}&month=${m.month}&year=${m.year}&format=json',
+        timeout: const Duration(seconds: 60),
+      );
+      return summaries[key] = ReportCardSummary.fromJson(j);
+    }
+
+    RcContext ctx(RcRoster d) => RcContext(
+          month: m,
+          admin: admin,
+          uid: uid,
+          tracking: d.tracking,
+          summaryFor: summaryFor,
+          emailOne: (s, {bool force = false}) => emailStudents(scopeName: 'students', ids: [s.id], force: force, title: 'Report card emailed'),
+          markWhatsApp: markWhatsApp,
+          reload: reload,
+        );
+
+    void openStudent(RcStudent s, RcRoster d) {
       haptics.lightClick();
       showAppSheet<void>(
         context,
         title: s.name,
         subtitle: '${reportMonthLabel(m)} report card',
-        builder: (_) => _ReportSheet(student: s, month: m, targets: d.targets[s.id] ?? const [], sentHere: sentHere, cache: summaries, tracking: d.tracking, uid: uid, admin: admin),
+        builder: (_) => StudentReportSheet(student: s, targets: d.targets[s.id] ?? const [], status: statuses[s.id] ?? const RcStatus(), ctx: ctx(d), busy: running.value),
       );
+    }
+
+    void toggle(String id) {
+      haptics.selection();
+      final next = {...selected.value};
+      if (!next.remove(id)) next.add(id);
+      selected.value = next;
+      if (next.isEmpty) selecting.value = false;
+    }
+
+    void startSelect([String? id]) {
+      haptics.mediumClick();
+      selecting.value = true;
+      if (id != null) selected.value = {...selected.value, id};
+    }
+
+    void stopSelect() {
+      selecting.value = false;
+      selected.value = const {};
     }
 
     final green = isDark ? Palette.green[400]! : Palette.green[600]!;
     final indigo = isDark ? Palette.indigo[400]! : Palette.indigo[600]!;
+    final rose = isDark ? Palette.rose[400]! : Palette.rose[600]!;
+    final amber = isDark ? Palette.amber[400]! : Palette.amber[600]!;
+
+    Widget monthStrip() => SizedBox(
+          height: 40,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            itemCount: months.length,
+            separatorBuilder: (_, _) => const SizedBox(width: Spacing.sm),
+            itemBuilder: (_, i) {
+              final x = months[i];
+              return AppChip(
+                label: i == 0 ? '${reportMonthShort(x)} · so far' : reportMonthShort(x),
+                selected: x == m,
+                onTap: () {
+                  if (running.value || x == m) return;
+                  haptics.selection();
+                  month.value = x;
+                },
+              );
+            },
+          ),
+        );
 
     Widget batchPicker() {
       if (batches.error != null && batches.data == null) return ErrorState(error: batches.error, onRetry: batches.refetch);
@@ -354,55 +441,67 @@ class ReportCardsScreen extends HookConsumerWidget {
       );
     }
 
-    Widget stats(_Roster d) => StatGrid(
+    Widget ring(String label, int done, int total, Color color, IconData icon) {
+      final v = total == 0 ? 0.0 : (done / total).clamp(0.0, 1.0);
+      return Expanded(
+        child: Column(
+          spacing: 6,
           children: [
-            StatTile(label: 'Students', value: d.students.length, icon: Icon(LucideIcons.users, size: 18, color: indigo), color: indigo),
-            StatTile(label: 'Emailed this month', value: d.tracking ? d.emailed : '—', icon: Icon(LucideIcons.mail, size: 18, color: c.primary), sub: d.tracking ? null : 'Not tracked yet'),
-            ValueListenableBuilder<Set<String>>(
-              valueListenable: sentHere,
-              builder: (_, here, _) {
-                var sent = 0;
-                for (final list in d.targets.values) {
-                  sent += list.where((t) => t.sent || here.contains(t.key)).length;
-                }
-                return StatTile(label: 'WhatsApp sent', value: '$sent/${d.queue}', icon: Icon(LucideIcons.messageCircle, size: 18, color: green), color: green);
-              },
+            SizedBox(
+              width: 64,
+              height: 64,
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  SizedBox.expand(child: CircularProgressIndicator(value: v, strokeWidth: 6, color: color, backgroundColor: c.muted, strokeCap: StrokeCap.round)),
+                  Icon(icon, size: 20, color: color),
+                ],
+              ),
             ),
+            FittedBox(fit: BoxFit.scaleDown, child: AppText('$done/$total', variant: TextVariant.heading, style: _tabular, maxLines: 1)),
+            AppText(label, variant: TextVariant.small, tone: TextTone.muted, maxLines: 1, textAlign: TextAlign.center),
           ],
-        );
+        ),
+      );
+    }
 
-    Widget count(String label, int v, Color color) => Expanded(
-          child: Container(
-            padding: const EdgeInsets.all(Spacing.sm),
-            decoration: BoxDecoration(color: c.muted, borderRadius: BorderRadius.circular(Radii.md)),
-            child: Column(children: [
-              AppText('$v', variant: TextVariant.heading, color: color, style: _tabular, maxLines: 1),
-              AppText(label, variant: TextVariant.small, tone: TextTone.muted, maxLines: 1),
-            ]),
-          ),
-        );
-
-    Widget emailCard(_Roster d) {
+    Widget overview(RcRoster d) {
       final n = d.students.length;
-      final left = n - d.emailed;
-      final allDone = d.tracking && d.emailed > 0 && left <= 0;
-      final label = !d.tracking || d.emailed == 0 ? 'Email $n report card${n == 1 ? '' : 's'}' : left > 0 ? 'Email the remaining $left' : 'All emailed';
+      final emailed = d.students.where((s) => statuses[s.id]?.emailed ?? false).length;
+      final waStudents = d.students.where((s) => (statuses[s.id]?.waTotal ?? 0) > 0).length;
+      final waDone = d.students.where((s) => statuses[s.id]?.waDone ?? false).length;
+      final reached = d.students.where((s) => !(statuses[s.id]?.untouched ?? true)).length;
+      final left = n - emailed;
       final p = run.value;
       return AppCard(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
-          spacing: Spacing.sm,
+          spacing: Spacing.md,
           children: [
-            CardHeader(title: 'Email report cards', subtitle: 'PDF to each student and their linked parents · ${reportMonthLabel(m)}'),
-            AppText(
-              d.tracking
-                  ? '${d.emailed} of $n already emailed for ${reportMonthLabel(m)}. Already-emailed students are skipped, so sending again only reaches the rest.'
-                  : 'Send history is not available until the next server update.',
-              variant: TextVariant.caption,
-              tone: TextTone.muted,
-            ),
+            CardHeader(title: '${reportMonthLabel(m)} delivery', subtitle: '$n student${n == 1 ? '' : 's'} · PDF to student + linked parents'),
+            Row(children: [
+              ring('Families reached', reached, n, indigo, LucideIcons.users),
+              ring('Emailed', emailed, n, c.primary, LucideIcons.mail),
+              ring('WhatsApp done', waDone, waStudents, green, LucideIcons.messageCircle),
+            ]),
             if (!running.value)
-              AppButton(title: label, icon: const Icon(LucideIcons.mail, size: 18), fullWidth: true, disabled: allDone, onPressed: () => emailAll(d))
+              Row(spacing: Spacing.sm, children: [
+                Expanded(
+                  child: AppButton(
+                    title: left <= 0 ? 'All emailed' : (emailed == 0 ? 'Email all $n' : 'Email remaining $left'),
+                    icon: const Icon(LucideIcons.send, size: 18),
+                    disabled: left <= 0,
+                    onPressed: () => emailAll(d),
+                  ),
+                ),
+                AppButton(
+                  title: 'WhatsApp',
+                  variant: ButtonVariant.outline,
+                  icon: Icon(LucideIcons.messageCircle, size: 18, color: green),
+                  disabled: d.queue == 0,
+                  onPressed: () => openWhatsAppQueue(context, students: d.students, targets: d.targets, statuses: statuses, ctx: ctx(d)),
+                ),
+              ])
             else
               AppButton(
                 title: stopping.value ? 'Stopping after this batch…' : 'Cancel sending',
@@ -426,49 +525,122 @@ class ReportCardsScreen extends HookConsumerWidget {
                 ),
               ),
               AppText(
-                waiting.value != null ? 'Another send is in progress · retrying in ${waiting.value}s…' : 'Sent ${p.done} / ${p.total}${running.value ? '…' : ''}',
+                waiting.value != null ? 'Another send is in progress · retrying in ${waiting.value}s…' : 'Processed ${p.done} / ${p.total}${running.value ? '…' : ''} · sent ${p.sent} · skipped ${p.skipped} · failed ${p.failed}',
                 variant: TextVariant.caption,
                 tone: TextTone.muted,
                 style: _tabular,
               ),
-              Row(spacing: Spacing.sm, children: [
-                count('Sent', p.sent, green),
-                count('Skipped', p.skipped, c.mutedForeground),
-                count('Failed', p.failed, isDark ? Palette.rose[400]! : Palette.rose[600]!),
-              ]),
               if (p.stoppedForLimit)
-                AppText("Gmail's daily sending limit was reached with ${p.remaining} left. Send again tomorrow to finish — nobody gets a duplicate.", variant: TextVariant.caption, color: isDark ? Palette.amber[400] : Palette.amber[700]),
-              for (final f in p.failures.take(5)) AppText(f, variant: TextVariant.caption, color: isDark ? Palette.rose[400] : Palette.rose[600]),
-              if (p.failures.length > 5) AppText('+${p.failures.length - 5} more failed', variant: TextVariant.caption, tone: TextTone.muted),
+                AppText("Gmail's daily sending limit was reached with ${p.remaining} left. Send again tomorrow to finish — nobody gets a duplicate.", variant: TextVariant.caption, color: amber),
+              for (final f in p.failures.take(4)) AppText(f, variant: TextVariant.caption, color: rose),
+              if (p.failures.length > 4) AppText('+${p.failures.length - 4} more failed', variant: TextVariant.caption, tone: TextTone.muted),
             ],
+            if (!d.tracking) const AppText('Send history is not saved until the next server update.', variant: TextVariant.small, tone: TextTone.muted),
           ],
         ),
       );
     }
 
-    Widget studentRow(_Student s, _Roster d) {
-      final targets = d.targets[s.id] ?? const <_Target>[];
+    Widget toolbar(RcRoster d) => Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: Spacing.sm,
+          children: [
+            Row(spacing: Spacing.sm, children: [
+              Expanded(
+                child: AppInput(
+                  value: query.value,
+                  placeholder: 'Search students',
+                  minHeight: 44,
+                  left: Icon(LucideIcons.search, size: 18, color: c.mutedForeground),
+                  onChanged: (v) => query.value = v,
+                  textInputAction: TextInputAction.search,
+                ),
+              ),
+              AppButton(
+                title: selecting.value ? 'Done' : 'Select',
+                size: ButtonSize.sm,
+                variant: selecting.value ? ButtonVariant.primary : ButtonVariant.outline,
+                icon: Icon(selecting.value ? LucideIcons.check : LucideIcons.listChecks, size: 16),
+                onPressed: () => selecting.value ? stopSelect() : startSelect(),
+              ),
+            ]),
+            SizedBox(
+              height: 40,
+              child: ListView(
+                scrollDirection: Axis.horizontal,
+                children: [
+                  for (final f in RcFilter.values)
+                    if (f == RcFilter.all || (counts[f] ?? 0) > 0)
+                      Padding(
+                        padding: const EdgeInsets.only(right: Spacing.sm),
+                        child: AppChip(
+                          label: '${rcFilterLabels[f]} ${counts[f] ?? 0}',
+                          selected: filter.value == f,
+                          color: f == RcFilter.failed ? rose : null,
+                          onTap: () {
+                            haptics.selection();
+                            filter.value = f;
+                          },
+                        ),
+                      ),
+                ],
+              ),
+            ),
+          ],
+        );
+
+    Widget statusPills(RcStatus st) => Wrap(
+          spacing: 6,
+          runSpacing: 4,
+          children: [
+            if (st.emailed)
+              AppBadge(label: 'Emailed', tone: BadgeTone.success, icon: Icon(LucideIcons.mailCheck, size: 12, color: green))
+            else if (st.emailProblem != null)
+              AppBadge(label: 'Email failed', tone: BadgeTone.destructive, icon: Icon(LucideIcons.mailX, size: 12, color: rose))
+            else
+              const AppBadge(label: 'Not emailed', tone: BadgeTone.neutral),
+            if (st.waTotal == 0)
+              const AppBadge(label: 'No phone', tone: BadgeTone.warning)
+            else if (st.waDone)
+              AppBadge(label: 'WhatsApp ✓', tone: BadgeTone.success, icon: Icon(LucideIcons.messageCircle, size: 12, color: green))
+            else
+              AppBadge(label: 'WhatsApp ${st.waSent}/${st.waTotal}', tone: st.waSent > 0 ? BadgeTone.info : BadgeTone.neutral),
+          ],
+        );
+
+    Widget studentRow(RcStudent s, RcRoster d) {
+      final st = statuses[s.id] ?? const RcStatus();
       return ValueListenableBuilder<Set<String>>(
-        valueListenable: sentHere,
-        builder: (_, here, _) {
-          final sent = targets.where((t) => t.sent || here.contains(t.key)).length;
-          return ListRow(
-            title: s.name,
-            subtitle: targets.isEmpty ? 'No WhatsApp number on file' : targets.map((t) => t.relation).join(' · '),
-            badge: targets.isEmpty || sent == 0
-                ? null
-                : sent == targets.length
-                    ? AppBadge(label: 'WhatsApp sent', tone: BadgeTone.success, icon: Icon(LucideIcons.circleCheck, size: 12, color: green))
-                    : AppBadge(label: '$sent/${targets.length} sent', tone: BadgeTone.info),
-            right: Row(
-              mainAxisSize: MainAxisSize.min,
+        valueListenable: selected,
+        builder: (_, sel, _) {
+          final on = sel.contains(s.id);
+          return AppCard(
+            padding: const EdgeInsets.symmetric(horizontal: Spacing.md, vertical: Spacing.sm + 2),
+            borderColor: on ? c.primary : null,
+            onTap: () => selecting.value ? toggle(s.id) : openStudent(s, d),
+            onLongPress: () => selecting.value ? toggle(s.id) : startSelect(s.id),
+            child: Row(
+              spacing: Spacing.md,
               children: [
-                AppIconButton(label: 'Preview report card of ${s.name}', icon: Icon(LucideIcons.fileText, size: 18, color: indigo), onPressed: () => openSheet(s, d)),
-                if (targets.isNotEmpty) AppIconButton(label: 'Send report card of ${s.name} on WhatsApp', icon: Icon(LucideIcons.send, size: 18, color: green), onPressed: () => openSheet(s, d)),
+                if (selecting.value) CheckMark(checked: on) else Avatar(name: s.name, size: 40),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    spacing: 6,
+                    children: [
+                      AppText(s.name, variant: TextVariant.label, maxLines: 1),
+                      statusPills(st),
+                    ],
+                  ),
+                ),
+                if (!selecting.value)
+                  AppIconButton(
+                    label: 'Open report card of ${s.name}',
+                    icon: Icon(LucideIcons.fileText, size: 20, color: indigo),
+                    onPressed: () => openReportPdf(context, student: s, ctx: ctx(d)),
+                  ),
               ],
             ),
-            chevron: false,
-            onTap: () => openSheet(s, d),
           );
         },
       );
@@ -480,16 +652,7 @@ class ReportCardsScreen extends HookConsumerWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: Spacing.md,
         children: [
-          AppSelect<ReportMonth>(
-            label: 'Month',
-            value: m,
-            disabled: running.value,
-            options: [for (final x in months) SelectOption(value: x, label: reportMonthLabel(x))],
-            onChanged: (x) {
-              haptics.selection();
-              month.value = x;
-            },
-          ),
+          monthStrip(),
           Segmented<String>(
             value: scope.value,
             options: [SegmentOption(value: 'all', label: admin ? 'All students' : 'All my students'), const SegmentOption(value: 'batch', label: 'One batch')],
@@ -501,9 +664,8 @@ class ReportCardsScreen extends HookConsumerWidget {
           ),
           if (scope.value == 'batch') batchPicker(),
           if (r != null && r.students.isNotEmpty) ...[
-            stats(r),
-            emailCard(r),
-            SectionHeader(title: 'Students', subtitle: 'Preview a report card, or send it on WhatsApp with your note', margin: EdgeInsets.zero),
+            overview(r),
+            toolbar(r),
           ],
         ],
       ),
@@ -513,7 +675,7 @@ class ReportCardsScreen extends HookConsumerWidget {
         ? null
         : roster.loading && r == null
             ? const SkeletonList(count: 5)
-            : _unavailable(roster.error) && r == null
+            : reportCardsUnavailable(roster.error) && r == null
                 ? EmptyState(
                     title: 'Report cards are not available yet',
                     description: 'They will appear here after the next server update.',
@@ -533,176 +695,137 @@ class ReportCardsScreen extends HookConsumerWidget {
                             action: scope.value == 'batch' ? () => scope.value = 'all' : roster.refetch,
                             actionLabel: scope.value == 'batch' ? (admin ? 'Show all students' : 'Show all my students') : 'Refresh',
                           )
-                        : null;
-    final students = state == null ? (r?.students ?? const <_Student>[]) : const <_Student>[];
+                        : visible.isEmpty
+                            ? EmptyState(
+                                title: 'Nobody here',
+                                description: query.value.trim().isNotEmpty ? 'No student matches "${query.value.trim()}".' : 'No student is in "${rcFilterLabels[filter.value]}".',
+                                icon: Icon(LucideIcons.funnel, size: 26, color: c.mutedForeground),
+                                action: () {
+                                  filter.value = RcFilter.all;
+                                  query.value = '';
+                                },
+                                actionLabel: 'Show everyone',
+                              )
+                            : null;
+    final students = state == null ? visible : const <RcStudent>[];
+
+    Widget? bulkBar() {
+      if (!selecting.value || r == null) return null;
+      return ValueListenableBuilder<Set<String>>(
+        valueListenable: selected,
+        builder: (_, sel, _) {
+          final list = r.students.where((s) => sel.contains(s.id)).toList();
+          final allVisible = visible.isNotEmpty && visible.every((s) => sel.contains(s.id));
+          return SafeArea(
+            top: false,
+            child: Container(
+              padding: const EdgeInsets.fromLTRB(Spacing.md, Spacing.sm, Spacing.md, Spacing.sm),
+              decoration: BoxDecoration(color: c.card, border: Border(top: BorderSide(color: c.border))),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                spacing: Spacing.sm,
+                children: [
+                  Row(children: [
+                    Expanded(child: AppText('${list.length} selected', variant: TextVariant.label, style: _tabular)),
+                    AppButton(
+                      title: allVisible ? 'Clear' : 'Select ${visible.length}',
+                      size: ButtonSize.sm,
+                      variant: ButtonVariant.ghost,
+                      onPressed: () {
+                        haptics.selection();
+                        selected.value = allVisible ? const {} : {...sel, for (final s in visible) s.id};
+                      },
+                    ),
+                  ]),
+                  Row(spacing: Spacing.sm, children: [
+                    Expanded(
+                      child: AppButton(
+                        title: 'Email',
+                        size: ButtonSize.sm,
+                        icon: const Icon(LucideIcons.mail, size: 16),
+                        disabled: list.isEmpty || running.value,
+                        onPressed: () => emailSelected(list),
+                      ),
+                    ),
+                    Expanded(
+                      child: AppButton(
+                        title: 'WhatsApp',
+                        size: ButtonSize.sm,
+                        variant: ButtonVariant.success,
+                        icon: const Icon(LucideIcons.messageCircle, size: 16),
+                        disabled: list.isEmpty,
+                        onPressed: () => openWhatsAppQueue(context, students: list, targets: r.targets, statuses: statuses, ctx: ctx(r)),
+                      ),
+                    ),
+                    Expanded(
+                      child: AppButton(
+                        title: 'PDFs',
+                        size: ButtonSize.sm,
+                        variant: ButtonVariant.outline,
+                        icon: const Icon(LucideIcons.download, size: 16),
+                        disabled: list.isEmpty,
+                        onPressed: () => shareReportPdfs(context, ref, students: list, ctx: ctx(r)),
+                      ),
+                    ),
+                  ]),
+                ],
+              ),
+            ),
+          );
+        },
+      );
+    }
 
     final safeBottom = MediaQuery.paddingOf(context).bottom;
-    return Scaffold(
-      appBar: stackAppBar(context, ref, 'Report Cards'),
-      body: AppScreen(
-        scroll: false,
-        padded: false,
-        child: RefreshIndicator(
-          onRefresh: () async {
-            await Future.wait([batches.refresh(), if (scopeReady) roster.refresh()]);
-          },
-          color: c.primary,
-          backgroundColor: c.card,
-          child: ListView.builder(
-            padding: EdgeInsets.only(left: Spacing.lg, right: Spacing.lg, top: Spacing.lg, bottom: Spacing.xxl + safeBottom),
-            physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
-            scrollCacheExtent: ScrollCacheExtent.pixels(listCacheExtent),
-            addAutomaticKeepAlives: false,
-            itemCount: 1 + (state != null ? 1 : students.length),
-            itemBuilder: (context, i) {
-              if (i == 0) return header;
-              if (state != null) return state;
-              return Padding(padding: const EdgeInsets.only(bottom: Spacing.sm), child: studentRow(students[i - 1], r!));
+    return PopScope(
+      canPop: !selecting.value,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && selecting.value) stopSelect();
+      },
+      child: Scaffold(
+        appBar: stackAppBar(context, ref, 'Report Cards', actions: [
+          AppIconButton(
+            label: 'Draft teacher remarks with AI',
+            icon: Icon(LucideIcons.sparkles, size: 20, color: c.foreground),
+            onPressed: () {
+              haptics.lightClick();
+              Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => AiRemarksScreen(batchId: batchId, month: m.month, year: m.year)));
             },
+          ),
+          AppIconButton(
+            label: 'Refresh',
+            icon: Icon(LucideIcons.refreshCw, size: 20, color: c.foreground),
+            onPressed: () {
+              haptics.lightClick();
+              unawaited(Future.wait([batches.refresh(), if (scopeReady) roster.refresh(), sends.refresh()]));
+            },
+          ),
+        ]),
+        bottomNavigationBar: bulkBar(),
+        body: AppScreen(
+          scroll: false,
+          padded: false,
+          child: RefreshIndicator(
+            onRefresh: () async {
+              await Future.wait([batches.refresh(), if (scopeReady) roster.refresh(), sends.refresh()]);
+            },
+            color: c.primary,
+            backgroundColor: c.card,
+            child: ListView.builder(
+              padding: EdgeInsets.only(left: Spacing.lg, right: Spacing.lg, top: Spacing.lg, bottom: Spacing.xxl + (selecting.value ? 0 : safeBottom)),
+              physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
+              scrollCacheExtent: ScrollCacheExtent.pixels(listCacheExtent),
+              addAutomaticKeepAlives: false,
+              itemCount: 1 + (state != null ? 1 : students.length),
+              itemBuilder: (context, i) {
+                if (i == 0) return header;
+                if (state != null) return state;
+                return Padding(padding: const EdgeInsets.only(bottom: Spacing.sm), child: studentRow(students[i - 1], r!));
+              },
+            ),
           ),
         ),
       ),
-    );
-  }
-}
-
-/// Best effort, like the web: the roster flags this number as messaged next time. A missing table/RLS policy
-/// only means the flag stays on this device for now.
-Future<void> _recordWhatsAppSend(String studentId, ReportMonth m, String phone, String uid) async {
-  try {
-    await supabase.from('report_card_sends').insert({'student_id': studentId, 'month': m.month, 'year': m.year, 'channel': 'whatsapp', 'status': 'sent', 'recipient': phone, 'sent_by': uid});
-  } catch (_) {}
-}
-
-/// Preview + WhatsApp hand-off for one student: the month's numbers, the PDF, the teacher's note and one send
-/// button per parent/student phone.
-class _ReportSheet extends HookConsumerWidget {
-  final _Student student;
-  final ReportMonth month;
-  final List<_Target> targets;
-  final ValueNotifier<Set<String>> sentHere;
-  final Map<String, ReportCardSummary> cache;
-  final bool tracking, admin;
-  final String uid;
-  const _ReportSheet({required this.student, required this.month, required this.targets, required this.sentHere, required this.cache, required this.tracking, required this.uid, required this.admin});
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final c = ref.watch(colorsProvider);
-    final isDark = ref.watch(isDarkProvider);
-    final toast = ref.read(toastProvider);
-    final attempt = useState(0);
-    final key = '${month.year}-${month.month}|${student.id}';
-    final future = useMemoized(() async {
-      final hit = cache[key];
-      if (hit != null) return hit;
-      final j = await api<Map<String, dynamic>>(
-        '/api/report-cards/pdf?studentId=${Uri.encodeQueryComponent(student.id)}&month=${month.month}&year=${month.year}&format=json',
-        timeout: const Duration(seconds: 60),
-      );
-      return cache[key] = ReportCardSummary.fromJson(j);
-    }, [attempt.value]);
-    final snap = useFuture(future, initialData: cache[key]);
-    final note = useState('');
-    final busy = useState<String?>(null);
-    final green = isDark ? Palette.green[400]! : Palette.green[600]!;
-    final s = snap.data;
-
-    if (s == null && snap.hasError) {
-      return ErrorState(error: _unavailable(snap.error) ? 'Report cards are not available yet.' : snap.error, onRetry: () => attempt.value++);
-    }
-    if (s == null) return const SkeletonCard(lines: 5);
-
-    Future<void> send(_Target t) async {
-      if (busy.value != null) return;
-      final was = t.sent || sentHere.value.contains(t.key);
-      busy.value = t.key;
-      if (!was) sentHere.value = {...sentHere.value, t.key};
-      final ok = await openWhatsApp(
-        t.phone,
-        reportCardWhatsAppMessage(relation: t.relation, contactName: t.contactName, s: s, note: note.value, noteLabel: admin ? 'Note' : "Tutor's note"),
-      );
-      if (context.mounted) busy.value = null;
-      if (!ok) {
-        if (!was) sentHere.value = {...sentHere.value}..remove(t.key);
-        haptics.errorPattern();
-        toast.error('Could not open WhatsApp', 'Check the number ${t.phone}.');
-        return;
-      }
-      haptics.successPattern();
-      if (!was && tracking) unawaited(_recordWhatsAppSend(t.studentId, month, t.phone, uid));
-    }
-
-    Widget figure(String label, String value) => Container(
-          padding: const EdgeInsets.all(Spacing.md),
-          decoration: BoxDecoration(color: c.muted, borderRadius: BorderRadius.circular(Radii.md)),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft, child: AppText(value, variant: TextVariant.heading, style: _tabular, maxLines: 1)),
-              AppText(label, variant: TextVariant.small, tone: TextTone.muted, maxLines: 1),
-            ],
-          ),
-        );
-    final late = s.lateCount ?? 0;
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: Spacing.md,
-      children: [
-        // Rows, not a fixed-aspect grid: figures grow with text scale instead of overflowing.
-        Row(spacing: Spacing.sm, children: [
-          Expanded(child: figure(late > 0 ? 'Attendance · $late late' : 'Attendance', s.attendancePercent == null ? '—' : '${_num(s.attendancePercent!)}%')),
-          Expanded(child: figure('Average', s.averagePercent == null ? '—' : '${_num(s.averagePercent!)}%')),
-        ]),
-        Row(spacing: Spacing.sm, children: [
-          Expanded(child: figure('Grade', s.grade)),
-          Expanded(child: figure('Fee', s.feeStatus)),
-        ]),
-        if (s.summary.trim().isNotEmpty) AppText(s.summary.trim(), variant: TextVariant.body),
-        AppButton(
-          title: 'Open PDF',
-          icon: const Icon(LucideIcons.fileText, size: 18),
-          variant: ButtonVariant.outline,
-          fullWidth: true,
-          onPressed: s.link.isEmpty ? null : () => openExternal(s.link, context: context),
-        ),
-        AppInput(
-          label: 'Your note (optional)',
-          placeholder: 'One line for the family, e.g. Great progress in algebra!',
-          value: note.value,
-          onChanged: (v) => note.value = v,
-          maxLength: 140,
-          textInputAction: TextInputAction.done,
-          textCapitalization: TextCapitalization.sentences,
-          hint: 'Added to the WhatsApp message only.',
-        ),
-        if (targets.isEmpty)
-          const AppText('No parent or student phone number on file for WhatsApp.', variant: TextVariant.caption, tone: TextTone.muted)
-        else
-          for (final t in targets)
-            ValueListenableBuilder<Set<String>>(
-              valueListenable: sentHere,
-              builder: (_, here, _) {
-                final sent = t.sent || here.contains(t.key);
-                final valid = toWhatsAppNumber(t.phone) != null;
-                return ListRow(
-                  title: '${t.contactName} · ${t.relation}',
-                  subtitle: valid ? t.phone : '${t.phone} · invalid number',
-                  badge: sent ? AppBadge(label: 'Sent', tone: BadgeTone.success, icon: Icon(LucideIcons.circleCheck, size: 12, color: green)) : null,
-                  right: busy.value == t.key
-                      ? const SizedBox(width: kTouchTarget, height: kTouchTarget, child: Center(child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))))
-                      : AppIconButton(
-                          label: '${sent ? 'Send again' : 'Send'} to ${t.contactName} on WhatsApp',
-                          icon: Icon(sent ? LucideIcons.rotateCcw : LucideIcons.send, size: 18, color: valid ? green : c.mutedForeground),
-                          onPressed: valid && busy.value == null ? () => send(t) : null,
-                        ),
-                  chevron: false,
-                );
-              },
-            ),
-        if (!tracking) const AppText('Sends are not saved until the next server update.', variant: TextVariant.small, tone: TextTone.muted),
-      ],
     );
   }
 }

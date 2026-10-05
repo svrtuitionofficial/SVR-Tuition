@@ -3,6 +3,7 @@ import 'package:sentry_flutter/sentry_flutter.dart';
 
 import '../core/env.dart';
 import 'device_tier.dart';
+import 'error_reporter.dart';
 
 /// Crash + error reporting. No-op when SENTRY_DSN is empty, so dev builds and forks run exactly as before.
 bool get monitoringEnabled => Env.sentryDsn.startsWith('https://');
@@ -27,6 +28,8 @@ Future<void> runWithMonitoring(Future<void> Function() appRunner) async {
 }
 
 void captureException(Object e, {StackTrace? stack, Map<String, Object?>? context}) {
+  // Always reaches the admin's System Health screen, Sentry or not.
+  reportAppError(e, stack, context: context);
   if (!monitoringEnabled) return;
   Sentry.captureException(e, stackTrace: stack, withScope: (s) {
     context?.forEach((k, v) => s.setContexts(k, v));

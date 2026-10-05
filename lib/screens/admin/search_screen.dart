@@ -255,12 +255,10 @@ class AdminSearchScreen extends HookConsumerWidget {
 
     final q = useAsyncData<List<SearchGroup>>(
       () => _searchEverything(term, kinds),
-      cacheKey: 'admin-search:$scopeTag:${term.toLowerCase()}',
+      // No cacheKey: a disk entry per typed term grew the offline cache with every keystroke burst.
       keys: [term, scopeTag],
       enabled: ready && kinds.isNotEmpty,
       refetchOnFocus: false,
-      encode: (gs) => [for (final g in gs) g.toJson()],
-      decode: (j) => [for (final g in j as List) ?SearchGroup.fromJson(Map<String, dynamic>.from(g as Map))],
     );
     // Keep the previous answer on screen while the next keystroke's query runs (a progress bar shows instead of
     // a skeleton flash on every debounce). useAsyncData already drops responses for an outdated term.

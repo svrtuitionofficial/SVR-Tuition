@@ -98,14 +98,23 @@ class _BatchMessageBody extends HookConsumerWidget {
       isSending.value = true;
       try {
         final data = await api<Map<String, dynamic>?>('/api/tutor/batches/${selectedBatchId.value}/message', method: 'POST', body: {'title': title.value, 'body': body.value});
-        // The route answers 200 with `success:false` ("No active students to message"): not a send.
-        if (data?['success'] == false) {
+        // The chat message is the delivery, push is a bonus. Older deployments answer 200 + `success:false` when
+        // nobody has push enabled even though every message was saved, so only an `error` field means "not sent".
+        final error = data?['error'];
+        if (error is String && error.isNotEmpty) {
           haptics.errorPattern();
-          toast.error((data?['message'] as String?) ?? 'Message was not sent');
+          toast.error((data?['message'] as String?) ?? error);
           return;
         }
         haptics.successPattern();
-        if (context.mounted) sent.value = (data?['message'] as String?) ?? 'Message broadcasted successfully!';
+        final details = data?['details'] is Map ? data!['details'] as Map : const {};
+        final messaged = (data?['messages'] as num?) ?? (details['active'] as num?);
+        final pushed = (data?['pushed'] as num?) ?? (details['sent'] as num?);
+        if (context.mounted) {
+          sent.value = messaged != null
+              ? 'Sent to ${messaged.toInt()} student${messaged == 1 ? '' : 's'}${pushed != null ? ' (push to ${pushed.toInt()})' : ''}.'
+              : (data?['message'] as String?) ?? 'Message broadcasted successfully!';
+        }
       } catch (e) {
         haptics.errorPattern();
         if (e is ApiError) {

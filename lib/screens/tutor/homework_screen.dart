@@ -20,6 +20,7 @@ import '../../models/models.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
 import '../../lib/my_batches.dart';
+import 'homework_followup.dart';
 
 enum _DueFilter { all, upcoming, overdue, undated }
 
@@ -48,6 +49,10 @@ String? reusableFileUrl(String? url) {
 }
 
 const _pendingPrefix = 'pending-';
+const _hwPage = 100;
+
+/// PostgREST embedded aggregate `rel(count)` -> `[{count: n}]`.
+int _embeddedCount(Object? v) => v is List && v.isNotEmpty && v.first is Map ? ((v.first as Map)['count'] as num?)?.toInt() ?? 0 : 0;
 
 enum _Mode { batch, individual }
 
@@ -78,8 +83,11 @@ class _Data {
   final List<Batch> batches;
   final List<_HomeworkRow> homework;
   final Map<String, List<_StudentOption>> studentsByBatch;
-  const _Data({required this.batches, required this.homework, required this.studentsByBatch});
+  /// The page came back full: older homework exists beyond the loaded window.
+  final bool hasMore;
+  const _Data({required this.batches, required this.homework, required this.studentsByBatch, this.hasMore = false});
   Map<String, dynamic> toJson() => {
+    'hasMore': hasMore,
     'batches': [for (final b in batches) b.toJson()],
     'homework': [for (final h in homework) h.toJson()],
     'studentsByBatch': {
@@ -88,6 +96,7 @@ class _Data {
   };
   factory _Data.fromJson(Map<String, dynamic> j) => _Data(
     batches: [for (final b in (j['batches'] as List? ?? const [])) Batch.fromJson(Map<String, dynamic>.from(b as Map))],
+    hasMore: j['hasMore'] == true,
     homework: [for (final h in (j['homework'] as List? ?? const [])) _HomeworkRow.fromJson(Map<String, dynamic>.from(h as Map))],
     studentsByBatch: {
       for (final e in (j['studentsByBatch'] as Map? ?? const {}).entries) e.key as String: [for (final s in (e.value as List)) _StudentOption.fromJson(Map<String, dynamic>.from(s as Map))],
@@ -133,6 +142,8 @@ class TutorHomeworkScreen extends HookConsumerWidget {
     final selectedBatch = useState('all');
     final searchQuery = useState('');
     final dueFilter = useState(_DueFilter.all);
+    // Homework window: newest [_hwPage] first, "Load older" grows it (PostgREST caps a response at 1000 rows).
+    final hwLimit = useState(_hwPage);
 
     final data = useAsyncData<_Data>(
       () async {
@@ -141,14 +152,13 @@ class TutorHomeworkScreen extends HookConsumerWidget {
         final batchIds = batchTutors.map((bt) => bt['batch_id'] as String).toList();
         final results = await Future.wait([
           supabase.from('batches').select('*').inFilter('id', batchIds).eq('is_active', true),
-          supabase.from('homework').select('*').inFilter('batch_id', batchIds).order('due_date', ascending: false),
+          // Submission counts come back as an aggregate per row: no per-submission download, no 1000-row cap.
+          supabase.from('homework').select('*, homework_submissions(count)').inFilter('batch_id', batchIds).order('due_date', ascending: false).order('created_at', ascending: false).range(0, hwLimit.value - 1),
           supabase.from('enrollments').select('batch_id, student_id').inFilter('batch_id', batchIds).eq('is_active', true),
-          // Same rows as "submissions of these batches' homework", filtered by batch through the join: runs in
-          // this round instead of after it, and the URL no longer grows with every homework id ever set.
-          supabase.from('homework_submissions').select('homework_id, homework:homework_id!inner(batch_id)').inFilter('homework.batch_id', batchIds),
         ]);
         final batches = results[0].map(Batch.fromJson).toList();
-        final homeworkData = results[1].map(Homework.fromJson).toList();
+        final homeworkRaw = results[1];
+        final homeworkData = homeworkRaw.map(Homework.fromJson).toList();
         final enrollments = results[2];
         final studentsByBatch = <String, List<_StudentOption>>{};
         if (enrollments.isNotEmpty) {
@@ -171,20 +181,16 @@ class TutorHomeworkScreen extends HookConsumerWidget {
         }
         if (homeworkData.isEmpty) return _Data(batches: batches, homework: const [], studentsByBatch: studentsByBatch);
         final batchMap = {for (final b in batches) b.id: b};
-        final submissions = results[3];
-        final counts = <String, int>{};
-        for (final s in submissions) {
-          final id = s['homework_id'] as String;
-          counts[id] = (counts[id] ?? 0) + 1;
-        }
+        final counts = {for (final h in homeworkRaw) h['id'] as String: _embeddedCount(h['homework_submissions'])};
         return _Data(
           batches: batches,
           studentsByBatch: studentsByBatch,
+          hasMore: homeworkRaw.length >= hwLimit.value,
           homework: [for (final h in homeworkData) _HomeworkRow(hw: h, batch: batchMap[h.batchId], submissionCount: counts[h.id] ?? 0)],
         );
       },
       cacheKey: 'tutor-homework:$uid',
-      keys: [uid],
+      keys: [uid, hwLimit.value],
       encode: (d) => d.toJson(),
       decode: (j) => _Data.fromJson(Map<String, dynamic>.from(j as Map)),
     );
@@ -241,6 +247,9 @@ class TutorHomeworkScreen extends HookConsumerWidget {
         } else {
           await api<Object?>(
             '/api/tutor/homework',
+            // The route may run 60 s (Drive upload + notifications); a 30 s client timeout made tutors retry a
+            // create that was still succeeding -> duplicate homework.
+            timeout: const Duration(seconds: 75),
             body: {
               'title': normalizedTitle,
               'description': form.description,
@@ -304,6 +313,7 @@ class TutorHomeworkScreen extends HookConsumerWidget {
       try {
         await api<Object?>(
           '/api/tutor/homework',
+          timeout: const Duration(seconds: 75),
           body: {
             'title': title,
             'description': src.description ?? '',
@@ -384,6 +394,21 @@ class TutorHomeworkScreen extends HookConsumerWidget {
         ),
       );
     }
+
+    /// Who the homework is for: the one student, or the batch's active roster.
+    List<RosterEntry> rosterFor(Homework hw) {
+      final batch = studentsByBatch[hw.batchId] ?? const <_StudentOption>[];
+      final sid = hw.studentId ?? '';
+      return [for (final s in batch) if (sid.isEmpty || s.id == sid) (id: s.id, name: s.label)];
+    }
+
+    void openFollowUp(Homework hw) => showAppSheet<void>(
+      context,
+      title: 'Not submitted',
+      subtitle: hw.title,
+      scroll: false,
+      builder: (_) => HomeworkFollowUpSheet(homework: hw, roster: rosterFor(hw)),
+    );
 
     Future<void> handleDelete(Homework hw) async {
       if (!await confirm(context, 'Are you sure you want to delete this homework?', destructive: true, confirmLabel: 'Delete')) return;
@@ -658,7 +683,8 @@ class TutorHomeworkScreen extends HookConsumerWidget {
                                       spacing: 4,
                                       children: [
                                         Icon(LucideIcons.clock, size: 14, color: dueColor),
-                                        AppText('Due: ${formatDisplayDate(due)}${isOverdue ? ' (Overdue)' : ''}${isDueToday ? ' (Today)' : ''}', variant: TextVariant.caption, color: dueColor),
+                                        // Flexible: "Due: 20 Sep 2026 (Overdue)" overflowed a 320 dp card at 1.6x text.
+                                        Flexible(child: AppText('Due: ${formatDisplayDate(due)}${isOverdue ? ' (Overdue)' : ''}${isDueToday ? ' (Today)' : ''}', variant: TextVariant.caption, color: dueColor)),
                                       ],
                                     )
                                   else
@@ -674,6 +700,14 @@ class TutorHomeworkScreen extends HookConsumerWidget {
                                       AppText('${row.submissionCount} submissions', variant: TextVariant.caption, tone: TextTone.muted),
                                     ],
                                   ),
+                                  if (!pending && rosterFor(hw).length > row.submissionCount)
+                                    AppButton(
+                                      title: 'Not submitted (${rosterFor(hw).length - row.submissionCount})',
+                                      size: ButtonSize.sm,
+                                      variant: ButtonVariant.outline,
+                                      onPressed: () => openFollowUp(hw),
+                                      icon: Icon(LucideIcons.bellRing, size: 14, color: Palette.amber[600]),
+                                    ),
                                 ],
                               ),
                             ),
@@ -716,6 +750,13 @@ class TutorHomeworkScreen extends HookConsumerWidget {
                     },
                   ),
               ShowMore(remaining: hwRows.remaining, pageSize: hwRows.pageSize, onTap: hwRows.showMore),
+              if (hwRows.remaining == 0 && (data.data?.hasMore ?? false))
+                AppButton(
+                  title: data.refreshing || data.loading ? 'Loading…' : 'Load older homework',
+                  variant: ButtonVariant.ghost,
+                  loading: data.refreshing || data.loading,
+                  onPressed: () => hwLimit.value += _hwPage,
+                ),
             ],
           ],
         ],
@@ -789,6 +830,7 @@ class _HomeworkFormSheet extends HookConsumerWidget {
     }
 
     Future<void> submit() async {
+      if (uploading.value) return; // a double tap must not create the homework twice
       uploading.value = true;
       try {
         final ok = await onSubmit(form.value, assignmentMode.value);
@@ -926,6 +968,7 @@ class _HomeworkFormSheet extends HookConsumerWidget {
                         : 'Create Homework',
                     onPressed: submit,
                     loading: uploading.value,
+                    disabled: uploading.value,
                   ),
                 ),
               ],

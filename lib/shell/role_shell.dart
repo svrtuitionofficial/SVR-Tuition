@@ -13,6 +13,7 @@ import '../navigation/role_nav.dart';
 import '../theme/theme.dart';
 import '../ui/motion.dart';
 import 'app_header.dart';
+import 'shell_lifecycle.dart';
 
 /// Bottom-tab shell for one role (RN `createBottomTabNavigator` + AppHeader). Tab bodies are kept alive
 /// (IndexedStack) so switching tabs never refetches or loses scroll position.
@@ -22,7 +23,9 @@ class RoleShell extends ConsumerWidget {
   const RoleShell({super.key, required this.role, required this.navigationShell});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context, WidgetRef ref) => ShellLifecycle(role: role, child: _shell(context, ref));
+
+  Widget _shell(BuildContext context, WidgetRef ref) {
     final c = ref.watch(colorsProvider);
     final isDark = ref.watch(isDarkProvider);
     final theme = roleTheme[role]!;

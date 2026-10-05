@@ -22,10 +22,29 @@ class ParsedQuestion {
       };
 }
 
+/// Max options per question. Server grading compares indexes (any count works), but every student renderer —
+/// Flutter `quiz_attempt_screen.dart` and the PWA `student/quizzes/[id]` — labels options 'ABCDEF', so a 7th
+/// option would crash/hide on the student side. Raise this only after both student screens handle A–H.
+const kMaxQuizOptions = 6;
+
+/// Editor-safe option list: at most [kMaxQuizOptions], at least 2 (blank-padded).
+List<String> capQuizOptions(List<String> options) {
+  final opts = options.length > kMaxQuizOptions ? options.sublist(0, kMaxQuizOptions) : List.of(options);
+  while (opts.length < 2) {
+    opts.add('');
+  }
+  return opts;
+}
+
+/// Option letter for [i] ('A'…), '?' when out of range — never throws on a malformed index.
+String optionLetter(int i) => i >= 0 && i < 26 ? String.fromCharCode(65 + i) : '?';
+
 class ParseQuizResult {
   final List<ParsedQuestion> questions;
   final int skipped;
-  const ParseQuizResult(this.questions, this.skipped);
+  /// Questions that had more than [kMaxQuizOptions] options; the extras were dropped.
+  final int trimmed;
+  const ParseQuizResult(this.questions, this.skipped, [this.trimmed = 0]);
 }
 
 final _optRe = RegExp(r'^\s*[*✓✔]?\s*[([]?([A-Ha-h]|[1-8])[)\].:\-–]\s*(.+?)\s*$');
@@ -112,6 +131,7 @@ ParseQuizResult parseQuizText(String text) {
   final questions = <ParsedQuestion>[];
   final key = <int, int>{};
   var skipped = 0;
+  var trimmed = 0;
   _Draft? cur;
   var inKeyBlock = false;
   var blankBreak = false;
@@ -127,10 +147,17 @@ ParseQuizResult parseQuizText(String text) {
         final p = int.parse(pm[1]!);
         points = p < 1 ? 1 : p;
       }
+      var options = c.options;
+      var correct = c.correct;
+      if (options.length > kMaxQuizOptions) {
+        trimmed++;
+        options = options.sublist(0, kMaxQuizOptions);
+        if (correct >= kMaxQuizOptions) correct = -1;
+      }
       questions.add(ParsedQuestion(
         prompt: pm != null ? prompt.replaceFirst(_pointsRe, '').trim() : prompt,
-        options: c.options,
-        correctIndex: c.correct,
+        options: options,
+        correctIndex: correct,
         points: points,
         explanation: (c.explanation ?? '').isNotEmpty ? c.explanation : null,
       ));
@@ -308,5 +335,5 @@ ParseQuizResult parseQuizText(String text) {
     }
   }
 
-  return ParseQuizResult(questions, skipped);
+  return ParseQuizResult(questions, skipped, trimmed);
 }

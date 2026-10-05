@@ -7,6 +7,7 @@ import 'package:flutter_web_auth_2/flutter_web_auth_2.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../lib/error_reporter.dart';
 import '../core/api.dart';
 import '../core/disk_cache.dart';
 import '../core/env.dart';
@@ -14,6 +15,7 @@ import '../core/storage.dart';
 import '../core/supabase.dart';
 import '../hooks/use_async_data.dart' show clearMemoryCache;
 import '../lib/background_sync.dart';
+import '../lib/home_widget_sync.dart' show clearHomeWidget;
 import '../lib/monitoring.dart';
 import '../lib/push.dart';
 import '../models/profile.dart';
@@ -112,6 +114,7 @@ class AuthNotifier extends Notifier<AuthState> {
         final s = data.session;
         state = state.copyWith(session: s, clearSession: s == null);
         // PKCE recovery exchange emits passwordRecovery instead of signedIn.
+        if (event == AuthChangeEvent.signedIn) unawaited(flushErrorReports());
         if (event == AuthChangeEvent.passwordRecovery) {
           state = state.copyWith(passwordRecovery: true);
         } else if (event == AuthChangeEvent.signedIn || event == AuthChangeEvent.signedOut) {
@@ -369,6 +372,10 @@ class AuthNotifier extends Notifier<AuthState> {
     clearMemoryCache();
     invalidateMyBatches();
     await Storage.remove(StorageKeys.offlineQueue);
+    // The home-screen widget must never show the previous account's classes or fees.
+    try {
+      await clearHomeWidget();
+    } catch (_) {}
     await unregisterBackgroundSync();
     try {
       await supabase.auth.signOut(scope: SignOutScope.local);

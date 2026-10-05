@@ -3,12 +3,17 @@ import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import '../../components/payments/fee_data.dart';
+import '../../components/payments/fee_due_cards.dart';
+import '../../components/payments/fee_status_timeline.dart';
 import '../../components/payments/payment_confirmation_modal.dart';
 import '../../components/payments/receipt_sheet.dart';
 import '../../core/supabase.dart';
 import '../../hooks/use_async_data.dart';
 import '../../hooks/use_windowed.dart';
+import '../../lib/receipt.dart' show receiptNumberFor;
 import '../../lib/date_utils.dart';
+import '../../lib/fee_engine.dart' show feeScheduleFromRaw;
 import '../../lib/payment_status.dart';
 import '../../lib/tuition_dues.dart';
 import '../../lib/upi_payment.dart';
@@ -22,16 +27,23 @@ import 'hooks/use_linked_students.dart';
 class _PaymentsData {
   final String key;
   final List<Payment> payments;
-  const _PaymentsData(this.key, this.payments);
+
+  /// Fee plans / overrides / rules rows for this child (`loadFeeConfig`); null until fee automation is set up.
+  final Map<String, dynamic>? feeConfig;
+  const _PaymentsData(this.key, this.payments, [this.feeConfig]);
   // `raw` (not toJson) so legacy statuses like 'confirmed' survive the cache round trip for computeStudentDues.
-  Map<String, dynamic> toJson() => {'key': key, 'payments': payments.map((p) => p.raw).toList()};
-  factory _PaymentsData.fromJson(Map<String, dynamic> j) =>
-      _PaymentsData(j['key'] as String, ((j['payments'] as List?) ?? const []).map((e) => Payment.fromJson((e as Map).cast<String, dynamic>())).toList());
+  Map<String, dynamic> toJson() => {'key': key, 'payments': payments.map((p) => p.raw).toList(), 'feeConfig': feeConfig};
+  factory _PaymentsData.fromJson(Map<String, dynamic> j) => _PaymentsData(
+        j['key'] as String,
+        ((j['payments'] as List?) ?? const []).map((e) => Payment.fromJson((e as Map).cast<String, dynamic>())).toList(),
+        j['feeConfig'] is Map ? (j['feeConfig'] as Map).cast<String, dynamic>() : null,
+      );
 }
 
 Future<_PaymentsData> _loadPayments(String studentId) async {
+  final feeConfig = loadFeeConfig(studentId); // in parallel; never throws
   final data = await supabase.from('payments').select('*').eq('student_id', studentId).order('created_at', ascending: false);
-  return _PaymentsData(studentId, data.map(Payment.fromJson).toList());
+  return _PaymentsData(studentId, data.map(Payment.fromJson).toList(), await feeConfig);
 }
 
 String _titleOf(Payment p) {
@@ -119,20 +131,29 @@ class ParentPaymentsScreen extends HookConsumerWidget {
     }
 
     final selectedStudent = ls.selected;
+    final schedule = useMemoized(() => loaded ? feeScheduleFromRaw(q.data!.feeConfig) : null, [loaded, q.data]);
+    final rawPayments = useMemoized(() => payments.map((p) => p.raw).toList(), [payments]);
     final dues = useMemoized(
-      () => computeStudentDues(selectedStudent?.createdAt, payments.map((p) => p.raw).toList(), currentYear),
-      [selectedStudent?.createdAt, payments, currentYear],
+      () => computeStudentDues(selectedStudent?.createdAt, rawPayments, currentYear, schedule: schedule),
+      [selectedStudent?.createdAt, rawPayments, currentYear, schedule],
     );
+    final submissions = useMemoized(() => recentSubmissions(rawPayments), [rawPayments]);
 
     final completed = useMemoized(() => payments.where((p) => isPaidLikePaymentStatus(p.raw['status'])).toList(), [payments]);
     // Years of receipts: page them.
     final history = useWindowed(completed);
 
-    void initiatePayment(_PayTarget target) => payTarget.value = target;
-    void payForMonthState(MonthDueState m) => initiatePayment(_monthTarget(m));
+    // Breakdown text for the payment sheet ("₹1,500 − ₹150 Sibling + ₹50 late fee"), set with the target.
+    final payDetail = useRef<String?>(null);
+    void initiatePayment(_PayTarget target, {String? detail}) {
+      payDetail.value = detail;
+      payTarget.value = target;
+    }
+
+    void payForMonthState(MonthDueState m) => initiatePayment(_monthTarget(m), detail: dueDetail([m]));
     void payTotalOutstanding() {
       final t = _totalOutstandingTarget(dues);
-      if (t != null) initiatePayment(t);
+      if (t != null) initiatePayment(t, detail: dueDetail(dues.unpaidMonths));
     }
 
     // Push notification deep-link tap ('/parent/payments?pay=<id>')
@@ -141,6 +162,28 @@ class ParentPaymentsScreen extends HookConsumerWidget {
     useEffect(() {
       final data = q.data;
       if (payId == null || autoPaid.value == payId || data == null || data.key != sid || q.fromCache) return null;
+      // Monthly due reminder: '/parent/payments?pay=2026-10:<studentId>' (switch to that child first).
+      final ym = RegExp(r'^(\d{4})-(\d{2})(?::(.+))?$').firstMatch(payId!);
+      if (ym != null) {
+        final child = ym[3];
+        if (child != null && child != sid && ls.students.any((st) => st.id == child)) {
+          ls.select(child);
+          return null;
+        }
+        autoPaid.value = payId;
+        final y = int.parse(ym[1]!), m = int.parse(ym[2]!);
+        final sched = y == currentYear ? dues : computeStudentDues(selectedStudent?.createdAt, rawPayments, y, schedule: schedule);
+        final state = m >= 1 && m <= 12 ? sched.months[m - 1] : null;
+        if (state == null) return null;
+        if (state.canPay && state.amountPaise > 0) {
+          payForMonthState(state);
+        } else if (state.status == MonthStatus.verifying) {
+          toast.info('Payment received', 'It is being verified against the bank statement.');
+        } else {
+          toast.success('This fee is already cleared. Thank you!');
+        }
+        return null;
+      }
       Payment? target;
       for (final p in data.payments) {
         if (p.id == payId) target = p;
@@ -194,6 +237,8 @@ class ParentPaymentsScreen extends HookConsumerWidget {
           dueAmountPaise: t.amountPaise > 0 ? t.amountPaise : dues.monthlyFeePaise,
           studentLabel: (selectedStudent?.fullName?.isNotEmpty ?? false) ? selectedStudent!.fullName! : 'Student',
           onSaved: q.refetch,
+          detail: payDetail.value,
+          allowPartial: schedule?.rules.installmentsAllowed ?? false,
         );
         if (payTarget.value == t) payTarget.value = null;
       });
@@ -205,7 +250,7 @@ class ParentPaymentsScreen extends HookConsumerWidget {
         showReceiptSheet(
           context,
           ReceiptData(
-            receiptNumber: 'SVR-${p.id.substring(0, p.id.length < 8 ? p.id.length : 8).toUpperCase()}',
+            receiptNumber: receiptNumberFor(id: p.id, referenceId: p.referenceId),
             institutionName: 'SVR Tuition',
             studentName: (selectedStudent?.fullName?.isNotEmpty ?? false) ? selectedStudent!.fullName! : 'Student',
             studentEmail: selectedStudent?.email,
@@ -233,7 +278,10 @@ class ParentPaymentsScreen extends HookConsumerWidget {
         title: 'Select Tuition Period',
         builder: (ctx) => _PayChooser(dues: dues, isDark: isDark, colors: c, onPick: (t) => Navigator.of(ctx).pop(t)),
       );
-      if (picked != null) initiatePayment(picked);
+      if (picked != null) {
+        final ms = [for (final pm in picked.monthsList ?? const <PendingUpiMonth>[]) ...dues.months.where((d) => d.month == pm.month && d.year == pm.year)];
+        initiatePayment(picked, detail: dueDetail(ms));
+      }
     }
 
     Widget body() {
@@ -241,79 +289,11 @@ class ParentPaymentsScreen extends HookConsumerWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: Spacing.md,
         children: [
-          // Outstanding Dues Section
+          // Outstanding Dues Section: one card per month with its breakdown and one-tap UPI, plus "pay all dues".
           if (dues.totalDuePaise > 0)
             Padding(
               padding: const EdgeInsets.only(top: Spacing.sm),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                spacing: Spacing.sm,
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.only(top: Spacing.sm),
-                    child: Wrap(
-                      alignment: WrapAlignment.spaceBetween,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      spacing: Spacing.xs,
-                      runSpacing: Spacing.xs,
-                      children: [
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
-                          spacing: Spacing.sm,
-                          children: [
-                            Icon(LucideIcons.clock, size: 18, color: Palette.red[500]),
-                            AppText('Pending Tuition Dues (${formatRupees(dues.totalDuePaise)})', variant: TextVariant.heading, color: Palette.red[600]),
-                          ],
-                        ),
-                        if (dues.unpaidMonths.length > 1)
-                          _pill(AppButton(
-                            title: 'Pay All (${formatRupees(dues.totalDuePaise)})',
-                            size: ButtonSize.sm,
-                            onPressed: payTotalOutstanding,
-                            icon: const Icon(LucideIcons.wallet, size: 13, color: Palette.white),
-                            color: Palette.red[600],
-                            padding: const EdgeInsets.symmetric(horizontal: 12),
-                          )),
-                      ],
-                    ),
-                  ),
-                  for (final m in dues.unpaidMonths)
-                    () {
-                      final isPast = m.status == MonthStatus.overdue;
-                      final col = isPast ? Palette.red[500]! : Palette.indigo[500]!;
-                      return _Row(
-                        color: col.withValues(alpha: isDark ? 0.12 : 0.08),
-                        border: col.withValues(alpha: 0.3),
-                        children: [
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                AppText('${m.monthName} ${m.year} Fee', variant: TextVariant.label),
-                                _Meta(icon: Icon(LucideIcons.calendar, size: 14, color: c.mutedForeground), child: AppText(isPast ? 'Past Due' : 'Current Month Fee', variant: TextVariant.small, color: isPast ? Palette.red[500] : c.mutedForeground)),
-                              ],
-                            ),
-                          ),
-                          Column(
-                            crossAxisAlignment: CrossAxisAlignment.end,
-                            spacing: 6,
-                            children: [
-                              AppText(formatRupees(m.amountPaise), variant: TextVariant.heading, color: col),
-                              AppButton(
-                                title: 'Pay Now',
-                                size: ButtonSize.sm,
-                                onPressed: () => payForMonthState(m),
-                                icon: const Icon(LucideIcons.wallet, size: 14, color: Palette.white),
-                                color: isPast ? Palette.red[600] : Palette.indigo[600],
-                              ),
-                              if (isPast) AppBadge(label: 'Past Due', tone: BadgeTone.destructive, icon: Icon(LucideIcons.triangleAlert, size: 12, color: Palette.red[500])),
-                            ],
-                          ),
-                        ],
-                      );
-                    }(),
-                ],
-              ),
+              child: FeeDueCards(dues: dues, onPayMonth: payForMonthState, onPayAll: payTotalOutstanding, rulesText: schedule?.rules.describe()),
             )
           else
             Padding(
@@ -336,6 +316,9 @@ class ParentPaymentsScreen extends HookConsumerWidget {
                 ],
               ),
             ),
+
+          // Paid → Verifying → Verified for recent submissions, with receipts.
+          if (submissions.isNotEmpty) FeeSubmissionsCard(submissions: submissions, onReceipt: (row) => showReceipt(Payment.fromJson(row))),
 
           // Payment History
           Column(

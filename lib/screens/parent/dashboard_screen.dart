@@ -17,6 +17,7 @@ import '../../models/profile.dart';
 import '../../models/tuition_timing.dart';
 import '../../navigation/role_nav.dart';
 import '../../navigation/router.dart';
+import '../../components/feature_shortcuts.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
 import '../student/homework/homework_shared.dart' show AmbientOrb;
@@ -173,6 +174,11 @@ class ParentDashboardScreen extends HookConsumerWidget {
           ChildHeaderCard(student: student, avatarColor: accent.primary),
 
           TodayTuitionScheduleWidget(timing: dash.data?.timing, role: UserRole.parent, onManage: () => context.go('/parent/calendar')),
+
+          FeatureShortcuts(title: "Your child's growth", items: [
+            (label: 'Progress Insights', sub: 'Strengths, weak chapters, rank', icon: LucideIcons.chartLine, color: Palette.indigo[600]!, path: '/parent/insights'),
+            (label: 'Streak & Rewards', sub: 'Points and study streak', icon: LucideIcons.flame, color: Palette.amber[600]!, path: '/parent/rewards'),
+          ]),
 
           // Parent Quick Actions Hub
           _SectionCard(

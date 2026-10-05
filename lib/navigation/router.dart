@@ -14,6 +14,7 @@ import '../screens/admin/analytics_screen.dart';
 import '../screens/admin/batch_enrollments_screen.dart';
 import '../screens/admin/batches_screen.dart';
 import '../screens/admin/capacity_screen.dart';
+import '../screens/admin/health/health_screen.dart';
 import '../screens/admin/dashboard_screen.dart';
 import '../screens/admin/exams_screen.dart';
 import '../screens/admin/finance_screen.dart';
@@ -84,6 +85,30 @@ import '../screens/tutor/test_paper_submissions_screen.dart';
 import '../screens/tutor/test_paper_upload_screen.dart';
 import '../screens/tutor/test_papers_screen.dart';
 import '../screens/tutor/timings_screen.dart';
+import '../screens/admin/admissions/admissions_screen.dart';
+import '../screens/admin/control/approvals_screen.dart';
+import '../screens/admin/control/audit_screen.dart';
+import '../screens/admin/control/security_screen.dart';
+import '../screens/admin/growth/growth_screen.dart';
+import '../screens/admin/marketing/id_cards_screen.dart';
+import '../screens/admin/marketing/marketing_screen.dart';
+import '../screens/admin/payments/fee_plans_screen.dart';
+import '../screens/admin/payments/reconcile_screen.dart';
+import '../screens/admin/payroll/my_payslips_screen.dart';
+import '../screens/admin/payroll/payroll_screen.dart';
+import '../screens/admin/rewards_admin_screen.dart';
+import '../screens/admin/timetable/timetable_screen.dart';
+import '../screens/ai/answer_feedback_screen.dart';
+import '../screens/ai/ask_data_screen.dart';
+import '../screens/ai/grading_screen.dart';
+import '../screens/ai/paper_generator_screen.dart';
+import '../screens/shared/insights_screen.dart';
+import '../screens/shared/live_classes_screen.dart';
+import '../screens/shared/messaging_hub_screen.dart';
+import '../screens/shared/mock_tests_screen.dart';
+import '../screens/shared/rewards_screen.dart';
+import '../screens/shared/syllabus_screen.dart';
+import '../screens/tutor/topic_mastery_screen.dart';
 import '../shell/role_shell.dart';
 import 'role_nav.dart';
 
@@ -209,6 +234,12 @@ final routerProvider = Provider<GoRouter>((ref) {
       GoRoute(path: '/student/quizzes/:id', builder: (_, s) => StudentQuizAttemptScreen(id: s.pathParameters['id']!)),
       GoRoute(path: '/student/homework/:id/view', builder: (_, s) => StudentHomeworkViewScreen(id: s.pathParameters['id']!)),
       GoRoute(path: '/student/chat/:tutorId', builder: (_, s) => StudentChatScreen(tutorId: s.pathParameters['tutorId']!, tutorName: s.uri.queryParameters['name'], tutorEmail: s.uri.queryParameters['email'])),
+      // v4.0
+      GoRoute(path: '/student/insights', builder: (_, _) => const InsightsScreen()),
+      GoRoute(path: '/student/mock-tests', builder: (_, _) => const MockTestsScreen()),
+      GoRoute(path: '/student/ai-feedback', builder: (_, _) => const AiAnswerFeedbackScreen()),
+      GoRoute(path: '/student/rewards', builder: (_, _) => const RewardsScreen()),
+      GoRoute(path: '/student/live', builder: (_, _) => const LiveClassesScreen()),
       ..._sharedRoutes('/student'),
 
       // ---------------- Tutor ----------------
@@ -236,6 +267,15 @@ final routerProvider = Provider<GoRouter>((ref) {
       GoRoute(path: '/tutor/test-papers/:id/submissions', builder: (_, s) => TutorTestPaperSubmissionsScreen(id: s.pathParameters['id']!)),
       GoRoute(path: '/tutor/homework/:id/submissions', builder: (_, s) => TutorHomeworkSubmissionsScreen(id: s.pathParameters['id']!)),
       GoRoute(path: '/tutor/chat/:studentId', builder: (_, s) => TutorChatScreen(studentId: s.pathParameters['studentId']!, studentName: s.uri.queryParameters['name'], studentEmail: s.uri.queryParameters['email'])),
+      // v4.0
+      GoRoute(path: '/tutor/mock-tests', builder: (_, _) => const MockTestsScreen()),
+      GoRoute(path: '/tutor/live', builder: (_, _) => const LiveClassesScreen()),
+      GoRoute(path: '/tutor/ai-paper', builder: (_, _) => const AiPaperGeneratorScreen()),
+      GoRoute(path: '/tutor/ai-grading', builder: (_, _) => const AiGradingScreen()),
+      GoRoute(path: '/tutor/syllabus', builder: (_, _) => const SyllabusScreen()),
+      GoRoute(path: '/tutor/topic-mastery', builder: (_, _) => const TopicMasteryScreen()),
+      GoRoute(path: '/tutor/messaging', builder: (_, _) => const MessagingHubScreen()),
+      GoRoute(path: '/tutor/payslips', builder: (_, _) => const MyPayslipsScreen()),
       ..._sharedRoutes('/tutor'),
 
       // ---------------- Parent ----------------
@@ -249,6 +289,9 @@ final routerProvider = Provider<GoRouter>((ref) {
           StatefulShellBranch(routes: [GoRoute(path: '/parent/payments', builder: (_, s) => ParentPaymentsScreen(payId: s.uri.queryParameters['pay'] ?? s.uri.queryParameters['payId']))]),
         ],
       ),
+      // v4.0
+      GoRoute(path: '/parent/insights', builder: (_, _) => const InsightsScreen()),
+      GoRoute(path: '/parent/rewards', builder: (_, _) => const RewardsScreen()),
       ..._sharedRoutes('/parent'),
 
       // ---------------- Admin ----------------
@@ -278,6 +321,24 @@ final routerProvider = Provider<GoRouter>((ref) {
       GoRoute(path: '/admin/capacity', builder: (_, _) => const AdminCapacityScreen()),
       GoRoute(path: '/admin/access', builder: (_, _) => const AdminAccessScreen()),
       GoRoute(path: '/admin/report-cards', builder: (_, _) => const ReportCardsScreen()),
+      GoRoute(path: '/admin/health', builder: (_, _) => const AdminHealthScreen()),
+      // v4.0
+      GoRoute(path: '/admin/ai-paper', builder: (_, _) => const AiPaperGeneratorScreen()),
+      GoRoute(path: '/admin/syllabus', builder: (_, _) => const SyllabusScreen()),
+      GoRoute(path: '/admin/messaging', builder: (_, _) => const MessagingHubScreen()),
+      GoRoute(path: '/admin/admissions', builder: (_, _) => const AdmissionsScreen()),
+      GoRoute(path: '/admin/fee-plans', builder: (_, _) => const FeePlansScreen()),
+      GoRoute(path: '/admin/reconcile', builder: (_, _) => const ReconcileScreen()),
+      GoRoute(path: '/admin/ask', builder: (_, _) => const AskDataScreen()),
+      GoRoute(path: '/admin/payroll', builder: (_, _) => const PayrollScreen()),
+      GoRoute(path: '/admin/timetable', builder: (_, _) => const TimetableScreen()),
+      GoRoute(path: '/admin/growth', builder: (_, _) => const GrowthScreen()),
+      GoRoute(path: '/admin/marketing', builder: (_, _) => const MarketingScreen()),
+      GoRoute(path: '/admin/id-cards', builder: (_, _) => const IdCardsScreen()),
+      GoRoute(path: '/admin/rewards', builder: (_, _) => const RewardsAdminScreen()),
+      GoRoute(path: '/admin/approvals', builder: (_, _) => const ApprovalsScreen()),
+      GoRoute(path: '/admin/audit', builder: (_, _) => const AuditLogScreen()),
+      GoRoute(path: '/admin/security', builder: (_, _) => const SecurityScreen()),
       ..._sharedRoutes('/admin'),
     ],
     errorBuilder: (context, state) => Scaffold(body: Center(child: Text('Page not found: ${state.uri}'))),

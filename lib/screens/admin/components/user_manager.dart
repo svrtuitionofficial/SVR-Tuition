@@ -13,6 +13,7 @@ import '../../../core/supabase.dart';
 import '../../../hooks/use_async_data.dart';
 import '../../../hooks/use_debounced.dart';
 import '../../../hooks/use_layout.dart';
+import '../../../lib/approvals.dart' show ApprovalType, approvalGate;
 import '../../../lib/confirm.dart';
 import '../../../lib/date_utils.dart';
 import '../../../lib/device_profile.dart' show perfProvider;
@@ -20,12 +21,18 @@ import '../../../lib/haptics.dart';
 import '../../../lib/monitoring.dart';
 import '../../../lib/pool.dart';
 import '../../../lib/share.dart';
+import '../../../lib/tuition_dues.dart';
 import '../../../models/profile.dart';
 import '../../../theme/theme.dart';
 import '../../../ui/ui.dart';
+import '../people/person_profile_screen.dart';
+import '../people/student_profile_screen.dart';
+import '../search_screen.dart' show SearchKind, ilikeTerm, profileSearchOr;
 import 'check_row.dart';
+import 'paged_select.dart';
 
 final _phoneRe = RegExp(r'^\+?[0-9]{10,15}$');
+final _emailRe = RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$');
 final _dobRe = RegExp(r'^\d{4}-\d{2}-\d{2}$');
 
 typedef _Form = Map<String, String>;
@@ -103,6 +110,9 @@ const _copy = <UserRole, _Copy>{
     if (f('email').trim().isEmpty) {
       errors['email'] = 'Email is required';
       summary.add('Email is required');
+    } else if (!_emailRe.hasMatch(f('email').trim())) {
+      errors['email'] = 'Enter a valid email address (name@example.com)';
+      summary.add('Email address is invalid');
     }
     if (f('password').isEmpty) {
       errors['password'] = 'Password is required';
@@ -211,6 +221,26 @@ List<Profile> filterUsersLocal(List<Profile> users, String query, UserRole role)
 
 Profile withActive(Profile u, bool active) => u.isActive == active ? u : Profile.fromJson({...u.raw, ...u.toJson(), 'is_active': active});
 
+/// Edited rows (patched in place after a save, so an edit does not throw away the pages loaded so far) and
+/// deleted ones dropped. Same list instance when nothing changes.
+List<Profile> applyRowPatches(List<Profile> users, Map<String, Profile> patches, Set<String> removed) {
+  if (patches.isEmpty && removed.isEmpty) return users;
+  return [for (final u in users) if (!removed.contains(u.id)) patches[u.id] ?? u];
+}
+
+/// [u] with the fields an edit sent (the PATCH body minus `id`).
+Profile patchedProfile(Profile u, Map<String, Object?> body) => Profile.fromJson({...u.raw, ...u.toJson(), ...body, 'id': u.id});
+
+/// Students (of [students]) who owe tuition this year by the same rule as Payments / the student's own Fees tab
+/// ([computeStudentDues] over their payment rows, newest first).
+List<Profile> studentsWithDues(List<Profile> students, List<Map<String, dynamic>> payments, int year) {
+  final byStudent = <String, List<Map<String, dynamic>>>{};
+  for (final p in payments) {
+    (byStudent[p['student_id'] as String? ?? ''] ??= []).add(p);
+  }
+  return [for (final s in students) if (computeStudentDues(s.createdAt, byStudent[s.id] ?? const [], year).totalDuePaise > 0) s];
+}
+
 /// Optimistic status writes laid over server rows (same list instance when nothing changes).
 List<Profile> applyActiveOverrides(List<Profile> users, Map<String, bool> overrides) {
   if (overrides.isEmpty) return users;
@@ -265,7 +295,55 @@ Future<UsersPage> _fetchUsersPage(UserRole role, String query, int page, String 
   return UsersPage.fromResponse(res);
 }
 
-Future<void> _patchActive(String id, bool active) => api<Object?>('/api/admin/users', method: 'PATCH', body: {'id': id, 'is_active': active});
+Future<void> patchUserActive(String id, bool active) => api<Object?>('/api/admin/users', method: 'PATCH', body: {'id': id, 'is_active': active});
+
+/// Columns [studentsWithDues] reads.
+const _duesColumns = 'student_id, amount, status, description, notes, month, year, waived_by, waived_at, proof_url, transaction_id, created_at';
+
+/// Payment rows of [ids], newest first, 200 ids per request.
+Future<List<Map<String, dynamic>>> _paymentsOf(List<String> ids) async {
+  final rows = <Map<String, dynamic>>[];
+  for (final part in chunked(ids, 200)) {
+    rows.addAll(await selectAll((f, t) => supabase.from('payments').select(_duesColumns).inFilter('student_id', part).order('created_at', ascending: false).order('id').range(f, t)));
+  }
+  return rows;
+}
+
+/// Every [role] profile matching [query] with the server list's own filter (`profileSearchOr`), for
+/// "Select all matching". Only the columns the bulk actions read.
+Future<List<Profile>> _allMatching(UserRole role, String query) {
+  final term = ilikeTerm(query);
+  final kind = switch (role) {
+    UserRole.student => SearchKind.students,
+    UserRole.tutor => SearchKind.tutors,
+    _ => SearchKind.parents,
+  };
+  return selectAll((f, t) {
+    var q = supabase.from('profiles').select('id, email, full_name, role, is_active, phone, father_name, father_phone, mother_name, mother_phone, created_at').eq('role', role.name);
+    if (term.isNotEmpty) q = q.or(profileSearchOr(kind, term));
+    return q.order('created_at', ascending: false).order('id').range(f, t);
+  }).then((rows) => rows.map(Profile.fromJson).toList());
+}
+
+/// Opens the add / edit sheet. [onSaved] gets the updated row after an edit, null after a create.
+Future<void> showUserForm(BuildContext context, {required UserRole role, Profile? editing, required Future<void> Function(Profile? updated) onSaved}) {
+  final copy = _copy[role]!;
+  return showAppSheet<void>(
+    context,
+    title: editing != null ? copy.editTitle : copy.addTitle,
+    subtitle: editing != null ? copy.editDesc : copy.addDesc,
+    scroll: false,
+    builder: (_) => _UserFormSheet(role: role, editing: editing, onSaved: onSaved),
+  );
+}
+
+Future<void> showResetPassword(BuildContext context, Profile u) => showAppSheet<void>(
+      context,
+      title: 'Reset Password',
+      subtitle: 'Set a new password for ${u.displayName}',
+      scroll: false,
+      builder: (_) => _ResetPasswordSheet(user: u),
+    );
 
 class _BatchFull implements Exception {
   const _BatchFull();
@@ -371,6 +449,9 @@ class UserManager extends HookConsumerWidget {
     // Bumped on every reset: a page that lands after a new search or a pull-to-refresh is dropped.
     final gen = useRef(0);
     final overrides = useState<Map<String, bool>>(const {});
+    final patches = useState<Map<String, Profile>>(const {});
+    final removed = useState<Set<String>>(const {});
+    final selectingAll = useState(false);
     final selecting = useState(false);
     final selected = useState<Map<String, Profile>>(const {});
     final togglingId = useState<String?>(null);
@@ -395,13 +476,15 @@ class UserManager extends HookConsumerWidget {
     final loaded = useMemoized(() {
       if (page0 == null) return const <Profile>[];
       final rows = page0.paged ? mergeUserPages(page0.rows, more.value.rows) : filterUsersLocal(page0.rows, query, role);
-      return applyActiveOverrides(rows, overrides.value);
-    }, [page0, more.value, overrides.value, query]);
-    final total = page0 == null ? 0 : paged ? page0.count : loaded.length;
+      return applyActiveOverrides(applyRowPatches(rows, patches.value, removed.value), overrides.value);
+    }, [page0, more.value, overrides.value, patches.value, removed.value, query]);
+    final total = page0 == null ? 0 : paged ? max(0, page0.count - removed.value.length) : loaded.length;
     final hasMore = page0 != null && hasMoreAfter(page0, more.value);
 
-    Future<void> loadMore() async {
-      if (!hasMore || loadingMore.value) return;
+    /// Next page. After a failure only an explicit [retry] (the button) asks again: the scroll listener fires on
+    /// every frame, and offline that was a request per frame.
+    Future<void> loadMore({bool retry = false}) async {
+      if (!hasMore || loadingMore.value || (moreError.value && !retry)) return;
       final g = gen.value;
       loadingMore.value = true;
       moreError.value = false;
@@ -431,7 +514,20 @@ class UserManager extends HookConsumerWidget {
     Future<void> reload() async {
       resetPages();
       await first.refresh();
-      if (context.mounted) overrides.value = const {};
+      if (context.mounted) {
+        overrides.value = const {};
+        patches.value = const {};
+        removed.value = const {};
+      }
+    }
+
+    /// An edit lands on its row in place; a create needs the server's order, so it reloads.
+    Future<void> onSaved(Profile? updated) async {
+      if (updated == null) return reload();
+      if (!context.mounted) return;
+      patches.value = {...patches.value, updated.id: updated};
+      overrides.value = {...overrides.value}..remove(updated.id);
+      if (selected.value.containsKey(updated.id)) selected.value = {...selected.value, updated.id: updated};
     }
 
     void exitSelection() {
@@ -440,13 +536,16 @@ class UserManager extends HookConsumerWidget {
       selected.value = const {};
     }
 
-    Future<void> openForm(Profile? editing) async {
-      await showAppSheet<void>(
-        context,
-        title: editing != null ? copy.editTitle : copy.addTitle,
-        subtitle: editing != null ? copy.editDesc : copy.addDesc,
-        scroll: false,
-        builder: (_) => _UserFormSheet(role: role, editing: editing, onSaved: reload),
+    Future<void> openForm(Profile? editing) => showUserForm(context, role: role, editing: editing, onSaved: onSaved);
+
+    void openProfile(Profile u) {
+      haptics.lightClick();
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => role == UserRole.student
+              ? StudentProfileScreen(user: u, onChanged: (p) => onSaved(p))
+              : PersonProfileScreen(user: u, onChanged: (p) => onSaved(p)),
+        ),
       );
     }
 
@@ -467,9 +566,9 @@ class UserManager extends HookConsumerWidget {
       togglingId.value = u.id;
       overrides.value = {...overrides.value, u.id: next};
       try {
-        await _patchActive(u.id, next);
+        await patchUserActive(u.id, next);
         haptics.lightClick();
-        toast.success('${copy.noun} ${next ? 'activated' : 'deactivated'}');
+        toast.success('${copy.noun} ${next ? 'activated' : 'deactivated'}', next ? '${u.displayName} can sign in again' : '${u.displayName} is signed out and cannot log in');
       } catch (e) {
         if (context.mounted) overrides.value = {...overrides.value, u.id: u.isActive};
         toast.error(errorMessage(e, 'Failed to update status'));
@@ -478,22 +577,17 @@ class UserManager extends HookConsumerWidget {
       }
     }
 
-    Future<void> openReset(Profile u) => showAppSheet<void>(
-      context,
-      title: 'Reset Password',
-      subtitle: 'Set a new password for ${u.displayName}',
-      scroll: false,
-      builder: (_) => _ResetPasswordSheet(user: u),
-    );
+    Future<void> openReset(Profile u) => showResetPassword(context, u);
 
     Future<void> openDelete(Profile u) => showDialog<void>(
       context: context,
       barrierColor: c.overlay,
       builder: (_) => _DeleteDialog(
         user: u,
-        onDeleted: () {
+        onDeleted: () async {
+          if (!context.mounted) return;
           selected.value = {...selected.value}..remove(u.id);
-          return reload();
+          removed.value = {...removed.value, u.id};
         },
       ),
     );
@@ -519,7 +613,7 @@ class UserManager extends HookConsumerWidget {
       if (!context.mounted) return;
       busy.value = active ? 'activate' : 'deactivate';
       overrides.value = {...overrides.value, for (final u in targets) u.id: active};
-      final results = await runPool(targets, 4, (u, _) => _patchActive(u.id, active));
+      final results = await runPool(targets, 4, (u, _) => patchUserActive(u.id, active));
       if (!context.mounted) return;
       final failed = [for (var i = 0; i < targets.length; i++) if (results[i] is Rejected) targets[i]];
       busy.value = null;
@@ -551,9 +645,34 @@ class UserManager extends HookConsumerWidget {
     }
 
     Future<void> sendFeeReminder() async {
-      final ids = selected.value.keys.toList();
-      if (!await confirm(context, 'Send a fee reminder to ${ids.length} student(s)? Linked parents who accept notifications get it too.', title: 'Send fee reminder', confirmLabel: 'Send')) return;
+      final picked = selected.value.values.toList();
+      busy.value = 'remind';
+      // Only students who actually owe: a reminder to a family that has paid is the fastest way to lose trust.
+      List<Profile> owing;
+      try {
+        owing = studentsWithDues(picked, await _paymentsOf([for (final s in picked) s.id]), DateTime.now().year);
+      } catch (e) {
+        if (context.mounted) busy.value = null;
+        toast.error('Could not check fee dues', errorMessage(e, 'Try again in a moment.'));
+        return;
+      }
       if (!context.mounted) return;
+      busy.value = null;
+      final skipped = picked.length - owing.length;
+      if (owing.isEmpty) {
+        toast.info('No reminder needed', 'None of the ${picked.length} selected student(s) has fee dues this year.');
+        return;
+      }
+      if (!await confirm(
+        context,
+        'Send a fee reminder to ${owing.length} student(s) with dues?${skipped > 0 ? ' $skipped selected student(s) have no dues and will be skipped.' : ''} Linked parents who accept notifications get it too.',
+        title: 'Send fee reminder',
+        confirmLabel: 'Send to ${owing.length}',
+      )) {
+        return;
+      }
+      if (!context.mounted) return;
+      final ids = [for (final s in owing) s.id];
       busy.value = 'remind';
       var reached = 0;
       try {
@@ -568,7 +687,7 @@ class UserManager extends HookConsumerWidget {
           reached += (res?['recipientCount'] as num?)?.toInt() ?? 0;
         }
         haptics.successPattern();
-        toast.success('Fee reminder sent', '$reached recipient(s) notified');
+        toast.success('Fee reminder sent to ${ids.length} student(s)', '$reached recipient(s) notified${skipped > 0 ? ' · $skipped without dues skipped' : ''}');
         exitSelection();
       } catch (e) {
         haptics.errorPattern();
@@ -590,6 +709,7 @@ class UserManager extends HookConsumerWidget {
         haptics.successPattern();
         toast.success('Moved ${r.moved} student(s) to ${target.name}', r.alreadyActive > 0 ? '${r.alreadyActive} already active in ${target.name}' : null);
         exitSelection();
+        // Batch membership is not on these rows; nothing to patch.
       } on _BatchFull {
         haptics.errorPattern();
         toast.error('Target batch does not have enough capacity for this move');
@@ -599,6 +719,22 @@ class UserManager extends HookConsumerWidget {
         toast.error(errorMessage(e, 'Failed to move selected students'));
       } finally {
         if (context.mounted) busy.value = null;
+      }
+    }
+
+    /// Every row matching the current search, not just the pages loaded so far.
+    Future<void> selectAllMatching() async {
+      selectingAll.value = true;
+      try {
+        final all = paged ? await _allMatching(role, query) : loaded;
+        if (!context.mounted) return;
+        selected.value = {for (final u in applyActiveOverrides(applyRowPatches(all, patches.value, removed.value), overrides.value)) u.id: u};
+        haptics.selection();
+        toast.info('Selected all ${selected.value.length} ${noun}s', query.isEmpty ? null : 'Matching "$query"');
+      } catch (e) {
+        toast.error('Could not select all', errorMessage(e, 'Try again in a moment.'));
+      } finally {
+        if (context.mounted) selectingAll.value = false;
       }
     }
 
@@ -639,6 +775,7 @@ class UserManager extends HookConsumerWidget {
         selecting: selecting.value,
         selected: selected.value.containsKey(u.id),
         onSelect: () => onSelect(u),
+        onOpen: () => openProfile(u),
         onLongPress: () => onLongPress(u),
         onEdit: () => openForm(u),
         onReset: () => openReset(u),
@@ -724,7 +861,7 @@ class UserManager extends HookConsumerWidget {
           const SliverToBoxAdapter(child: SkeletonList(count: 2))
         else if (moreError.value)
           SliverToBoxAdapter(
-            child: Center(child: AppButton(title: 'Retry loading more', variant: ButtonVariant.outline, onPressed: loadMore)),
+            child: Center(child: AppButton(title: 'Retry loading more', variant: ButtonVariant.outline, onPressed: () => loadMore(retry: true))),
           ),
       ];
     }
@@ -785,6 +922,9 @@ class UserManager extends HookConsumerWidget {
                 onClose: exitSelection,
                 actions: actions,
                 busy: busy.value,
+                total: total,
+                selectingAll: selectingAll.value,
+                onSelectAllMatching: selected.value.length < total ? selectAllMatching : null,
               ),
           ],
         ),
@@ -806,7 +946,22 @@ class UserSelectionBar extends ConsumerWidget {
   final List<SelectionAction> actions;
   /// Id of the action in flight; every action is disabled meanwhile.
   final String? busy;
-  const UserSelectionBar({super.key, required this.count, required this.allSelected, required this.onToggleAll, required this.onClose, required this.actions, this.busy});
+  /// Rows matching the search on the server (all pages); with [onSelectAllMatching] offers "Select all N".
+  final int? total;
+  final VoidCallback? onSelectAllMatching;
+  final bool selectingAll;
+  const UserSelectionBar({
+    super.key,
+    required this.count,
+    required this.allSelected,
+    required this.onToggleAll,
+    required this.onClose,
+    required this.actions,
+    this.busy,
+    this.total,
+    this.onSelectAllMatching,
+    this.selectingAll = false,
+  });
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -834,14 +989,23 @@ class UserSelectionBar extends ConsumerWidget {
                   child: Row(
                     spacing: Spacing.xs,
                     children: [
-                      AppButton(title: allSelected ? 'Clear' : 'Select all loaded', variant: ButtonVariant.ghost, disabled: busy != null, onPressed: onToggleAll),
+                      AppButton(title: allSelected ? 'Clear' : 'Select all loaded', variant: ButtonVariant.ghost, disabled: busy != null || selectingAll, onPressed: onToggleAll),
+                      if (onSelectAllMatching != null && total != null)
+                        AppButton(
+                          title: 'Select all $total',
+                          variant: ButtonVariant.secondary,
+                          icon: Icon(LucideIcons.listChecks, size: 16, color: c.secondaryForeground),
+                          loading: selectingAll,
+                          disabled: busy != null,
+                          onPressed: onSelectAllMatching,
+                        ),
                       for (final a in actions)
                         AppButton(
                           title: a.label,
                           variant: a.destructive ? ButtonVariant.destructive : ButtonVariant.outline,
                           icon: Icon(a.icon, size: 16, color: a.destructive ? Palette.white : c.foreground),
                           loading: busy == a.id,
-                          disabled: busy != null || count == 0,
+                          disabled: busy != null || count == 0 || selectingAll,
                           onPressed: a.onPressed,
                         ),
                     ],
@@ -897,6 +1061,8 @@ class UserRow extends ConsumerWidget {
   final bool selecting;
   final bool selected;
   final VoidCallback? onSelect;
+  /// Tap outside selection mode: open the person's profile.
+  final VoidCallback? onOpen;
   final VoidCallback? onLongPress;
   const UserRow({
     super.key,
@@ -911,6 +1077,7 @@ class UserRow extends ConsumerWidget {
     this.selecting = false,
     this.selected = false,
     this.onSelect,
+    this.onOpen,
     this.onLongPress,
   });
 
@@ -919,12 +1086,16 @@ class UserRow extends ConsumerWidget {
     final c = ref.watch(colorsProvider);
     final u = user;
     final on = selecting && selected;
+    final phone = (u.phone?.isNotEmpty ?? false) ? u.phone! : null;
+    final guardian = role == UserRole.student ? [u.fatherPhone, u.motherPhone].where((p) => p?.isNotEmpty ?? false).firstOrNull : null;
     return RepaintBoundary(
       child: Semantics(
         checked: selecting ? selected : null,
+        button: !selecting && onOpen != null,
+        hint: !selecting && onOpen != null ? 'Opens profile' : null,
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
-          onTap: selecting ? onSelect : null,
+          onTap: selecting ? onSelect : onOpen,
           onLongPress: onLongPress,
           child: Container(
             margin: EdgeInsets.only(bottom: isLast ? 0 : Spacing.sm),
@@ -943,13 +1114,21 @@ class UserRow extends ConsumerWidget {
                   spacing: Spacing.md,
                   children: [
                     if (selecting) Padding(padding: const EdgeInsets.only(top: 2), child: CheckMark(checked: selected)),
+                    Avatar(name: u.fullName, email: u.email, url: u.avatarUrl, size: 44),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
+                        spacing: 2,
                         children: [
                           AppText((u.fullName?.isNotEmpty ?? false) ? u.fullName! : '-', variant: TextVariant.subheading, maxLines: 1),
                           AppText(u.email, variant: TextVariant.caption, tone: TextTone.muted, maxLines: 2),
-                          AppText('Phone: ${(u.phone?.isNotEmpty ?? false) ? u.phone : '-'}', variant: TextVariant.small, tone: TextTone.muted, maxLines: 1),
+                          Row(
+                            spacing: 4,
+                            children: [
+                              Icon(LucideIcons.phone, size: 12, color: c.mutedForeground),
+                              Flexible(child: AppText(phone ?? (guardian != null ? 'Parent $guardian' : 'No phone'), variant: TextVariant.small, tone: TextTone.muted, maxLines: 1)),
+                            ],
+                          ),
                         ],
                       ),
                     ),
@@ -962,6 +1141,13 @@ class UserRow extends ConsumerWidget {
                     spacing: Spacing.xs,
                     runSpacing: Spacing.xs,
                     children: [
+                      if (onOpen != null)
+                        AppIconButton(
+                          label: 'Open ${role.name} profile',
+                          size: 44,
+                          onPressed: onOpen,
+                          icon: Icon(LucideIcons.idCard, size: 18, color: c.primary),
+                        ),
                       AppIconButton(
                         label: 'Edit ${role.name}',
                         size: 44,
@@ -1002,7 +1188,7 @@ class UserRow extends ConsumerWidget {
 class _UserFormSheet extends HookConsumerWidget {
   final UserRole role;
   final Profile? editing;
-  final Future<void> Function() onSaved;
+  final Future<void> Function(Profile? updated) onSaved;
   const _UserFormSheet({required this.role, required this.editing, required this.onSaved});
 
   @override
@@ -1060,7 +1246,10 @@ class _UserFormSheet extends HookConsumerWidget {
                 }
               : {'id': editing!.id, 'full_name': t('full_name'), 'phone': t('phone')};
           await api<Object?>('/api/admin/users', method: 'PATCH', body: body);
-          toast.success('${copy.noun} updated successfully');
+          toast.success('${copy.noun} updated', '${t('full_name')}\'s details were saved');
+          if (context.mounted) Navigator.of(context).pop();
+          await onSaved(patchedProfile(editing!, body));
+          return;
         } else {
           final body = role == UserRole.student
               ? {
@@ -1078,14 +1267,14 @@ class _UserFormSheet extends HookConsumerWidget {
                 }
               : {'email': t('email'), 'password': f('password'), 'full_name': t('full_name'), 'phone': t('phone'), 'role': role.name};
           await api<Object?>('/api/admin/users', method: 'POST', body: body);
-          toast.success('${copy.noun} created successfully');
+          toast.success('${copy.noun} created', '${t('full_name')} can sign in with ${t('email')}');
         }
         if (context.mounted) Navigator.of(context).pop();
-        await onSaved();
+        await onSaved(null);
       } catch (e) {
-        toast.error(errorMessage(e, 'Failed to save ${role.name}'));
+        toast.error('Failed to save ${role.name}', errorMessage(e, 'Unknown error'));
       } finally {
-        saving.value = false;
+        if (context.mounted) saving.value = false;
       }
     }
 
@@ -1191,12 +1380,12 @@ class _ResetPasswordSheet extends HookConsumerWidget {
       resetting.value = true;
       try {
         await api<Object?>('/api/admin/users/reset-password', method: 'POST', body: {'userId': user.id, 'newPassword': newPassword.value});
-        toast.success('Password reset successfully');
+        toast.success('Password reset', 'Share the new password with ${user.displayName}');
         if (context.mounted) Navigator.of(context).pop();
       } catch (e) {
-        toast.error(errorMessage(e, 'Failed to reset password'));
+        toast.error('Failed to reset password', errorMessage(e, 'Unknown error'));
       } finally {
-        resetting.value = false;
+        if (context.mounted) resetting.value = false;
       }
     }
 
@@ -1249,17 +1438,25 @@ class _DeleteDialog extends HookConsumerWidget {
     final deleting = useState(false);
 
     Future<void> remove() async {
+      // Owner controls: a sub-admin's delete may need the owner's approval first (Admin › Approvals).
+      final allowed = await approvalGate(context, ref, type: ApprovalType.deleteStudent, summary: 'Delete student ${user.displayName}', payload: {'student_id': user.id, 'student_name': user.displayName});
+      if (!allowed) {
+        if (context.mounted) Navigator.of(context).pop();
+        return;
+      }
+      if (!context.mounted) return;
       deleting.value = true;
       try {
         await api<Object?>('/api/admin/users?id=${Uri.encodeComponent(user.id)}', method: 'DELETE');
-        toast.success('Student deleted successfully');
+        toast.success('Student deleted', '${user.displayName} and their records were removed');
         if (context.mounted) Navigator.of(context).pop();
         await onDeleted();
       } catch (e) {
-        toast.error(errorMessage(e, 'Failed to delete student'));
+        toast.error('Failed to delete student', errorMessage(e, 'Unknown error'));
       } finally {
-        deleting.value = false;
+        if (context.mounted) deleting.value = false;
       }
+
     }
 
     return PopScope(

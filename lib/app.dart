@@ -1,3 +1,4 @@
+import 'lib/error_reporter.dart';
 import 'dart:async';
 
 import 'package:app_links/app_links.dart';
@@ -37,6 +38,7 @@ class SvrApp extends ConsumerWidget {
     final theme = ref.watch(themeProvider);
     final c = theme.colors;
     final router = ref.watch(routerProvider);
+    errorRouteResolver = () => router.routerDelegate.currentConfiguration.uri.path;
     final configured = Env.isSupabaseConfigured;
 
     SystemChrome.setSystemUIOverlayStyle(SystemUiOverlayStyle(

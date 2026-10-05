@@ -5,7 +5,7 @@ import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
-import 'package:supabase_flutter/supabase_flutter.dart' show PostgresChangeEvent, PostgresChangeFilter, PostgresChangeFilterType, PostgresChangePayload, RealtimeChannel;
+import 'package:supabase_flutter/supabase_flutter.dart' show PostgresChangeEvent, PostgresChangePayload, RealtimeChannel;
 
 import '../../auth/admin_scope.dart';
 import '../../components/timings/today_tuition_schedule_widget.dart';
@@ -19,11 +19,10 @@ import '../../models/tuition_timing.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
 import 'analytics_screen.dart' show AdminOverview, AdminRisk, AttendanceCounts, adminRiskCacheKey, fetchAdminOverview, loadAdminRisk;
+import 'overview/absentees_sheet.dart';
+import 'overview/student_contact_sheet.dart' show openAdminPath;
 
 const _tabular = TextStyle(fontFeatures: [FontFeature.tabularFigures()]);
-
-/// Shell tab roots switch branch (`go`); everything else stacks (`push`).
-const _tabPaths = {'/admin/students', '/admin/tutors', '/admin/batches', '/admin/payments'};
 
 class _Dashboard {
   final AdminOverview overview;
@@ -36,8 +35,6 @@ class _Dashboard {
       );
 
   Map<String, dynamic> toJson() => {'overview': overview.toJson(), 'todayTiming': todayTiming?.toJson()};
-
-  _Dashboard withPending(int? count, int? amount) => _Dashboard(overview: overview.withPending(count, amount), todayTiming: todayTiming);
 }
 
 /// Pre-RPC path (admin_overview not deployed): the original count / revenue queries. Pending dues, parents and
@@ -96,7 +93,8 @@ class AdminDashboardScreen extends HookConsumerWidget {
     final risk = useAsyncData<AdminRisk>(loadAdminRisk, cacheKey: adminRiskCacheKey, decode: AdminRisk.fromJson, encode: (v) => v.toJson(), enabled: canRisk, refetchOnFocus: false);
     final d = data.data;
 
-    // Live pending tile: only while mounted, only when the RPC supplies the pending numbers.
+    // Live pending tile: only while mounted, only when the RPC supplies the pending numbers. Every payments
+    // insert/update counts (pending → paid must shrink the tile too); the debounce collapses bursts.
     final livePending = d?.overview.pendingCount != null && adminCanOpen(scope, '/admin/payments');
     final setData = data.setData;
     useEffect(() {
@@ -110,7 +108,8 @@ class AdminDashboardScreen extends HookConsumerWidget {
         debounce = Timer(const Duration(seconds: 2), () async {
           try {
             final o = await fetchAdminOverview();
-            if (alive && o != null) setData((prev) => prev?.withPending(o.pendingCount, o.pendingAmount));
+            // The whole overview: an approval moves month revenue as well as pending dues.
+            if (alive && o != null) setData((prev) => prev == null ? null : _Dashboard(overview: o, todayTiming: prev.todayTiming));
           } catch (_) {
             // Offline / transient: the next refocus refetch catches up.
           }
@@ -118,12 +117,7 @@ class AdminDashboardScreen extends HookConsumerWidget {
       }
 
       try {
-        final filter = PostgresChangeFilter(type: PostgresChangeFilterType.eq, column: 'status', value: 'pending');
-        channel = supabase
-            .channel('admin-dashboard-pending')
-            .onPostgresChanges(event: PostgresChangeEvent.insert, schema: 'public', table: 'payments', filter: filter, callback: onChange)
-            .onPostgresChanges(event: PostgresChangeEvent.update, schema: 'public', table: 'payments', filter: filter, callback: onChange)
-            .subscribe();
+        channel = supabase.channel('admin-dashboard-pending').onPostgresChanges(event: PostgresChangeEvent.all, schema: 'public', table: 'payments', callback: onChange).subscribe();
       } catch (_) {
         // Realtime unavailable: the tile still refreshes on focus and pull.
       }
@@ -135,7 +129,7 @@ class AdminDashboardScreen extends HookConsumerWidget {
       };
     }, [livePending]);
 
-    void open(String path) => _tabPaths.contains(path) ? context.go(path) : context.push(path);
+    void open(String path) => openAdminPath(context, path);
 
     return AppScreen(
       refreshing: data.refreshing,
@@ -159,6 +153,7 @@ class AdminDashboardScreen extends HookConsumerWidget {
               risk: canRisk ? risk.data : null,
               riskLoading: canRisk && risk.loading && risk.data == null,
               onOpen: open,
+              onAttendance: () => showAbsenteesSheet(context),
               schedule: TodayTuitionScheduleWidget(
                 timing: d.todayTiming,
                 role: UserRole.admin,
@@ -195,6 +190,22 @@ double bentoCellWidth(double width, int cols, int span, double gap) {
 typedef QuickAction = ({String path, String label, IconData icon, Color color});
 
 final List<QuickAction> adminQuickActions = [
+  (path: '/admin/admissions', label: 'Admissions', icon: LucideIcons.userPlus, color: Palette.indigo[600]!),
+  (path: '/admin/ask', label: 'Ask Your Data', icon: LucideIcons.sparkles, color: Palette.violet[600]!),
+  (path: '/admin/reconcile', label: 'Bank Reconcile', icon: LucideIcons.landmark, color: Palette.emerald[600]!),
+  (path: '/admin/messaging', label: 'Messaging Hub', icon: LucideIcons.send, color: Palette.blue[600]!),
+  (path: '/admin/approvals', label: 'Approvals', icon: LucideIcons.badgeCheck, color: Palette.amber[600]!),
+  (path: '/admin/payroll', label: 'Tutor Payroll', icon: LucideIcons.wallet, color: Palette.teal[600]!),
+  (path: '/admin/timetable', label: 'Timetable', icon: LucideIcons.calendarRange, color: Palette.cyan[600]!),
+  (path: '/admin/growth', label: 'Growth', icon: LucideIcons.trendingUp, color: Palette.green[600]!),
+  (path: '/admin/fee-plans', label: 'Fee Plans', icon: LucideIcons.receiptIndianRupee, color: Palette.emerald[600]!),
+  (path: '/admin/ai-paper', label: 'AI Paper', icon: LucideIcons.fileText, color: Palette.violet[600]!),
+  (path: '/admin/syllabus', label: 'Syllabus', icon: LucideIcons.listTodo, color: Palette.indigo[600]!),
+  (path: '/admin/marketing', label: 'Marketing', icon: LucideIcons.megaphone, color: Palette.orange[600]!),
+  (path: '/admin/id-cards', label: 'ID Cards', icon: LucideIcons.idCard, color: Palette.slate[600]!),
+  (path: '/admin/rewards', label: 'Rewards', icon: LucideIcons.gift, color: Palette.rose[600]!),
+  (path: '/admin/audit', label: 'Audit Log', icon: LucideIcons.scrollText, color: Palette.slate[600]!),
+  (path: '/admin/security', label: 'Security', icon: LucideIcons.lock, color: Palette.violet[600]!),
   (path: '/admin/search', label: 'Search', icon: LucideIcons.search, color: Palette.blue[600]!),
   (path: '/admin/finance', label: 'Finance', icon: LucideIcons.wallet, color: Palette.emerald[600]!),
   (path: '/admin/tutor-activity', label: 'Tutor Scorecard', icon: LucideIcons.gauge, color: Palette.teal[600]!),
@@ -207,6 +218,7 @@ final List<QuickAction> adminQuickActions = [
   (path: '/admin/analytics', label: 'Analytics', icon: LucideIcons.chartColumn, color: Palette.blue[600]!),
   (path: '/admin/sheets', label: 'Exports', icon: LucideIcons.fileSpreadsheet, color: Palette.amber[600]!),
   (path: '/admin/linking', label: 'Link Audit', icon: LucideIcons.link2, color: Palette.teal[600]!),
+  (path: '/admin/health', label: 'System Health', icon: LucideIcons.activity, color: Palette.rose[600]!),
 ];
 
 /// Tap-to-search field: the real input lives on /admin/search.
@@ -250,7 +262,9 @@ class AdminDashboardBento extends StatelessWidget {
   final bool riskLoading;
   final Widget? schedule;
   final void Function(String path) onOpen;
-  const AdminDashboardBento({super.key, required this.overview, required this.scope, required this.onOpen, this.risk, this.riskLoading = false, this.schedule});
+  /// Today's attendance card tap (absentees sheet); null keeps the card static.
+  final VoidCallback? onAttendance;
+  const AdminDashboardBento({super.key, required this.overview, required this.scope, required this.onOpen, this.risk, this.riskLoading = false, this.schedule, this.onAttendance});
 
   @override
   Widget build(BuildContext context) {
@@ -268,7 +282,7 @@ class AdminDashboardBento extends StatelessWidget {
         (1, DashboardHeroTile(label: 'Month revenue', value: formatRupees(o.monthRevenue), sub: 'Collected this month', icon: LucideIcons.indianRupee, color: Palette.emerald[600]!, onTap: () => onOpen('/admin/finance'))),
       if (o.pendingCount != null && can('/admin/payments'))
         (1, DashboardHeroTile(label: 'Pending dues', value: formatRupees(o.pendingAmount ?? 0), sub: '${o.pendingCount} payment${o.pendingCount == 1 ? '' : 's'} pending', icon: LucideIcons.hourglass, color: Palette.amber[600]!, onTap: () => onOpen('/admin/payments'))),
-      if (o.attendance != null) (2, AttendanceTodayCard(counts: o.attendance!)),
+      if (o.attendance != null) (2, AttendanceTodayCard(counts: o.attendance!, onTap: o.attendance!.total > 0 ? onAttendance : null)),
       if (people.isNotEmpty) (2, PeopleCountsCard(items: people, onOpen: onOpen)),
       if (can('/admin/analytics')) (2, AtRiskCard(risk: risk, loading: riskLoading, onTap: () => onOpen('/admin/analytics'))),
       if (actions.isNotEmpty) (4, QuickActionsCard(actions: actions, onOpen: onOpen)),
@@ -355,7 +369,9 @@ class DashboardHeroTile extends ConsumerWidget {
 /// Today's attendance marks as one stacked bar (present / late / absent) plus legend.
 class AttendanceTodayCard extends ConsumerWidget {
   final AttendanceCounts counts;
-  const AttendanceTodayCard({super.key, required this.counts});
+  /// Opens today's absentees (call / WhatsApp parents).
+  final VoidCallback? onTap;
+  const AttendanceTodayCard({super.key, required this.counts, this.onTap});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -364,6 +380,8 @@ class AttendanceTodayCard extends ConsumerWidget {
     final rate = a.total == 0 ? 0 : (a.present / a.total * 100).round();
     final parts = [(label: 'Present', n: a.present, color: Palette.green[500]!), (label: 'Late', n: a.late, color: Palette.amber[500]!), (label: 'Absent', n: a.absent, color: Palette.rose[500]!)];
     return _Panel(
+      onTap: onTap,
+      semanticsLabel: "Today's attendance: $rate% present, ${a.absent} absent. Open absentees",
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: Spacing.sm,
@@ -374,6 +392,7 @@ class AttendanceTodayCard extends ConsumerWidget {
               Icon(LucideIcons.clipboardCheck, size: 18, color: c.mutedForeground),
               const Expanded(child: AppText("Today's attendance", variant: TextVariant.label, maxLines: 1)),
               if (a.total > 0) AppText('$rate% present', variant: TextVariant.label, color: rate >= 80 ? Palette.green[600] : rate >= 60 ? Palette.amber[600] : Palette.rose[600], style: _tabular),
+              if (onTap != null) Icon(LucideIcons.chevronRight, size: 16, color: c.mutedForeground),
             ],
           ),
           if (a.total == 0)
@@ -402,6 +421,8 @@ class AttendanceTodayCard extends ConsumerWidget {
                   ),
               ],
             ),
+            if (onTap != null && a.absent > 0)
+              AppText('Tap to call or WhatsApp the parents of ${a.absent} absent student${a.absent == 1 ? '' : 's'}', variant: TextVariant.small, color: Palette.rose[600], maxLines: 2),
           ],
         ],
       ),

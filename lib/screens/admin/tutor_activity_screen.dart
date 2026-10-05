@@ -3,11 +3,11 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter_hooks/flutter_hooks.dart';
+import 'package:go_router/go_router.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-import '../../components/doubts/batch_faq.dart' show isMissingSchema;
 import '../../core/retry.dart' show errorMessage;
 import '../../core/supabase.dart';
 import '../../hooks/use_async_data.dart';
@@ -20,6 +20,7 @@ import '../../lib/isolates.dart';
 import '../../lib/whatsapp.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart' hide formatDateISO;
+import 'components/paged_select.dart';
 
 // Port of web src/app/admin/tutor-activity/page.tsx + components/admin/insights/tutor-activity.ts, extended into a
 // ranked scorecard: register compliance against the batch schedule, grading turnaround (graded_at − submitted_at),
@@ -206,7 +207,11 @@ class TutorScore {
 
 /// Raw rows of one period. Nullable lists = optional source not available (table not migrated / not readable).
 class ScorecardInput {
+  /// [attendance]: rows with marked_by / created_at. With [registers] set they only credit tutors (a sample
+  /// is enough); without it they also define the class days marked (the full period's rows).
   final List<DbRow> tutors, batchTutors, batches, enrollments, attendance;
+  /// One row per register saved {batch_id, date} (batch_attendance_summary); null = derive from [attendance].
+  final List<DbRow>? registers;
   final List<DbRow>? checkins, replies, doubts, exams;
   /// {kind: 'homework'|'test', by}
   final List<DbRow> created;
@@ -221,6 +226,7 @@ class ScorecardInput {
     required this.batches,
     required this.enrollments,
     required this.attendance,
+    this.registers,
     this.checkins,
     this.replies,
     this.doubts,
@@ -232,7 +238,7 @@ class ScorecardInput {
     required this.days,
   });
 
-  int get size => attendance.length + enrollments.length + graded.length + (doubts?.length ?? 0) + (exams?.length ?? 0) * 10;
+  int get size => attendance.length + (registers?.length ?? 0) + enrollments.length + graded.length + (doubts?.length ?? 0) + (exams?.length ?? 0) * 10;
 }
 
 double? _hoursBetween(Object? from, Object? to) {
@@ -270,11 +276,15 @@ List<TutorScore> aggregateScorecard(ScorecardInput i) {
     if (who is String && at is String && at.compareTo(last[who] ?? '') > 0) last[who] = at;
   }
 
-  for (final a in i.attendance) {
+  for (final a in i.registers ?? i.attendance) {
     final b = a['batch_id'], d = a['date'];
     if (b is! String || d is! String || d.compareTo(i.today) > 0) continue;
     centreDays.add(d);
     (daysOf[b] ??= {}).add(d);
+  }
+  for (final a in i.attendance) {
+    final b = a['batch_id'], d = a['date'];
+    if (b is! String || d is! String || d.compareTo(i.today) > 0) continue;
     final by = a['marked_by'];
     if (by is String) {
       (savedBy[by] ??= {}).add('$b|$d');
@@ -395,15 +405,35 @@ Future<List<DbRow>?> _optional(Future<List<DbRow>> q) async {
   }
 }
 
-/// PostgREST answers at most 1000 rows per request: page through, bounded by [cap].
-Future<List<DbRow>> _allPages(Future<List<DbRow>> Function(int from, int to) page, {int cap = 20000}) async {
-  final out = <DbRow>[];
-  for (var from = 0; from < cap; from += 1000) {
-    final rows = await page(from, from + 999);
-    out.addAll(rows);
-    if (rows.length < 1000) break;
+/// Up to [perBatch] enrolled students of every batch: their attendance rows name who saved each register.
+List<String> registerSample(List<DbRow> enrollments, {int perBatch = 2}) {
+  final picked = <String, List<String>>{};
+  for (final e in enrollments) {
+    final b = e['batch_id'], s = e['student_id'];
+    if (b is! String || s is! String) continue;
+    final l = picked[b] ??= [];
+    if (l.length < perBatch && !l.contains(s)) l.add(s);
   }
-  return out;
+  return {for (final l in picked.values) ...l}.toList();
+}
+
+/// Registers {batch_id, date} of the period from batch_attendance_summary (one row per batch per day instead
+/// of one per student) plus a light sample of attendance rows for marked_by. null = view not available.
+// ponytail: marked_by comes from two sample students per batch; a register where neither was marked is not
+// credited to a tutor (registers/compliance stay exact). A grouped RPC is the upgrade if that matters.
+Future<({List<DbRow> registers, List<DbRow> savers})?> _registers(String start, String today, List<DbRow> enrollments) async {
+  final List<DbRow> registers;
+  try {
+    registers = await selectAll((f, t) => supabase.from('batch_attendance_summary').select('batch_id, date').gte('date', start).lte('date', today).order('batch_id').order('date').range(f, t), cap: 50000);
+  } catch (_) {
+    return null;
+  }
+  final sample = registerSample(enrollments);
+  final savers = <DbRow>[];
+  for (final ids in idChunks(sample)) {
+    savers.addAll(await selectAll((f, t) => supabase.from('attendance').select('batch_id, date, marked_by, created_at').inFilter('student_id', ids).gte('date', start).lte('date', today).order('id').range(f, t), cap: 50000));
+  }
+  return (registers: registers, savers: savers);
 }
 
 String? _embeddedBatch(DbRow r) {
@@ -438,8 +468,7 @@ Future<List<TutorScore>> loadScorecard(int days) async {
     supabase.from('profiles').select('id, full_name, email, phone, is_active').eq('role', 'tutor').order('full_name').order('id').limit(500),
     supabase.from('batch_tutors').select('batch_id, tutor_id').limit(5000),
     batches(),
-    _allPages((f, t) => supabase.from('enrollments').select('batch_id, student_id').eq('is_active', true).order('id').range(f, t)),
-    _allPages((f, t) => supabase.from('attendance').select('batch_id, date, marked_by, created_at').gte('date', start).lte('date', today).order('id').range(f, t), cap: 30000),
+    selectAll((f, t) => supabase.from('enrollments').select('batch_id, student_id').eq('is_active', true).order('id').range(f, t), cap: 50000),
   ]);
   final optional = Future.wait([
     _optional(supabase.from('attendance_checkins').select('tutor_id, source').gte('checkin_date', start).lte('checkin_date', today).inFilter('source', ['save', 'manual']).limit(5000)),
@@ -458,7 +487,11 @@ Future<List<TutorScore>> loadScorecard(int days) async {
     // Embedded marks: one request, no exam-id list to chunk.
     _optional(supabase.from('exams').select('batch_id, total_marks, marks(score)').gte('exam_date', start).lte('exam_date', today).limit(1000)),
   ]);
-  final [tutors, links, batchRows, enrollments, attendance] = await required;
+  final [tutors, links, batchRows, enrollments] = await required;
+  // Was every attendance row of the period (30k+ on a 90-day view): now registers + a small marked_by sample.
+  final reg = await _registers(start, today, enrollments);
+  final attendance = reg?.savers ??
+      await selectAll((f, t) => supabase.from('attendance').select('batch_id, date, marked_by, created_at').gte('date', start).lte('date', today).order('id').range(f, t), cap: 50000);
   final [checkins, hw, tp, ex, qz, hwPending, tsPending, hwGraded, tsGraded, mkGraded, replies, doubts, exams] = await optional;
 
   List<DbRow> rows(List<DbRow>? r) => r ?? const [];
@@ -468,6 +501,7 @@ Future<List<TutorScore>> loadScorecard(int days) async {
     batches: batchRows,
     enrollments: enrollments,
     attendance: attendance,
+    registers: reg?.registers,
     checkins: checkins,
     replies: replies,
     doubts: doubts,
@@ -536,8 +570,11 @@ class AdminTutorActivityScreen extends HookConsumerWidget {
       final batches = {for (final t in all) for (final b in t.batches) b.id: b};
       final due = batches.values.fold(0, (a, b) => a + b.due);
       final marked = batches.values.fold(0, (a, b) => a + b.marked);
+      final active = all.where((t) => t.active);
       return (
-        working: all.where((t) => t.lastActive != null).length,
+        // Deactivated tutors can neither work nor be expected to: out of both sides of the ratio.
+        working: active.where((t) => t.lastActive != null).length,
+        activeTotal: active.length,
         compliance: due == 0 ? null : marked / due * 100,
         toGrade: batches.values.fold(0, (a, b) => a + b.toGrade),
         open: batches.values.fold(0, (a, b) => a + b.openDoubts),
@@ -588,10 +625,28 @@ class AdminTutorActivityScreen extends HookConsumerWidget {
       if (s != null) {
         slivers
           ..add(box(StatGrid(children: [
-            StatTile(label: 'Tutors active', value: '${s.working}/${all.length}', sub: 'Saved a register or graded', color: Palette.emerald[600]),
-            StatTile(label: 'Registers on time', value: _pct(s.compliance), sub: 'Class days marked', color: Palette.blue[600]),
-            StatTile(label: 'Waiting to be graded', value: s.toGrade, sub: 'Homework and tests', color: Palette.amber[600]),
-            StatTile(label: 'Doubts still open', value: s.open, sub: 'In all batches', color: Palette.teal[600]),
+            StatTile(
+              label: 'Tutors active',
+              value: '${s.working}/${s.activeTotal}',
+              sub: 'Saved a register or graded',
+              color: Palette.emerald[600],
+              onTap: () => showTutorBatchSheet(context, title: 'Idle tutors', subtitle: 'No register or grading in the last ${days.value} days', entries: idleTutorEntries(all), days: days.value, empty: 'Every active tutor saved a register or graded work.'),
+            ),
+            StatTile(
+              label: 'Registers on time',
+              value: _pct(s.compliance),
+              sub: 'Class days marked',
+              color: Palette.blue[600],
+              onTap: () => showTutorBatchSheet(context, title: 'Missed registers', subtitle: 'Class days with no register, last ${days.value} days', entries: batchEntries(all, (b) => b.missed, 'missed'), days: days.value),
+            ),
+            StatTile(
+              label: 'Waiting to be graded',
+              value: s.toGrade,
+              sub: 'Homework and tests',
+              color: Palette.amber[600],
+              onTap: () => showTutorBatchSheet(context, title: 'Waiting to be graded', subtitle: 'Submissions without a grade, by batch', entries: batchEntries(all, (b) => b.toGrade, 'to grade'), days: days.value),
+            ),
+            StatTile(label: 'Doubts still open', value: s.open, sub: 'Open the Doubt Desk', color: Palette.teal[600], onTap: () => context.push('/admin/doubts')),
           ])))
           ..add(gap)
           ..add(box(AppText(
@@ -777,6 +832,56 @@ class TutorScoreCard extends ConsumerWidget {
     );
   }
 }
+
+typedef TutorBatchEntry = ({String title, String subtitle, int count, String unit, TutorScore? tutor});
+
+/// One entry per batch with [count] > 0 (a batch shared by two tutors lists both), biggest first.
+List<TutorBatchEntry> batchEntries(List<TutorScore> all, int Function(BatchScore b) count, String unit) {
+  final byBatch = <String, ({BatchScore batch, List<TutorScore> tutors})>{};
+  for (final t in all) {
+    for (final b in t.batches) {
+      if (count(b) <= 0) continue;
+      (byBatch[b.id] ??= (batch: b, tutors: [])).tutors.add(t);
+    }
+  }
+  final out = [
+    for (final e in byBatch.values) (title: e.batch.name, subtitle: e.tutors.map((t) => t.name).join(', '), count: count(e.batch), unit: unit, tutor: e.tutors.length == 1 ? e.tutors.first : null),
+  ]..sort((a, b) => b.count.compareTo(a.count));
+  return out;
+}
+
+/// Active tutors with no register saved and nothing graded in the period.
+List<TutorBatchEntry> idleTutorEntries(List<TutorScore> all) => [
+      for (final t in all)
+        if (t.active && t.lastActive == null) (title: t.name, subtitle: '${t.batches.length} batch${t.batches.length == 1 ? '' : 'es'} · ${t.students} students', count: t.batches.length, unit: 'batches', tutor: t),
+    ];
+
+/// Drill-down behind a summary tile; a row with one tutor opens that tutor's scorecard.
+Future<void> showTutorBatchSheet(BuildContext context, {required String title, required String subtitle, required List<TutorBatchEntry> entries, required int days, String empty = 'Every batch is up to date for this period.'}) => showAppSheet<void>(
+      context,
+      title: title,
+      subtitle: subtitle,
+      builder: (sheet) => entries.isEmpty
+          ? EmptyState(title: 'Nothing to follow up', description: empty)
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: Spacing.sm,
+              children: [
+                for (final e in entries)
+                  ListRow(
+                    title: e.title,
+                    subtitle: e.subtitle.isEmpty ? null : e.subtitle,
+                    right: AppBadge(label: '${e.count} ${e.unit}', tone: BadgeTone.warning),
+                    onTap: e.tutor == null
+                        ? null
+                        : () {
+                            Navigator.of(sheet).pop();
+                            showTutorScoreSheet(context, e.tutor!, days);
+                          },
+                  ),
+              ],
+            ),
+    );
 
 Future<void> showTutorScoreSheet(BuildContext context, TutorScore t, int days) =>
     showAppSheet<void>(context, title: t.name, subtitle: 'Last $days days', builder: (_) => TutorScoreDetails(tutor: t));

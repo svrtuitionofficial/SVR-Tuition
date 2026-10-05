@@ -47,7 +47,9 @@ class _StudentLite {
       );
   _Row toJson() => {'id': id, 'full_name': fullName, 'email': email, 'phone': phone, 'father_phone': fatherPhone, 'mother_phone': motherPhone};
   String get displayName => (fullName ?? '').isNotEmpty ? fullName! : email;
-  String? get contactPhone => _first([phone, fatherPhone, motherPhone]);
+  /// Fee reminders go to the family: father, then mother, then the student's own number.
+  String? get parentPhone => _first([fatherPhone, motherPhone]);
+  String? get contactPhone => parentPhone ?? _first([phone]);
 }
 
 String? _first(List<String?> v) => v.where((s) => s != null && s.isNotEmpty).firstOrNull;
@@ -160,7 +162,7 @@ class TutorFeesScreen extends HookConsumerWidget {
     Future<void> review(Payment p) async {
       final name = studentMap[p.studentId]?.displayName ?? 'Student';
       if ((p.proofUrl ?? '').isNotEmpty) {
-        await showProofPreviewSheet(context, url: p.proofUrl!, studentName: name, amount: p.amount, payment: p, verify: decide);
+        await showProofPreviewSheet(context, studentName: name, payment: p, verify: decide);
         return;
       }
       final utr = (p.transactionId ?? '').isNotEmpty ? ' (UTR ${p.transactionId})' : '';
@@ -209,7 +211,11 @@ class TutorFeesScreen extends HookConsumerWidget {
     }, [studentId, studentMap]);
 
     Future<void> remind(_StudentLite s) async {
-      final ok = await openWhatsApp(s.contactPhone, 'Hi ${s.fullName ?? ''}, gentle reminder from SVR Tuition: the fee for ${monthNames[curMonth - 1]} $curYear is pending. Please pay by cash or GPay at the next class. Thank you!');
+      final month = '${monthNames[curMonth - 1]} $curYear';
+      final text = s.parentPhone != null
+          ? 'Dear Parent, gentle reminder from SVR Tuition: the fee for ${s.displayName} for $month is pending. Please pay by cash or GPay at the next class. Thank you!'
+          : 'Hi ${s.fullName ?? ''}, gentle reminder from SVR Tuition: the fee for $month is pending. Please pay by cash or GPay at the next class. Thank you!';
+      final ok = await openWhatsApp(s.contactPhone, text);
       if (!ok) toast.error('No phone number on this profile');
     }
 

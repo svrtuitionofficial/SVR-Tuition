@@ -14,7 +14,9 @@ import '../../lib/date_utils.dart';
 import '../../lib/device_profile.dart';
 import '../../models/models.dart' hide formatTimeRange;
 import '../../navigation/router.dart';
+import '../../components/feature_shortcuts.dart';
 import '../../theme/theme.dart';
+import '../learning/dashboard_cards.dart' show StudentProgressCard;
 import '../../ui/ui.dart';
 import 'homework/homework_shared.dart' show AmbientOrb, getSubjectTheme, isHomeworkOverdue, isHomeworkPending;
 
@@ -640,6 +642,14 @@ class StudentDashboardScreen extends HookConsumerWidget {
               delay: 120,
               child: TodayTuitionScheduleWidget(timing: d.timing, role: UserRole.student, onManage: () => context.push('/student/calendar')),
             ),
+            const StudentProgressCard(),
+            FeatureShortcuts(title: 'Study smarter', items: [
+              (label: 'Live Classes', sub: 'Join live & recordings', icon: LucideIcons.video, color: Palette.rose[500]!, path: '/student/live'),
+              (label: 'Mock Tests', sub: 'Timed, with rank', icon: LucideIcons.timer, color: Palette.cyan[600]!, path: '/student/mock-tests'),
+              (label: 'AI Answer Check', sub: 'Photo your answer', icon: LucideIcons.sparkles, color: Palette.violet[600]!, path: '/student/ai-feedback'),
+              (label: 'My Progress', sub: 'Strengths & weak chapters', icon: LucideIcons.chartLine, color: Palette.indigo[600]!, path: '/student/insights'),
+              (label: 'Streak & Rewards', sub: 'Points & rewards store', icon: LucideIcons.flame, color: Palette.amber[600]!, path: '/student/rewards'),
+            ]),
 
             // Quick actions with 6 comprehensive shortcuts
             Reveal(

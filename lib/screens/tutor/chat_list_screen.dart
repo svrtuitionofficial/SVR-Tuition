@@ -3,6 +3,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:intl/intl.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 
@@ -21,12 +22,49 @@ class _StudentLite {
   final String? fullName;
   final String email;
   final String role;
-  const _StudentLite({required this.id, this.fullName, required this.email, required this.role});
+  /// Newest message either way (preview), its time, whether the tutor sent it, and unread messages from the student.
+  final String? lastText;
+  final String? lastAt;
+  final bool lastIsMe;
+  final int unread;
+  const _StudentLite({required this.id, this.fullName, required this.email, required this.role, this.lastText, this.lastAt, this.lastIsMe = false, this.unread = 0});
 
-  factory _StudentLite.fromJson(Map<String, dynamic> j) =>
-      _StudentLite(id: (j['id'] as String?) ?? '', fullName: j['full_name'] as String?, email: (j['email'] as String?) ?? '', role: (j['role'] as String?) ?? '');
+  _StudentLite withChat({String? lastText, String? lastAt, bool lastIsMe = false, int unread = 0}) =>
+      _StudentLite(id: id, fullName: fullName, email: email, role: role, lastText: lastText, lastAt: lastAt, lastIsMe: lastIsMe, unread: unread);
 
-  Map<String, dynamic> toJson() => {'id': id, 'full_name': fullName, 'email': email, 'role': role};
+  factory _StudentLite.fromJson(Map<String, dynamic> j) => _StudentLite(
+        id: (j['id'] as String?) ?? '',
+        fullName: j['full_name'] as String?,
+        email: (j['email'] as String?) ?? '',
+        role: (j['role'] as String?) ?? '',
+        lastText: j['last_text'] as String?,
+        lastAt: j['last_at'] as String?,
+        lastIsMe: j['last_is_me'] == true,
+        unread: (j['unread'] as num?)?.toInt() ?? 0,
+      );
+
+  Map<String, dynamic> toJson() => {'id': id, 'full_name': fullName, 'email': email, 'role': role, 'last_text': lastText, 'last_at': lastAt, 'last_is_me': lastIsMe, 'unread': unread};
+}
+
+int _ms(String? iso) => iso == null ? 0 : (DateTime.tryParse(iso)?.millisecondsSinceEpoch ?? 0);
+
+String _chatTime(String iso) {
+  final d = DateTime.tryParse(iso)?.toLocal();
+  if (d == null) return '';
+  final now = DateTime.now();
+  bool same(DateTime a, DateTime b) => a.year == b.year && a.month == b.month && a.day == b.day;
+  if (same(d, now)) return DateFormat('h:mm a').format(d).toLowerCase();
+  if (same(d, now.subtract(const Duration(days: 1)))) return 'Yesterday';
+  return DateFormat('d MMM').format(d);
+}
+
+/// Unread first, then most recent conversation, then students never messaged (A–Z). Same order as the student side.
+int compareChats(({int unread, String? lastAt, String name}) a, ({int unread, String? lastAt, String name}) b) {
+  if (b.unread != a.unread) return b.unread - a.unread;
+  if (a.lastAt != null && b.lastAt != null) return _ms(b.lastAt) - _ms(a.lastAt);
+  if (a.lastAt != null) return -1;
+  if (b.lastAt != null) return 1;
+  return a.name.toLowerCase().compareTo(b.name.toLowerCase());
 }
 
 class TutorChatListScreen extends HookConsumerWidget {
@@ -61,9 +99,44 @@ class TutorChatListScreen extends HookConsumerWidget {
             .inFilter('id', enrollments.map((e) => e['student_id'] as String).toSet().toList())
             .eq('is_active', true)
             .order('full_name', ascending: true);
-        return profiles.map(_StudentLite.fromJson).toList();
+        var students = profiles.map(_StudentLite.fromJson).toList();
+        try {
+          // Same queries as the student chat list: newest 500 messages for previews, plus every unread row sent to
+          // me (sender ids only) so the badge is right even when a batch broadcast fills the newest 500.
+          final res = await Future.wait([
+            supabase.from('messages').select('sender_id, receiver_id, text, attachment_name, created_at').or('sender_id.eq.$uid,receiver_id.eq.$uid').order('created_at', ascending: false).limit(500),
+            supabase.from('messages').select('sender_id').eq('receiver_id', uid).eq('is_read', false).limit(1000),
+          ]);
+          final last = <String, Map<String, dynamic>>{};
+          for (final m in res[0]) {
+            final other = m['sender_id'] == uid ? m['receiver_id'] : m['sender_id'];
+            if (other is String) last.putIfAbsent(other, () => m);
+          }
+          final unread = <String, int>{};
+          for (final m in res[1]) {
+            final id = (m['sender_id'] ?? '').toString();
+            unread[id] = (unread[id] ?? 0) + 1;
+          }
+          students = [
+            for (final s in students)
+              () {
+                final m = last[s.id];
+                final text = (m?['text'] as String?)?.trim();
+                final attachment = m?['attachment_name'] as String?;
+                return s.withChat(
+                  lastText: m == null ? null : (text != null && text.isNotEmpty ? text.split('\n').first : (attachment != null ? '📎 $attachment' : 'Message deleted')),
+                  lastAt: m?['created_at'] as String?,
+                  lastIsMe: m != null && m['sender_id'] == uid,
+                  unread: unread[s.id] ?? 0,
+                );
+              }(),
+          ]..sort((a, b) => compareChats((unread: a.unread, lastAt: a.lastAt, name: a.fullName ?? a.email), (unread: b.unread, lastAt: b.lastAt, name: b.fullName ?? b.email)));
+        } catch (_) {
+          // Previews are a bonus: the roster still lists every student (A–Z) if messages cannot be read.
+        }
+        return students;
       },
-      cacheKey: 'tutor-chat-students:$uid',
+      cacheKey: 'tutor-chat-students-v2:$uid',
       keys: [uid],
       encode: (list) => [for (final s in list) s.toJson()],
       decode: (j) => [for (final s in (j as List)) _StudentLite.fromJson(Map<String, dynamic>.from(s as Map))],
@@ -172,7 +245,18 @@ class TutorChatListScreen extends HookConsumerWidget {
             return ListRow(
               key: ValueKey(item.id),
               title: item.fullName ?? 'Student',
-              subtitle: item.email,
+              subtitle: item.lastText == null ? item.email : '${item.lastIsMe ? 'You: ' : ''}${item.lastText}',
+              badge: item.lastAt == null && item.unread == 0
+                  ? null
+                  : Wrap(
+                      spacing: Spacing.sm,
+                      runSpacing: 2,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        if (item.lastAt != null) AppText(_chatTime(item.lastAt!), variant: TextVariant.small, tone: item.unread > 0 ? TextTone.primary : TextTone.muted),
+                        if (item.unread > 0) AppBadge(label: '${item.unread > 99 ? '99+' : item.unread} unread', tone: BadgeTone.primary),
+                      ],
+                    ),
               left: Avatar(name: item.fullName ?? 'Student', email: item.email, size: 40),
               right: AppIconButton(
                 label: 'Overview of ${item.fullName ?? 'student'}',

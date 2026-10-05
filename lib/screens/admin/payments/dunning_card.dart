@@ -34,9 +34,20 @@ class Dunning {
       lastRunDate: m['lastRunDate'] as String?,
     );
   }
-  Map<String, dynamic> toJson() => {'enabled': enabled, 'beforeDue': beforeDue, 'dueDay': dueDay, 'overdueWeekly': overdueWeekly, if (lastRunDate != null) 'lastRunDate': lastRunDate};
-  Dunning patch(Map<String, bool> p) =>
-      Dunning(enabled: p['enabled'] ?? enabled, beforeDue: p['beforeDue'] ?? beforeDue, dueDay: p['dueDay'] ?? dueDay, overdueWeekly: p['overdueWeekly'] ?? overdueWeekly, lastRunDate: lastRunDate);
+  Map<String, dynamic> toJson() => {
+    'enabled': enabled,
+    'beforeDue': beforeDue,
+    'dueDay': dueDay,
+    'overdueWeekly': overdueWeekly,
+    if (lastRunDate != null) 'lastRunDate': lastRunDate,
+  };
+  Dunning patch(Map<String, bool> p) => Dunning(
+    enabled: p['enabled'] ?? enabled,
+    beforeDue: p['beforeDue'] ?? beforeDue,
+    dueDay: p['dueDay'] ?? dueDay,
+    overdueWeekly: p['overdueWeekly'] ?? overdueWeekly,
+    lastRunDate: lastRunDate,
+  );
   bool stage(String key) => switch (key) {
     'beforeDue' => beforeDue,
     'dueDay' => dueDay,
@@ -44,7 +55,11 @@ class Dunning {
   };
 }
 
-const _stages = [(key: 'beforeDue', label: '3 days before the due date'), (key: 'dueDay', label: 'On the due date'), (key: 'overdueWeekly', label: 'Every 7 days while overdue')];
+const _stages = [
+  (key: 'beforeDue', label: '3 days before the due date'),
+  (key: 'dueDay', label: 'On the due date'),
+  (key: 'overdueWeekly', label: 'Every 7 days while overdue'),
+];
 
 /// Hook for the screen: `chat_settings.fee_dunning` with the RN cache key.
 AsyncData<Dunning> useDunning() => useAsyncData<Dunning>(
@@ -74,7 +89,9 @@ String dunningSummary(Map<String, dynamic> r) {
 
 /// Summary + whether it worked, for a `runPaymentReminderDispatch` response (POST /api/admin/payments/reminders).
 ({String text, bool ok}) reminderSummary(Map<String, dynamic> r) {
-  if (r['skipped'] == true) return (text: (r['reason'] as String?)?.isNotEmpty == true ? r['reason'] as String : 'No unpaid students found for reminders', ok: true);
+  if (r['skipped'] == true) {
+    return (text: (r['reason'] as String?)?.isNotEmpty == true ? r['reason'] as String : 'No unpaid students found for reminders', ok: true);
+  }
   final sent = _n(r['sentEmails']), marked = _n(r['remindersMarked']), failed = _n(r['failedEmails']);
   if (sent <= 0) {
     final failures = r['failures'];
@@ -86,18 +103,25 @@ String dunningSummary(Map<String, dynamic> r) {
   return (text: '$sent email(s) sent for $marked unpaid record(s).$more', ok: true);
 }
 
-/// Confirm, then POST /api/admin/payments/reminders. Returns the summary shown (null when cancelled / failed).
+/// One reminder-email run at a time across the whole app (header icon + dunning card): a double tap or both buttons
+/// used to send every family two emails.
+bool _emailRunInFlight = false;
+
+/// Confirm, then POST /api/admin/payments/reminders. Returns the summary shown (null when cancelled / failed / busy).
 Future<String?> sendReminderEmails(BuildContext context, ToastApi toast) async {
-  if (!await confirm(
-    context,
-    'Email a fee reminder now to every student (and linked parent) with an unpaid fee this month, even if they were already reminded?',
-    title: 'Send reminder emails',
-    confirmLabel: 'Send now',
-  )) {
-    return null;
-  }
+  if (_emailRunInFlight) return null;
+  _emailRunInFlight = true;
   try {
-    final r = await api<Map<String, dynamic>?>('/api/admin/payments/reminders', method: 'POST') ?? const {};
+    if (!await confirm(
+      context,
+      'Email a fee reminder now to every active student (and linked parent) whose fee for this month is unpaid — even if they were already reminded. Gmail sends about one email a second, so a large centre can take a minute.',
+      title: 'Send reminder emails',
+      confirmLabel: 'Send now',
+    )) {
+      return null;
+    }
+    // The server mails sequentially (up to 60 s): allow it to finish instead of failing at 30 s and inviting a resend.
+    final r = await api<Map<String, dynamic>?>('/api/admin/payments/reminders', method: 'POST', timeout: const Duration(seconds: 75)) ?? const {};
     final s = reminderSummary(r);
     if (s.ok) {
       haptics.successPattern();
@@ -107,17 +131,25 @@ Future<String?> sendReminderEmails(BuildContext context, ToastApi toast) async {
     }
     return s.text;
   } catch (err) {
-    toast.error(err is ApiError && err.message.isNotEmpty ? err.message : 'Failed to send payment reminders');
+    final timedOut = isNetworkError(err) && err is! ApiError;
+    toast.error(
+      timedOut ? 'Still sending on the server' : (err is ApiError && err.message.isNotEmpty ? err.message : 'Failed to send payment reminders'),
+      timedOut ? 'Do not resend yet — check again in a few minutes.' : null,
+    );
     return null;
+  } finally {
+    _emailRunInFlight = false;
   }
 }
 
 /// "Automatic Fee Reminders": schedule, stage toggles, run-now actions and who is overdue right now.
 class DunningCard extends HookConsumerWidget {
   final AsyncData<Dunning> dun;
+
   /// Overdue ageing from the payments the screen already holds (finance_math `ageOverdue`); null hides the preview.
   final List<AgeBucket>? ageing;
   final String Function(String studentId)? nameOf;
+
   /// Opens the transactions list filtered to one ageing bucket.
   final void Function(int bucket)? onOpenBucket;
   const DunningCard({super.key, required this.dun, this.ageing, this.nameOf, this.onOpenBucket});
@@ -127,6 +159,8 @@ class DunningCard extends HookConsumerWidget {
     final c = ref.watch(colorsProvider);
     final toast = ref.read(toastProvider);
     final running = useState<String?>(null); // 'dunning' | 'emails'
+    // Synchronous lock: two taps inside one frame both saw running == null and sent twice.
+    final lock = useRef(false);
     final result = useState<({String title, String text})?>(null);
     final openBucket = useState<int?>(null);
     final d = dun.data;
@@ -139,7 +173,11 @@ class DunningCard extends HookConsumerWidget {
       dun.setData((_) => next);
       haptics.selection();
       try {
-        await supabase.from('chat_settings').upsert({'setting_key': dunningKey, 'setting_value': next.toJson(), 'updated_at': DateTime.now().toUtc().toIso8601String()}, onConflict: 'setting_key');
+        await supabase.from('chat_settings').upsert({
+          'setting_key': dunningKey,
+          'setting_value': next.toJson(),
+          'updated_at': DateTime.now().toUtc().toIso8601String(),
+        }, onConflict: 'setting_key');
       } catch (e) {
         dun.setData((_) => prev);
         toast.error('Could not save reminder settings', errorMessage(e));
@@ -147,32 +185,44 @@ class DunningCard extends HookConsumerWidget {
     }
 
     Future<void> runDunning() async {
-      if (!await confirm(
-        context,
-        'Send fee reminders now to every student whose fee is due within 3 days or overdue? Linked parents are included.',
-        title: 'Run dunning now',
-        confirmLabel: 'Send now',
-      )) {
-        return;
-      }
-      running.value = 'dunning';
+      if (lock.value) return;
+      lock.value = true;
       try {
-        final r = await api<Map<String, dynamic>?>('/api/admin/engagement', body: {'job': 'dunning'}) ?? const {};
+        if (!await confirm(
+          context,
+          'Send a push + in-app fee reminder now to every student with a pending fee that is due within 3 days or already overdue, and to their linked parents. '
+          'Months with no pending fee entry are not included — use the WhatsApp reminder in the dues ledger for those.',
+          title: 'Run dunning now',
+          confirmLabel: 'Send now',
+        )) {
+          return;
+        }
+        if (!context.mounted) return;
+        running.value = 'dunning';
+        final r = await api<Map<String, dynamic>?>('/api/admin/engagement', body: {'job': 'dunning'}, timeout: const Duration(seconds: 75)) ?? const {};
         if (r['success'] == false) throw ApiError(500, (r['error'] as String?) ?? 'Failed to send fee reminders');
         final text = dunningSummary(r);
         if (context.mounted) result.value = (title: 'Dunning run', text: text);
         haptics.successPattern();
         toast.success('Fee reminders sent', text.split('\n').first);
       } catch (err) {
-        toast.error(err is ApiError && err.message.isNotEmpty ? err.message : 'Failed to send fee reminders');
+        final timedOut = isNetworkError(err) && err is! ApiError;
+        toast.error(
+          timedOut ? 'Still sending on the server' : (err is ApiError && err.message.isNotEmpty ? err.message : 'Failed to send fee reminders'),
+          timedOut ? 'Families already reminded today are skipped, so it is safe to check again later.' : null,
+        );
       } finally {
+        lock.value = false;
         if (context.mounted) running.value = null;
       }
     }
 
     Future<void> runEmails() async {
+      if (lock.value) return;
+      lock.value = true;
       running.value = 'emails';
       final text = await sendReminderEmails(context, toast);
+      lock.value = false;
       if (!context.mounted) return;
       running.value = null;
       if (text != null) result.value = (title: 'Reminder emails', text: text);
@@ -182,7 +232,10 @@ class DunningCard extends HookConsumerWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       spacing: Spacing.sm,
       children: [
-        Padding(padding: const EdgeInsets.only(top: 2), child: Icon(icon, size: 16, color: c.mutedForeground)),
+        Padding(
+          padding: const EdgeInsets.only(top: 2),
+          child: Icon(icon, size: 16, color: c.mutedForeground),
+        ),
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -228,7 +281,9 @@ class DunningCard extends HookConsumerWidget {
             Row(
               spacing: Spacing.sm,
               children: [
-                Expanded(child: AppText(st.label, variant: TextVariant.caption, tone: d?.enabled == true ? TextTone.defaultTone : TextTone.muted)),
+                Expanded(
+                  child: AppText(st.label, variant: TextVariant.caption, tone: d?.enabled == true ? TextTone.defaultTone : TextTone.muted),
+                ),
                 Semantics(
                   label: st.label,
                   child: Switch.adaptive(value: d?.stage(st.key) ?? false, onChanged: d?.enabled != true ? null : (v) => save({st.key: v})),
@@ -236,7 +291,11 @@ class DunningCard extends HookConsumerWidget {
               ],
             ),
           if (dun.error != null && d == null) const AppText('Could not load reminder settings.', variant: TextVariant.small, tone: TextTone.destructive),
-          AppText(d?.lastRunDate != null ? 'Last automatic dunning run: ${d!.lastRunDate}' : 'Automatic dunning has not run yet', variant: TextVariant.small, tone: TextTone.muted),
+          AppText(
+            d?.lastRunDate != null ? 'Last automatic dunning run: ${d!.lastRunDate}' : 'Automatic dunning has not run yet',
+            variant: TextVariant.small,
+            tone: TextTone.muted,
+          ),
           Wrap(
             spacing: Spacing.sm,
             runSpacing: Spacing.sm,

@@ -7,6 +7,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../auth/auth_provider.dart';
 import '../../components/auth/delete_account_dialog.dart';
+import '../../components/support/report_problem_sheet.dart';
 import '../../core/retry.dart';
 import '../../core/storage.dart';
 import '../../core/supabase.dart';
@@ -402,6 +403,12 @@ class ProfileScreen extends HookConsumerWidget {
                 children: [
                   const AppText('Account', variant: TextVariant.subheading),
                   AppText('${profile?.email} · ${role?.name}', variant: TextVariant.caption, tone: TextTone.muted),
+                  AppButton(
+                    title: 'Report a problem',
+                    variant: ButtonVariant.outline,
+                    onPressed: () => showReportProblem(context),
+                    icon: Icon(LucideIcons.messageSquareWarning, size: 16, color: c.foreground),
+                  ),
                   AppButton(title: 'Sign Out', variant: ButtonVariant.secondary, onPressed: auth.signOut, icon: Icon(LucideIcons.logOut, size: 16, color: c.secondaryForeground)),
                   if (role != UserRole.admin)
                     Align(

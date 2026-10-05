@@ -3,17 +3,22 @@ import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 
 import '../../auth/auth_provider.dart';
 import '../../components/timings/daily_timings_workspace.dart' show DashedBox;
 import '../../core/api.dart';
 import '../../core/storage.dart';
 import '../../core/supabase.dart';
+import '../../hooks/use_async_data.dart';
 import '../../hooks/use_online.dart';
 import '../../hooks/use_row_cache.dart';
 import '../../hooks/use_windowed.dart';
 import '../../lib/date_utils.dart' show getTodayIST;
+import '../../lib/confirm.dart';
 import '../../lib/haptics.dart';
+import '../../lib/holidays.dart' show Holiday, holidayOn;
+import '../../lib/pool.dart';
 import '../../lib/offline_queue.dart';
 import '../../lib/whatsapp.dart';
 import '../../models/batch.dart';
@@ -32,17 +37,49 @@ class AttendanceStudent {
   final String email;
   final AttendanceStatus status;
   final String? phone;
-  const AttendanceStudent({required this.id, required this.fullName, required this.email, required this.status, this.phone});
-  AttendanceStudent withStatus(AttendanceStatus s) => AttendanceStudent(id: id, fullName: fullName, email: email, status: s, phone: phone);
+  /// Minutes late (1..600). Kept while toggling status so Late → Present → Late restores it; only sent for 'late'.
+  final int? lateMinutes;
+  const AttendanceStudent({required this.id, required this.fullName, required this.email, required this.status, this.phone, this.lateMinutes});
+  AttendanceStudent withStatus(AttendanceStatus s) => AttendanceStudent(id: id, fullName: fullName, email: email, status: s, phone: phone, lateMinutes: lateMinutes);
+  AttendanceStudent withLate(int? minutes) => AttendanceStudent(id: id, fullName: fullName, email: email, status: AttendanceStatus.late, phone: phone, lateMinutes: minutes);
+  /// What the server stores: late minutes only on a 'late' row.
+  int? get effectiveLate => status == AttendanceStatus.late ? lateMinutes : null;
   String get displayName => (fullName ?? '').isNotEmpty ? fullName! : email;
-  Map<String, dynamic> toJson() => {'id': id, 'full_name': fullName, 'email': email, 'status': status.name, 'phone': phone};
+  Map<String, dynamic> toJson() => {'id': id, 'full_name': fullName, 'email': email, 'status': status.name, 'phone': phone, 'late_minutes': lateMinutes};
   factory AttendanceStudent.fromJson(Map<String, dynamic> j) => AttendanceStudent(
     id: (j['id'] ?? '').toString(),
     fullName: j['full_name'] as String?,
     email: (j['email'] ?? '').toString(),
     status: AttendanceStatus.parse(j['status'] as String?) ?? AttendanceStatus.absent,
     phone: j['phone'] as String?,
+    lateMinutes: (j['late_minutes'] as num?)?.toInt(),
   );
+}
+
+/// Save-sheet entry: `lateMinutes` echoes the stored value back (omitting it wipes late_minutes and re-fires the
+/// late alert). Notes are omitted on purpose: the route keeps the stored note when none is sent.
+Map<String, Object?> attendanceEntry(AttendanceStudent s) => {
+  'studentId': s.id,
+  'status': s.status.name,
+  if (s.effectiveLate != null) 'lateMinutes': s.effectiveLate,
+};
+
+/// Students the tutor has not marked yet (no saved row for the day, not tapped this session) and who are not
+/// already present — "Mark remaining present" never overrides a deliberate or saved Absent/Late.
+List<String> remainingUnmarked(List<AttendanceStudent> students, Set<String> savedIds, Set<String> touchedIds) => [
+  for (final s in students)
+    if (s.status != AttendanceStatus.present && !savedIds.contains(s.id) && !touchedIds.contains(s.id)) s.id,
+];
+
+/// Present-or-late share per student from attendance rows (`{student_id, status}`), rounded percent.
+Map<String, int> monthlyAttendancePct(List<Map<String, dynamic>> rows) {
+  final total = <String, int>{}, present = <String, int>{};
+  for (final r in rows) {
+    final id = (r['student_id'] ?? '').toString();
+    total[id] = (total[id] ?? 0) + 1;
+    if (r['status'] != 'absent') present[id] = (present[id] ?? 0) + 1;
+  }
+  return {for (final e in total.entries) e.key: ((present[e.key] ?? 0) / e.value * 100).round()};
 }
 
 const _cacheTtl = Duration(minutes: 20);
@@ -112,6 +149,10 @@ class TutorAttendanceScreen extends HookConsumerWidget {
     final syncFailure = useState(false);
     // Rows already on the server for this batch+date. Zero rows + untouched roster = an all-absent day that was never saved.
     final serverRows = useState(0);
+    // Late minutes as loaded/saved (unsaved detection), ids with a saved row today, ids the tutor tapped this session.
+    final initialLateByStudent = useState<Map<String, int?>>(const {});
+    final savedIds = useState<Set<String>>(const {});
+    final touchedIds = useState<Set<String>>(const {});
     final loading = useState(true);
     final saving = useState(false);
     // Dashboard "Quick mark": pre-set everyone present once, tutor only unticks absentees.
@@ -162,19 +203,22 @@ class TutorAttendanceScreen extends HookConsumerWidget {
     void resetRoster(List<AttendanceStudent> list, Map<String, AttendanceStatus> map, String? savedAt) {
       students.value = list;
       initialStatusByStudent.value = map;
+      initialLateByStudent.value = {for (final s in list) s.id: s.effectiveLate};
+      touchedIds.value = const {};
       selectedStudentIds.value = const [];
       searchQuery.value = '';
       statusFilter.value = null;
       lastSavedAt.value = savedAt;
     }
 
-    Future<void> writeCache(String key, List<AttendanceStudent> list, Map<String, AttendanceStatus> map, String? savedAt, int rows, {bool pending = false}) => Storage.setJSON(key, {
+    Future<void> writeCache(String key, List<AttendanceStudent> list, Map<String, AttendanceStatus> map, String? savedAt, int rows, {bool pending = false, Iterable<String> saved = const []}) => Storage.setJSON(key, {
       'at': DateTime.now().millisecondsSinceEpoch,
       'value': {
         'students': list.map((s) => s.toJson()).toList(),
         'initialStatusByStudent': map.map((k, v) => MapEntry(k, v.name)),
         'savedAt': savedAt,
         'serverRows': rows,
+        'savedIds': saved.toList(),
         'pending': pending,
       },
     });
@@ -191,17 +235,27 @@ class TutorAttendanceScreen extends HookConsumerWidget {
         presetApplied.value = true;
         toast.info('Everyone marked present. Tap absentees, then save.');
       }
+      // Switching batch/date fast: a slower load for the previous sheet must never paint its roster under the
+      // newly selected one (Save would post it there). Every await re-checks the sheet is still selected.
+      bool stale() => !mounted() || selectedBatch.value != batch || selectedDate.value != date;
       loading.value = true;
+      if (rosterKey.value != key) {
+        // Another sheet's roster must not stay on screen (or be savable) while this one loads.
+        resetRoster(const [], const {}, null);
+        rosterKey.value = null;
+      }
       // Every flag below describes one batch+date. Clear them first or the previous sheet's state
       // (roster, server row count, "queued"/"failed") leaks onto this one.
       serverRows.value = 0;
+      savedIds.value = const {};
       syncFailure.value = false;
       // The queue listener only runs while this batch+date is on screen; the queue itself is the truth
       // after leaving and coming back.
-      pendingSync.value = (await getQueuedEntries('attendance-save')).any((e) => e.meta.clientId == '$batch:$date');
-      if (!mounted()) return;
+      final queued = (await getQueuedEntries('attendance-save')).any((e) => e.meta.clientId == '$batch:$date');
+      if (stale()) return;
+      pendingSync.value = queued;
       final cached = await Storage.getJSON<_Row?>(key, null);
-      if (!mounted()) return;
+      if (stale()) return;
       final cv = cached?['value'];
       final cachedStudents = cv is Map ? (cv['students'] as List?) : null;
       // Only a cache hit for *this* key licenses keeping a roster on screen when the network fetch fails.
@@ -212,19 +266,22 @@ class TutorAttendanceScreen extends HookConsumerWidget {
         final map = rawMap is Map ? {for (final e in rawMap.entries) e.key.toString(): AttendanceStatus.parse(e.value?.toString()) ?? AttendanceStatus.absent} : _buildStatusMap(list);
         resetRoster(list, map, cv['savedAt'] as String?);
         serverRows.value = (cv['serverRows'] as num?)?.toInt() ?? 0;
+        final cachedSaved = cv['savedIds'];
+        // Older cache entries lack savedIds: a saved sheet then counts everyone as marked (never auto-flips anyone).
+        savedIds.value = cachedSaved is List ? {for (final id in cachedSaved) id.toString()} : (serverRows.value > 0 ? {for (final s in list) s.id} : const {});
         rosterKey.value = key;
         if (presetPending && serverRows.value == 0) students.value = allPresent(list);
         rosterMatchesKey = true;
         loading.value = false;
         if (!await isOnlineNow()) {
-          if (presetPending && serverRows.value == 0 && mounted()) presetDone();
+          if (presetPending && serverRows.value == 0 && !stale()) presetDone();
           return;
         }
-        if (!mounted()) return;
+        if (stale()) return;
       }
       try {
         final enrollments = await supabase.from('enrollments').select('student_id').eq('batch_id', batch).eq('is_active', true);
-        if (!mounted()) return;
+        if (stale()) return;
         if (enrollments.isEmpty) {
           resetRoster(const [], const {}, null);
           rosterKey.value = key;
@@ -232,10 +289,18 @@ class TutorAttendanceScreen extends HookConsumerWidget {
           return;
         }
         final profiles = await supabase.from('profiles').select().inFilter('id', enrollments.map((e) => (e['student_id'] ?? '').toString()).toList());
-        if (!mounted()) return;
-        final existing = await supabase.from('attendance').select('student_id, status').eq('batch_id', batch).eq('date', date);
-        if (!mounted()) return;
+        if (stale()) return;
+        List<Map<String, dynamic>> existing;
+        try {
+          existing = await supabase.from('attendance').select('student_id, status, late_minutes').eq('batch_id', batch).eq('date', date);
+        } on PostgrestException catch (e) {
+          // 20260930_attendance_late.sql not applied: no late_minutes column yet.
+          if (e.code != '42703' && e.code != 'PGRST204') rethrow;
+          existing = await supabase.from('attendance').select('student_id, status').eq('batch_id', batch).eq('date', date);
+        }
+        if (stale()) return;
         final attendanceMap = {for (final a in existing) (a['student_id'] ?? '').toString(): AttendanceStatus.parse(a['status'] as String?) ?? AttendanceStatus.absent};
+        final lateMap = {for (final a in existing) (a['student_id'] ?? '').toString(): (a['late_minutes'] as num?)?.toInt()};
         serverRows.value = attendanceMap.length;
         String? str(Object? v) => v is String && v.isNotEmpty ? v : null;
         final list =
@@ -247,15 +312,18 @@ class TutorAttendanceScreen extends HookConsumerWidget {
                     email: (p['email'] ?? '').toString(),
                     status: attendanceMap[p['id']] ?? AttendanceStatus.absent,
                     phone: str(p['father_phone']) ?? str(p['mother_phone']) ?? str(p['phone']),
+                    lateMinutes: lateMap[p['id']],
                   ),
                 )
                 .toList()
               ..sort((a, b) => a.displayName.toLowerCase().compareTo(b.displayName.toLowerCase()));
         final map = _buildStatusMap(list);
         resetRoster(list, map, null);
+        savedIds.value = attendanceMap.keys.toSet();
         rosterKey.value = key;
-        await writeCache(key, list, map, null, attendanceMap.length);
-        if (presetPending && mounted()) {
+        await writeCache(key, list, map, null, attendanceMap.length, saved: attendanceMap.keys);
+        if (stale()) return;
+        if (presetPending) {
           if (attendanceMap.isEmpty) {
             students.value = allPresent(list);
             presetDone();
@@ -269,15 +337,16 @@ class TutorAttendanceScreen extends HookConsumerWidget {
         // Never leave the previous batch's roster under the newly selected one: saving it posts students
         // who are not enrolled here (API 400 "Some students are not actively enrolled"). The roster already
         // on screen for this exact batch+date (cache hit or an earlier load) is the one we may keep.
-        if (mounted() && !rosterMatchesKey && rosterKey.value != key) {
+        if (stale()) return;
+        if (!rosterMatchesKey && rosterKey.value != key) {
           resetRoster(const [], const {}, null);
           rosterKey.value = null;
           serverRows.value = 0;
-        } else if (mounted() && presetPending && serverRows.value == 0 && students.value.isNotEmpty) {
+        } else if (presetPending && serverRows.value == 0 && students.value.isNotEmpty) {
           presetDone();
         }
       } finally {
-        if (mounted()) loading.value = false;
+        if (!stale()) loading.value = false;
       }
     }, [cacheKey, selectedBatch.value, selectedDate.value]);
 
@@ -307,7 +376,10 @@ class TutorAttendanceScreen extends HookConsumerWidget {
     final rowCache = useRowCache();
     final filteredStudentIds = useMemoized(() => filteredStudents.map((s) => s.id).toList(), [filteredStudents]);
     final selectedStudentSet = useMemoized(() => selectedStudentIds.value.toSet(), [selectedStudentIds.value]);
-    final unsavedStudentIds = useMemoized(() => students.value.where((s) => initialStatusByStudent.value[s.id] != s.status).map((s) => s.id).toList(), [initialStatusByStudent.value, students.value]);
+    final unsavedStudentIds = useMemoized(
+      () => students.value.where((s) => initialStatusByStudent.value[s.id] != s.status || initialLateByStudent.value[s.id] != s.effectiveLate).map((s) => s.id).toList(),
+      [initialStatusByStudent.value, initialLateByStudent.value, students.value],
+    );
     final unsavedStudentSet = useMemoized(() => unsavedStudentIds.toSet(), [unsavedStudentIds]);
     final allVisibleStudentsSelected = filteredStudentIds.isNotEmpty && filteredStudentIds.every(selectedStudentSet.contains);
     final selectedVisibleCount = filteredStudentIds.where(selectedStudentSet.contains).length;
@@ -317,9 +389,64 @@ class TutorAttendanceScreen extends HookConsumerWidget {
     final lateCount = students.value.where((s) => s.status == AttendanceStatus.late).length;
     final absentCount = students.value.where((s) => s.status == AttendanceStatus.absent).length;
 
+    void touch(Iterable<String> ids) => touchedIds.value = {...touchedIds.value, ...ids};
+
     void updateAttendance(String id, AttendanceStatus status) {
       haptics.selection();
+      touch([id]);
       students.value = students.value.map((s) => s.id == id ? s.withStatus(status) : s).toList();
+    }
+
+    void setLateMinutes(String id, int? minutes) {
+      touch([id]);
+      students.value = students.value.map((s) => s.id == id ? s.withLate(minutes) : s).toList();
+    }
+
+    Future<void> pickLateMinutes(AttendanceStudent s) async {
+      final picked = await showAppSheet<int>(context, title: 'Minutes late', subtitle: s.displayName, builder: (_) => _LateMinutesSheet(initial: s.lateMinutes));
+      if (picked == null || !mounted()) return;
+      setLateMinutes(s.id, picked == 0 ? null : picked);
+    }
+
+    // Month-to-date attendance % per student (month of the selected date), shown next to each name.
+    final monthStart = selectedDate.value.length >= 8 ? '${selectedDate.value.substring(0, 8)}01' : selectedDate.value;
+    final monthPct = useAsyncData<Map<String, int>>(
+      () async {
+        final rows = <Map<String, dynamic>>[];
+        // A 40-student batch passes PostgREST's 1000-row cap in under a month: page it.
+        for (var from = 0;; from += 1000) {
+          final page = await supabase
+              .from('attendance')
+              .select('student_id, status')
+              .eq('batch_id', selectedBatch.value)
+              .gte('date', monthStart)
+              .lte('date', selectedDate.value)
+              .order('date')
+              .order('student_id')
+              .range(from, from + 999);
+          rows.addAll(page);
+          if (page.length < 1000) break;
+        }
+        return monthlyAttendancePct(rows);
+      },
+      cacheKey: 'tutor-att-month:$userId:${selectedBatch.value}:${selectedDate.value}',
+      keys: [selectedBatch.value, selectedDate.value, lastSavedAt.value],
+      enabled: selectedBatch.value.isNotEmpty && selectedDate.value.isNotEmpty,
+      refetchOnFocus: false,
+      encode: (m) => m,
+      decode: (j) => {for (final e in (j as Map).entries) e.key.toString(): (e.value as num).toInt()},
+    );
+    final monthPctMap = monthPct.data ?? const <String, int>{};
+
+    final remainingIds = useMemoized(() => remainingUnmarked(students.value, savedIds.value, touchedIds.value), [students.value, savedIds.value, touchedIds.value]);
+
+    void markRemainingPresent() {
+      if (remainingIds.isEmpty) return;
+      haptics.selection();
+      final set = remainingIds.toSet();
+      touch(set);
+      students.value = students.value.map((s) => set.contains(s.id) ? s.withStatus(AttendanceStatus.present) : s).toList();
+      toast.success('Marked ${set.length} remaining student${set.length == 1 ? '' : 's'} present');
     }
 
     void toggleStudentSelection(String id) {
@@ -349,6 +476,7 @@ class TutorAttendanceScreen extends HookConsumerWidget {
         return;
       }
       final set = ids.toSet();
+      touch(set);
       students.value = students.value.map((s) => set.contains(s.id) ? s.withStatus(status) : s).toList();
       toast.success('Marked ${ids.length} $target student${ids.length == 1 ? '' : 's'} as ${status.name}');
     }
@@ -361,7 +489,10 @@ class TutorAttendanceScreen extends HookConsumerWidget {
 
     void discardChanges() {
       if (unsavedStudentIds.isEmpty) return;
-      students.value = students.value.map((s) => s.withStatus(initialStatusByStudent.value[s.id] ?? s.status)).toList();
+      students.value = students.value
+          .map((s) => AttendanceStudent(id: s.id, fullName: s.fullName, email: s.email, status: initialStatusByStudent.value[s.id] ?? s.status, phone: s.phone, lateMinutes: initialLateByStudent.value[s.id]))
+          .toList();
+      touchedIds.value = const {};
       toast.success('Unsaved changes discarded');
     }
 
@@ -380,17 +511,15 @@ class TutorAttendanceScreen extends HookConsumerWidget {
         final date = selectedDate.value, name = batchName ?? 'class';
         final sent = <String>[];
         var lastError = '';
-        await Future.wait([
-          for (final s in absentees)
-            () async {
-              try {
-                await _pushAbsenceAlert(s, date, name);
-                sent.add(s.id);
-              } catch (e) {
-                lastError = errorMessage(e, 'Request failed');
-              }
-            }(),
-        ]);
+        // Personalised (student name in the text), so one call per family — bounded, not all at once.
+        await runPool(absentees, 4, (s, _) async {
+          try {
+            await _pushAbsenceAlert(s, date, name);
+            sent.add(s.id);
+          } catch (e) {
+            lastError = errorMessage(e, 'Request failed');
+          }
+        });
         if (sent.isNotEmpty) await _rememberAlerted(alertKey, sent);
         inFlight.removeAll(absentees.map((s) => s.id));
         if (sent.isNotEmpty) {
@@ -409,10 +538,27 @@ class TutorAttendanceScreen extends HookConsumerWidget {
       );
     }
 
+    // Holidays (Admin › Timetable): warn before marking a register on a closed day.
+    final holiday = useAsyncData<Holiday?>(
+      () => holidayOn(selectedDate.value, batchId: selectedBatch.value.isEmpty ? null : selectedBatch.value),
+      keys: [selectedDate.value, selectedBatch.value],
+      enabled: selectedDate.value.isNotEmpty,
+    );
+
     Future<void> saveAttendance() async {
       if (selectedBatch.value.isEmpty || students.value.isEmpty) {
         toast.error('Select a batch with enrolled students');
         return;
+      }
+      final key = cacheKey;
+      if (rosterKey.value != key) {
+        toast.info('Still loading this sheet', 'Try again in a moment.');
+        return;
+      }
+      final h = holiday.data;
+      if (h != null) {
+        final ok = await confirm(context, '${selectedDate.value} is marked as a holiday (${h.name}). Save attendance for this day anyway?', title: 'Holiday', confirmLabel: 'Save anyway');
+        if (!ok || !context.mounted) return;
       }
       saving.value = true;
       try {
@@ -420,7 +566,7 @@ class TutorAttendanceScreen extends HookConsumerWidget {
         final payload = {
           'batchId': selectedBatch.value,
           'date': selectedDate.value,
-          'entries': list.map((s) => {'studentId': s.id, 'status': s.status.name}).toList(),
+          'entries': list.map(attendanceEntry).toList(),
         };
         final batchLabel = batchName ?? 'batch';
         final r = await sendOrQueue<_Row?>(
@@ -430,24 +576,39 @@ class TutorAttendanceScreen extends HookConsumerWidget {
         );
         if (!mounted()) return;
         final nextMap = _buildStatusMap(list);
+        final allIds = [for (final s in list) s.id];
+        // The sheet changed while the request was in flight: only the cache for the saved sheet is updated.
+        final stillHere = rosterKey.value == key;
+        void markSaved() {
+          initialStatusByStudent.value = nextMap;
+          initialLateByStudent.value = {for (final s in list) s.id: s.effectiveLate};
+          savedIds.value = allIds.toSet();
+          touchedIds.value = const {};
+        }
         if (r.queued) {
           final now = DateTime.now().toUtc().toIso8601String();
-          initialStatusByStudent.value = nextMap;
-          lastSavedAt.value = now;
-          pendingSync.value = true;
-          syncFailure.value = false;
+          if (stillHere) {
+            markSaved();
+            lastSavedAt.value = now;
+            pendingSync.value = true;
+            syncFailure.value = false;
+          }
           toast.info('You are offline. Attendance queued for sync.');
-          await writeCache(cacheKey, list, nextMap, now, serverRows.value, pending: true);
+          await writeCache(key, list, nextMap, now, serverRows.value, pending: true, saved: allIds);
           return;
         }
         final summary = r.result?['summary'] is Map ? r.result!['summary'] as Map : const {};
         final savedAt = (summary['savedAt'] as String?) ?? DateTime.now().toUtc().toIso8601String();
-        initialStatusByStudent.value = nextMap;
+        await writeCache(key, list, nextMap, savedAt, list.length, saved: allIds);
+        if (!mounted() || !stillHere) {
+          toast.success('Attendance saved');
+          return;
+        }
+        markSaved();
         lastSavedAt.value = savedAt;
         pendingSync.value = false;
         syncFailure.value = false;
         serverRows.value = list.length;
-        await writeCache(cacheKey, list, nextMap, savedAt, list.length);
         haptics.successPattern();
         toast.success('Attendance saved (${summary['changedRows'] ?? 0} updated, ${summary['unchangedRows'] ?? 0} unchanged)');
         promptAbsentees(list);
@@ -475,7 +636,29 @@ class TutorAttendanceScreen extends HookConsumerWidget {
       });
     }, [selectedBatch.value, selectedDate.value]);
 
+    /// Changing sheet / refreshing / leaving would silently drop unsaved marks: ask first.
+    Future<bool> confirmDiscard() async {
+      if (unsavedStudentIds.isEmpty || !mounted()) return true;
+      return confirm(
+        context,
+        '${unsavedStudentIds.length} unsaved change${unsavedStudentIds.length == 1 ? '' : 's'} will be lost.',
+        title: 'Discard unsaved attendance?',
+        confirmLabel: 'Discard',
+        cancelLabel: 'Keep editing',
+        destructive: true,
+      );
+    }
+
+    Future<void> changeBatch(String v) async {
+      if (v != selectedBatch.value && await confirmDiscard()) selectedBatch.value = v;
+    }
+
+    Future<void> changeDate(String v) async {
+      if (v != selectedDate.value && await confirmDiscard()) selectedDate.value = v;
+    }
+
     Future<void> onRefresh() async {
+      if (!await confirmDiscard()) return;
       await fetchTutorBatches();
       if (selectedBatch.value.isNotEmpty) await fetchStudentsAndAttendance();
     }
@@ -505,6 +688,15 @@ class TutorAttendanceScreen extends HookConsumerWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: Spacing.md,
         children: [
+          if (holiday.data != null)
+            AppCard(
+              color: isDark ? c.card : Palette.amber[50],
+              borderColor: Palette.amber[300],
+              child: Row(spacing: Spacing.md, children: [
+                Icon(LucideIcons.partyPopper, size: 22, color: Palette.amber[700]),
+                Expanded(child: AppText('Holiday: ${holiday.data!.name}. No class is expected today.', variant: TextVariant.label)),
+              ]),
+            ),
           // Decorative intro; on a ~280 dp landscape body it would fill the screen before any control shows.
           if (screen.height >= 500)
           Container(
@@ -556,9 +748,9 @@ class TutorAttendanceScreen extends HookConsumerWidget {
                     placeholder: 'Select a batch',
                     value: selectedBatch.value.isEmpty ? null : selectedBatch.value,
                     options: [for (final b in batches.value) SelectOption(value: b.id, label: '${b.name} - ${b.subject}')],
-                    onChanged: (v) => selectedBatch.value = v,
+                    onChanged: changeBatch,
                   ),
-                  DateField(label: 'Select Date', value: selectedDate.value, onChanged: (v) => selectedDate.value = v, maximumDate: DateTime.now()),
+                  DateField(label: 'Select Date', value: selectedDate.value, onChanged: changeDate, maximumDate: DateTime.now()),
                   AppInput(
                     label: 'Find Student',
                     placeholder: 'Search by name or email',
@@ -657,6 +849,14 @@ class TutorAttendanceScreen extends HookConsumerWidget {
                         spacing: Spacing.sm,
                         runSpacing: Spacing.sm,
                         children: [
+                          if (remainingIds.isNotEmpty)
+                            AppButton(
+                              title: 'Mark remaining ${remainingIds.length} present',
+                              variant: ButtonVariant.success,
+                              size: ButtonSize.sm,
+                              onPressed: markRemainingPresent,
+                              icon: const Icon(LucideIcons.checkCheck, size: 14, color: Palette.white),
+                            ),
                           AppButton(
                             title: allVisibleStudentsSelected ? 'Unselect Visible' : 'Select Visible',
                             variant: ButtonVariant.outline,
@@ -712,15 +912,17 @@ class TutorAttendanceScreen extends HookConsumerWidget {
                           children: [
                             for (final s in rosterRows.visible)
                               // Identity-cached: only the toggled / (de)selected row rebuilds; callbacks read live notifiers.
-                              rowCache(s.id, [s, selectedStudentSet.contains(s.id), unsavedStudentSet.contains(s.id), isDark, c], () => AttendanceRosterRow(
+                              rowCache(s.id, [s, selectedStudentSet.contains(s.id), unsavedStudentSet.contains(s.id), isDark, c, monthPctMap[s.id]], () => AttendanceRosterRow(
                                 key: ValueKey(s.id),
                                 student: s,
                                 isSelected: selectedStudentSet.contains(s.id),
                                 isUnsaved: unsavedStudentSet.contains(s.id),
                                 isDark: isDark,
                                 c: c,
+                                monthPct: monthPctMap[s.id],
                                 onToggleSelect: () => toggleStudentSelection(s.id),
                                 onStatus: (status) => updateAttendance(s.id, status),
+                                onLateTap: () => pickLateMinutes(students.value.firstWhere((x) => x.id == s.id, orElse: () => s)),
                               )),
                             ShowMore(remaining: rosterRows.remaining, pageSize: rosterRows.pageSize, onTap: rosterRows.showMore),
                           ],
@@ -806,7 +1008,14 @@ class TutorAttendanceScreen extends HookConsumerWidget {
         ],
       );
 
-      return Scaffold(
+      // Back with unsaved marks asks first (the sheet is otherwise lost silently).
+      return PopScope(
+        canPop: !hasUnsavedChanges,
+        onPopInvokedWithResult: (didPop, _) async {
+          if (didPop) return;
+          if (await confirmDiscard() && context.mounted) Navigator.of(context).pop();
+        },
+        child: Scaffold(
         appBar: stackAppBar(context, ref, 'Attendance'),
         body: Stack(
           children: [
@@ -837,7 +1046,7 @@ class TutorAttendanceScreen extends HookConsumerWidget {
               ),
           ],
         ),
-      );
+      ));
     }
   }
 
@@ -851,6 +1060,10 @@ class TutorAttendanceScreen extends HookConsumerWidget {
     final ThemeColors c;
     final VoidCallback onToggleSelect;
     final ValueChanged<AttendanceStatus> onStatus;
+    /// Month-to-date attendance %, null while loading / no rows.
+    final int? monthPct;
+    /// Opens the minutes-late picker (shown on a Late row).
+    final VoidCallback? onLateTap;
     const AttendanceRosterRow({
       super.key,
       required this.student,
@@ -860,6 +1073,8 @@ class TutorAttendanceScreen extends HookConsumerWidget {
       required this.c,
       required this.onToggleSelect,
       required this.onStatus,
+      this.monthPct,
+      this.onLateTap,
     });
 
     Widget _statusBtn(AttendanceStatus status, IconData icon) {
@@ -967,6 +1182,31 @@ class TutorAttendanceScreen extends HookConsumerWidget {
                               style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, letterSpacing: 0.5, color: isDark ? tone.solid : tone.fg),
                             ),
                           ),
+                          if (s.status == AttendanceStatus.late && onLateTap != null)
+                            Semantics(
+                              button: true,
+                              label: s.lateMinutes == null ? 'Set minutes late for ${s.displayName}' : '${s.lateMinutes} minutes late, change',
+                              excludeSemantics: true,
+                              child: GestureDetector(
+                                behavior: HitTestBehavior.opaque,
+                                onTap: onLateTap,
+                                child: Container(
+                                  constraints: const BoxConstraints(minHeight: 28),
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                  decoration: BoxDecoration(border: Border.all(color: Palette.amber[400]!), borderRadius: BorderRadius.circular(Radii.full)),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    spacing: 3,
+                                    children: [
+                                      Icon(LucideIcons.timer, size: 12, color: isDark ? Palette.amber[400] : Palette.amber[700]),
+                                      Text(s.lateMinutes == null ? '+ min' : '${s.lateMinutes} min', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: isDark ? Palette.amber[400] : Palette.amber[700])),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          if (monthPct != null)
+                            AppText('$monthPct% this month', variant: TextVariant.small, color: monthPct! < 75 ? Palette.red[600] : c.mutedForeground),
                           if (isUnsaved) AppText('Unsaved', variant: TextVariant.small, color: Palette.indigo[500]),
                         ],
                       ),
@@ -1004,6 +1244,7 @@ class _AbsentAlertSheet extends HookConsumerWidget {
     final toast = ref.read(toastProvider);
     final list = useState(absentees);
     final alerting = useState(false);
+    final progress = useState(0);
 
     Future<void> markAlerted(List<String> ids) async {
       await _rememberAlerted(alertKey, ids);
@@ -1027,16 +1268,19 @@ class _AbsentAlertSheet extends HookConsumerWidget {
     Future<void> pushAllFamilies() async {
       final targets = list.value;
       alerting.value = true;
+      progress.value = 0;
       final sent = <String>[];
       var lastError = '';
-      for (final s in targets) {
+      // Personalised text per family, so one call each — 4 in flight instead of one after another.
+      await runPool(targets, 4, (s, _) async {
         try {
           await _pushAbsenceAlert(s, date, batchName);
           sent.add(s.id);
         } catch (e) {
           lastError = errorMessage(e, 'Request failed');
         }
-      }
+        if (context.mounted) progress.value++;
+      });
       if (context.mounted) alerting.value = false;
       if (sent.isNotEmpty) {
         toast.success('Alert sent to ${sent.length} famil${sent.length == 1 ? 'y' : 'ies'}');
@@ -1105,7 +1349,7 @@ class _AbsentAlertSheet extends HookConsumerWidget {
                 ),
                 Expanded(
                   child: AppButton(
-                    title: alerting.value ? 'Sending...' : 'Push alert to all',
+                    title: alerting.value ? 'Sending ${progress.value}/${list.value.length}…' : 'Push alert to all',
                     onPressed: pushAllFamilies,
                     loading: alerting.value,
                     disabled: alerting.value,
@@ -1117,6 +1361,53 @@ class _AbsentAlertSheet extends HookConsumerWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// Quick minutes-late picker: one tap on a preset, or type a custom value (1–600). Pops 0 to clear.
+class _LateMinutesSheet extends HookWidget {
+  final int? initial;
+  const _LateMinutesSheet({this.initial});
+
+  static const _presets = [5, 10, 15, 20, 30, 45, 60];
+
+  @override
+  Widget build(BuildContext context) {
+    final ctl = useTextEditingController(text: initial?.toString() ?? '');
+    final error = useState<String?>(null);
+    void submitCustom() {
+      final m = int.tryParse(ctl.text.trim());
+      if (m == null || m < 1 || m > 600) {
+        error.value = 'Enter 1–600 minutes';
+        return;
+      }
+      Navigator.of(context).pop(m);
+    }
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: Spacing.md,
+      children: [
+        Wrap(
+          spacing: Spacing.sm,
+          runSpacing: Spacing.sm,
+          children: [
+            for (final m in _presets)
+              AppButton(title: '$m min', size: ButtonSize.sm, variant: m == initial ? ButtonVariant.primary : ButtonVariant.outline, onPressed: () => Navigator.of(context).pop(m)),
+          ],
+        ),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          spacing: Spacing.sm,
+          children: [
+            Expanded(child: AppInput(placeholder: 'Custom minutes', controller: ctl, keyboardType: TextInputType.number, error: error.value, textInputAction: TextInputAction.done, onSubmitted: submitCustom)),
+            AppButton(title: 'Set', onPressed: submitCustom),
+          ],
+        ),
+        if (initial != null) AppButton(title: 'Clear minutes', variant: ButtonVariant.ghost, onPressed: () => Navigator.of(context).pop(0)),
+      ],
     );
   }
 }

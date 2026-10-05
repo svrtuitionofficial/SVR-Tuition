@@ -21,10 +21,12 @@ void main() {
     expect(adminCanOpen(scope, '/admin/batches/abc/enrollments'), isFalse);
     expect(adminCanOpen(scope, '/admin/analytics'), isFalse);
     expect(adminCanOpen(scope, '/admin/access'), isFalse);
+    expect(adminCanOpen(scope, '/admin/health'), isFalse);
+    expect(adminCanOpen(null, '/admin/health'), isTrue);
   });
 
   test('every admin nav item outside dashboard/search/doubts-free areas maps to a section', () {
-    const open = {'/admin', '/admin/search', '/admin/access'};
+    const open = {'/admin', '/admin/search', '/admin/access', '/admin/health', '/admin/approvals', '/admin/audit', '/admin/security'}; // full-admin only areas
     for (final item in roleNav[UserRole.admin]!) {
       if (open.contains(item.path)) continue;
       expect(adminSectionOf(item.path), isNotNull, reason: '${item.path} has no section');

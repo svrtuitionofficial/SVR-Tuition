@@ -1,7 +1,19 @@
-/// Branded SVR Tuition report card PDFs (HTML → PDF via `printing`, then the system share sheet → WhatsApp).
+/// Branded SVR Tuition report card PDFs: one A4 page per student in the black + gold brand (package:pdf widgets,
+/// built on a background isolate), opened in the in-app viewer or shared straight to WhatsApp / Drive.
+/// [reportCardHtml] stays as the plain-HTML version (tests, email bodies).
 library;
 
+import 'dart:async';
+import 'dart:isolate';
+import 'dart:typed_data';
+
+import 'package:flutter/widgets.dart' show BuildContext;
+import 'package:pdf/pdf.dart';
+import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
+
+import '../components/pdf/pdf_viewer_screen.dart';
+import 'pdf_brand.dart';
 
 class ReportCardRow {
   final String exam;
@@ -42,7 +54,17 @@ class ReportCardMeta {
 const _escMap = {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'};
 String _esc(String s) => s.replaceAllMapped(RegExp(r'''[&<>"']'''), (m) => _escMap[m[0]]!);
 int? _pct(num? score, num total) => (score == null || total == 0) ? null : ((score / total) * 100).round();
-String _grade(int? p) => p == null ? '—' : p >= 90 ? 'A+' : p >= 75 ? 'A' : p >= 60 ? 'B' : p >= 40 ? 'C' : 'D';
+String _grade(int? p) => p == null
+    ? '—'
+    : p >= 90
+    ? 'A+'
+    : p >= 75
+    ? 'A'
+    : p >= 60
+    ? 'B'
+    : p >= 40
+    ? 'C'
+    : 'D';
 // JS prints 46 as "46" and 46.5 as "46.5"; Dart doubles would print "46.0".
 String _n(num? v) => v == null ? '—' : (v == v.truncate() ? v.toInt().toString() : v.toString());
 
@@ -52,11 +74,13 @@ String _page(ReportCardMeta meta, ReportCardStudent s) {
   final att = s.attendance.total != 0 ? ((s.attendance.present / s.attendance.total) * 100).round() : null;
   final current = s.rows.isNotEmpty ? s.rows[0] : null;
   final currentPct = current != null ? _pct(current.score, current.total) : null;
-  final rowsHtml = s.rows.indexed.map((e) {
-    final (i, r) = e;
-    final p = _pct(r.score, r.total);
-    return '<tr${i == 0 ? ' class="hl"' : ''}><td>${_esc(r.exam)}</td><td>${_esc(r.date)}</td><td class="num">${_n(r.score)} / ${_n(r.total)}</td><td class="num">${p ?? '—'}</td><td class="num">${_grade(p)}</td></tr>';
-  }).join('');
+  final rowsHtml = s.rows.indexed
+      .map((e) {
+        final (i, r) = e;
+        final p = _pct(r.score, r.total);
+        return '<tr${i == 0 ? ' class="hl"' : ''}><td>${_esc(r.exam)}</td><td>${_esc(r.date)}</td><td class="num">${_n(r.score)} / ${_n(r.total)}</td><td class="num">${p ?? '—'}</td><td class="num">${_grade(p)}</td></tr>';
+      })
+      .join('');
   return '''
 
   <section class="page">
@@ -102,12 +126,250 @@ String reportCardHtml(ReportCardMeta meta, List<ReportCardStudent> students) {
   </style></head><body>${students.map((s) => _page(meta, s)).join('')}</body></html>''';
 }
 
-/// Render to PDF and open the share sheet (WhatsApp, Drive, Files…).
-Future<void> shareReportCards(ReportCardMeta meta, List<ReportCardStudent> students, String fileLabel) async {
-  // ponytail: printing 5.15 deprecates HTML→PDF; keep it (task spec) until a pdf-widget layout replaces the HTML template.
-  // ignore: deprecated_member_use
-  final bytes = await Printing.convertHtml(html: reportCardHtml(meta, students));
+PdfColor _gradeColor(String g) => switch (g) {
+  'A+' || 'A' => Brand.good,
+  'B' => Brand.info,
+  'C' => Brand.warn,
+  'D' => Brand.bad,
+  _ => Brand.muted,
+};
+
+PdfColor _pctColor(int? p) => p == null
+    ? Brand.muted
+    : p >= 75
+    ? Brand.good
+    : p >= 60
+    ? Brand.info
+    : p >= 40
+    ? Brand.warn
+    : Brand.bad;
+
+/// Every student's report card in one PDF, one page (or more, for a long history) per student. Pure: runs inside
+/// `Isolate.run`, and in tests without a device.
+Future<Uint8List> buildReportCardsPdf(ReportCardMeta meta, List<ReportCardStudent> students, PdfAssets assets) {
+  final k = PdfKit(assets);
+  final doc = pw.Document(
+    title: k.t('SVR Tuition report cards · ${meta.examName}'),
+    author: 'SVR Tuition',
+    creator: 'SVR Tuition',
+    subject: k.t('${meta.batchName} · ${meta.subject}'),
+  );
+  for (final s in students) {
+    final graded = s.rows.where((r) => r.score != null).toList();
+    final avg = graded.isNotEmpty ? (graded.fold<int>(0, (sum, r) => sum + (_pct(r.score, r.total) ?? 0)) / graded.length).round() : null;
+    final att = s.attendance.total != 0 ? ((s.attendance.present / s.attendance.total) * 100).round() : null;
+    final current = s.rows.isNotEmpty ? s.rows[0] : null;
+    final currentPct = current != null ? _pct(current.score, current.total) : null;
+    final grade = _grade(currentPct);
+    final remark = s.remark.trim();
+
+    pw.Widget cell(String v, {bool head = false, bool bold = false, pw.TextAlign align = pw.TextAlign.left, PdfColor? color}) => pw.Padding(
+      padding: const pw.EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      child: k.text(v, head ? 7.5 : 9.5, color: color ?? (head ? Brand.gold : Brand.ink), bold: head || bold, letterSpacing: head ? 0.6 : null, align: align),
+    );
+
+    final kpis = [
+      k.tile(
+        meta.examName,
+        current == null ? '—' : '${_n(current.score)} / ${_n(current.total)}',
+        sub: currentPct == null ? 'Not graded' : '$currentPct%',
+        valueColor: _pctColor(currentPct),
+      ),
+      k.tile('Class rank', s.rank != null && s.rank != 0 ? '#${s.rank}' : '—', sub: 'of ${s.classSize} students'),
+      k.tile('Attendance', att == null ? '—' : '$att%', sub: '${s.attendance.present} of ${s.attendance.total} classes', valueColor: _pctColor(att)),
+      k.tile('Grade', grade, sub: 'Average ${avg == null ? '—' : '$avg%'}', valueColor: _gradeColor(grade)),
+    ];
+
+    int? firstPage;
+    doc.addPage(
+      pw.MultiPage(
+        pageTheme: k.pageTheme(),
+        header: (ctx) {
+          firstPage ??= ctx.pageNumber;
+          return ctx.pageNumber == firstPage
+              ? k.headerBand(
+                  subtitle: 'Student Report Card',
+                  tagline: '${meta.batchName} · ${meta.subject}',
+                  rightTitle: meta.examName.toUpperCase(),
+                  rightLines: ['Issued ${meta.generatedOn}'],
+                )
+              : k.slimBand('${s.name} · ${meta.examName}');
+        },
+        footer: (ctx) => k.footer(ctx, 'SVR Tuition · ${s.name} · ${meta.examName}'),
+        build: (ctx) => [
+          pw.SizedBox(height: 16),
+          k.body(
+            k.card(
+              pw.Row(
+                children: [
+                  pw.Expanded(
+                    child: pw.Column(
+                      crossAxisAlignment: pw.CrossAxisAlignment.start,
+                      children: [
+                        k.text('STUDENT', 7, color: Brand.muted, bold: true, letterSpacing: 0.8),
+                        pw.SizedBox(height: 3),
+                        k.text(s.name, 17, bold: true, maxLines: 2),
+                        if (s.email.isNotEmpty) ...[pw.SizedBox(height: 2), k.text(s.email, 8.5, color: Brand.muted)],
+                      ],
+                    ),
+                  ),
+                  pw.Container(
+                    width: 54,
+                    height: 54,
+                    alignment: pw.Alignment.center,
+                    decoration: pw.BoxDecoration(
+                      shape: pw.BoxShape.circle,
+                      color: Brand.white,
+                      border: pw.Border.all(color: _gradeColor(grade), width: 2.5),
+                    ),
+                    child: k.text(grade, 18, bold: true, color: _gradeColor(grade)),
+                  ),
+                ],
+              ),
+              fill: Brand.goldSoft,
+              border: Brand.goldLight,
+              padding: const pw.EdgeInsets.all(14),
+            ),
+          ),
+          pw.SizedBox(height: 10),
+          k.body(
+            pw.Row(
+              crossAxisAlignment: pw.CrossAxisAlignment.start,
+              children: [
+                for (var i = 0; i < kpis.length; i++) ...[if (i > 0) pw.SizedBox(width: 8), pw.Expanded(child: kpis[i])],
+              ],
+            ),
+          ),
+          k.body(k.heading('Assessments')),
+          k.body(
+            pw.Container(
+              decoration: pw.BoxDecoration(
+                borderRadius: pw.BorderRadius.circular(8),
+                border: pw.Border.all(color: Brand.line, width: 0.8),
+              ),
+              child: pw.ClipRRect(
+                horizontalRadius: 8,
+                verticalRadius: 8,
+                child: pw.Table(
+                  columnWidths: const {
+                    0: pw.FlexColumnWidth(3),
+                    1: pw.FlexColumnWidth(1.6),
+                    2: pw.FlexColumnWidth(1.6),
+                    3: pw.FlexColumnWidth(1),
+                    4: pw.FlexColumnWidth(1),
+                  },
+                  children: [
+                    pw.TableRow(
+                      decoration: const pw.BoxDecoration(color: Brand.black),
+                      children: [
+                        cell('ASSESSMENT', head: true),
+                        cell('DATE', head: true),
+                        cell('SCORE', head: true, align: pw.TextAlign.right),
+                        cell('%', head: true, align: pw.TextAlign.right),
+                        cell('GRADE', head: true, align: pw.TextAlign.right),
+                      ],
+                    ),
+                    if (s.rows.isEmpty)
+                      pw.TableRow(
+                        children: [
+                          cell('No assessments yet', color: Brand.muted),
+                          cell(''),
+                          cell(''),
+                          cell(''),
+                          cell(''),
+                        ],
+                      ),
+                    for (var i = 0; i < s.rows.length; i++)
+                      () {
+                        final r = s.rows[i];
+                        final p = _pct(r.score, r.total);
+                        final g = _grade(p);
+                        return pw.TableRow(
+                          decoration: pw.BoxDecoration(
+                            color: i == 0 ? Brand.goldSoft : (i.isOdd ? Brand.soft : Brand.white),
+                            border: i == 0 ? const pw.Border(left: pw.BorderSide(color: Brand.gold, width: 3)) : null,
+                          ),
+                          children: [
+                            cell(r.exam, bold: i == 0),
+                            cell(r.date, color: Brand.body),
+                            cell('${_n(r.score)} / ${_n(r.total)}', bold: i == 0, align: pw.TextAlign.right),
+                            cell(p == null ? '—' : '$p%', align: pw.TextAlign.right, color: _pctColor(p)),
+                            cell(g, bold: true, align: pw.TextAlign.right, color: _gradeColor(g)),
+                          ],
+                        );
+                      }(),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          k.body(k.heading("Teacher's remark")),
+          k.body(
+            pw.Container(
+              padding: const pw.EdgeInsets.fromLTRB(12, 10, 12, 10),
+              decoration: const pw.BoxDecoration(
+                color: Brand.soft,
+                border: pw.Border(left: pw.BorderSide(color: Brand.gold, width: 3)),
+              ),
+              child: k.text(remark.isNotEmpty ? remark : 'No remark this time.', 10, color: remark.isNotEmpty ? Brand.body : Brand.muted),
+            ),
+          ),
+          pw.SizedBox(height: 36),
+          k.body(
+            pw.Row(
+              children: [
+                pw.Expanded(child: _signature(k, meta.tutorName, 'Class Teacher')),
+                pw.SizedBox(width: 40),
+                pw.Expanded(child: _signature(k, ' ', "Parent / Guardian's signature")),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+  return doc.save();
+}
+
+pw.Widget _signature(PdfKit k, String name, String role) => pw.Column(
+  crossAxisAlignment: pw.CrossAxisAlignment.start,
+  children: [
+    k.text(name, 10, bold: true),
+    pw.SizedBox(height: 4),
+    pw.Container(height: 0.8, color: Brand.ink),
+    pw.SizedBox(height: 3),
+    k.text(role, 8, color: Brand.muted),
+  ],
+);
+
+/// The report cards as PDF bytes: assets on this isolate, layout + encoding on a background one.
+Future<Uint8List> reportCardsPdfBytes(ReportCardMeta meta, List<ReportCardStudent> students) async {
+  final assets = await loadPdfAssets();
+  return Isolate.run(() => buildReportCardsPdf(meta, students, assets));
+}
+
+String _fileBase(String fileLabel) {
   final base = fileLabel.replaceAll(RegExp(r'[^a-zA-Z0-9 _-]'), '').trim().replaceAll(RegExp(r'\s+'), '-');
-  final ok = await Printing.sharePdf(bytes: bytes, filename: '${base.isEmpty ? 'report-card' : base}.pdf', subject: fileLabel);
+  return base.isEmpty ? 'report-card' : base;
+}
+
+/// With a [context]: open the cards in the in-app PDF viewer (Share → WhatsApp / Gmail, Print, Save) and return at
+/// once (the viewer shows its own progress and errors). Without one: build them and open the system share sheet.
+Future<void> shareReportCards(ReportCardMeta meta, List<ReportCardStudent> students, String fileLabel, {BuildContext? context}) async {
+  if (context != null && context.mounted) {
+    unawaited(
+      openPdfViewer(
+        context,
+        title: students.length == 1 ? 'Report card' : 'Report cards (${students.length})',
+        subtitle: '${meta.examName} · ${meta.batchName}',
+        fileName: _fileBase(fileLabel),
+        load: () => reportCardsPdfBytes(meta, students).timeout(const Duration(seconds: 90)),
+        shareText: 'SVR Tuition report card · ${meta.examName} (${meta.subject})',
+      ),
+    );
+    return;
+  }
+  final bytes = await reportCardsPdfBytes(meta, students).timeout(const Duration(seconds: 90));
+  final ok = await Printing.sharePdf(bytes: bytes, filename: '${_fileBase(fileLabel)}.pdf', subject: fileLabel);
   if (!ok) throw Exception('Sharing is not available on this device');
 }

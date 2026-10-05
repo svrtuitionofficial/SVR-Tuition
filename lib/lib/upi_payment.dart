@@ -66,8 +66,19 @@ class PaymentDetails {
 class GPayDeepLinkOptions {
   final double? amountRupees;
   final String? transactionNote;
-  const GPayDeepLinkOptions({this.amountRupees, this.transactionNote});
+
+  /// Our fee reference ("SVR-K7Q2-0926"), sent as `tr` so it reaches the bank narration with the note.
+  final String? transactionRef;
+  const GPayDeepLinkOptions({this.amountRupees, this.transactionNote, this.transactionRef});
 }
+
+/// Send the fee reference as the UPI `tr` parameter too. Some UPI apps decline P2P payments (personal UPI ids) that
+/// carry `tr`; if families report "payment declined" with a personal UPI id, set this to false — the reference still
+/// travels in the note (`tn`).
+const kUpiSendTransactionRef = true;
+
+/// UPI notes longer than 50 characters are cut by some apps: keep the reference at the start.
+String _note(String s) => s.length <= 50 ? s : s.substring(0, 50);
 
 String _params(Map<String, String> entries) => entries.entries.map((e) => '${Uri.encodeComponent(e.key)}=${Uri.encodeComponent(e.value)}').join('&');
 
@@ -78,9 +89,11 @@ Map<String, String> _payParams(PaymentDetails payment, UpiAccount? account) =>
     {'pa': _pa(account), 'pn': _pn(account), 'am': payment.amount.toStringAsFixed(2), 'cu': UpiConfig.currency, 'tn': 'Fee payment - ${payment.description}'};
 
 Map<String, String> _optParams(GPayDeepLinkOptions options, UpiAccount? account) {
-  final p = <String, String>{'pa': _pa(account), 'pn': _pn(account), 'cu': UpiConfig.currency, 'tn': options.transactionNote?.isNotEmpty == true ? options.transactionNote! : 'Fee payment - SVR Tuition'};
+  final p = <String, String>{'pa': _pa(account), 'pn': _pn(account), 'cu': UpiConfig.currency, 'tn': _note(options.transactionNote?.isNotEmpty == true ? options.transactionNote! : 'Fee payment - SVR Tuition')};
   final am = options.amountRupees;
   if (am != null && am > 0) p['am'] = am.toStringAsFixed(2);
+  final tr = options.transactionRef;
+  if (kUpiSendTransactionRef && tr != null && tr.isNotEmpty) p['tr'] = tr;
   return p;
 }
 

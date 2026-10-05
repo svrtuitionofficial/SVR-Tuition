@@ -5,7 +5,7 @@ import '../core/supabase.dart';
 import '../models/profile.dart';
 import 'auth_provider.dart';
 
-/// Admin workspace areas a sub-admin can be limited to (public.admin_scopes.sections, 20261004_admin_scopes.sql).
+/// Admin workspace areas a sub-admin can be limited to (public.admin_scopes.sections, 20261003_admin_scopes.sql).
 enum AdminSection { people, batches, academics, finance, insights }
 
 const adminSectionLabels = {
@@ -35,6 +35,19 @@ const _sectionOfArea = {
   'activity': AdminSection.insights,
   'tutor-activity': AdminSection.insights,
   'sheets': AdminSection.insights,
+  'admissions': AdminSection.people,
+  'id-cards': AdminSection.people,
+  'fee-plans': AdminSection.finance,
+  'reconcile': AdminSection.finance,
+  'payroll': AdminSection.finance,
+  'timetable': AdminSection.batches,
+  'syllabus': AdminSection.academics,
+  'ai-paper': AdminSection.academics,
+  'messaging': AdminSection.academics,
+  'rewards': AdminSection.academics,
+  'ask': AdminSection.insights,
+  'growth': AdminSection.insights,
+  'marketing': AdminSection.insights,
 };
 
 /// Section an /admin path belongs to; null = open to every admin (dashboard, search, notifications, profile, ...).
@@ -44,11 +57,15 @@ AdminSection? adminSectionOf(String path) {
   return _sectionOfArea[parts[2]];
 }
 
-/// Whether an admin limited to [scope] (null = full admin) may open [path]. Access management is full-admin only.
+/// Full-admin only areas: access management and System Health (server config, cron and mail status).
+const _fullAdminOnly = ['/admin/access', '/admin/health', '/admin/approvals', '/admin/audit', '/admin/security'];
+
+/// Whether an admin limited to [scope] (null = full admin) may open [path].
 bool adminCanOpen(Set<AdminSection>? scope, String path) {
   if (scope == null) return true;
-  if (Uri.parse(path).path.startsWith('/admin/access')) return false;
-  final section = adminSectionOf(path);
+  final p = Uri.parse(path).path;
+  if (_fullAdminOnly.any(p.startsWith)) return false;
+  final section = adminSectionOf(p);
   return section == null || scope.contains(section);
 }
 

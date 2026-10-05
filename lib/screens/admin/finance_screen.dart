@@ -9,6 +9,7 @@ import '../../core/api.dart';
 import '../../core/supabase.dart';
 import '../../hooks/use_async_data.dart';
 import '../../hooks/use_layout.dart';
+import '../../hooks/use_windowed.dart';
 import '../../lib/date_utils.dart' show getTodayIST, monthNames;
 import '../../lib/haptics.dart';
 import '../../lib/isolates.dart';
@@ -16,11 +17,13 @@ import '../../lib/share.dart';
 import '../../shell/role_shell.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
+import 'payments/expense_sheet.dart';
 import 'payments/finance_math.dart';
 import 'payments/finance_widgets.dart';
 import 'payments/payments_common.dart';
 
-const _setupNotice = 'Expenses, other income and budgets start working once the finance migration (20260929_finance.sql) is applied. Fee income already comes from payments.';
+const _setupNotice =
+    'Expenses, other income and budgets start working once the finance migration (20260929_finance.sql) is applied. Fee income already comes from payments.';
 
 List<JsonRow> _rows(Object? v) => v is List ? [for (final r in v) Map<String, dynamic>.from(r as Map)] : const [];
 
@@ -28,7 +31,9 @@ List<JsonRow> _rows(Object? v) => v is List ? [for (final r in v) Map<String, dy
 /// cockpit reads and pages with range(); the finance tables come back null while their migration is not applied.
 Future<Map<String, dynamic>> _fetchFinance(DateRange range, String today) async {
   final (from, to) = istUtcBounds(range);
-  final years = [for (final m in {...monthsTouching(range), ...lastSixMonths(today)}) m.$1];
+  final years = [
+    for (final m in {...monthsTouching(range), ...lastSixMonths(today)}) m.$1,
+  ];
   Future<Object?> optional(Future<Object?> f) async {
     try {
       return await f;
@@ -48,7 +53,13 @@ Future<Map<String, dynamic>> _fetchFinance(DateRange range, String today) async 
           .or('and(paid_at.gte."$from",paid_at.lt."$to"),and(paid_at.is.null,created_at.gte."$from",created_at.lt."$to")')
           .order('id'),
     ),
-    fetchAllRows(() => supabase.from('payments').select('id, student_id, amount, status, month, year, due_date, created_at').eq('status', 'pending').order('id')),
+    fetchAllRows(
+      () => supabase
+          .from('payments')
+          .select('id, student_id, amount, status, month, year, due_date, proof_url, transaction_id, created_at')
+          .eq('status', 'pending')
+          .order('id'),
+    ),
     // Fee-month basis for expected vs collected (period months + the 6-month chart).
     fetchAllRows(
       () => supabase
@@ -71,17 +82,24 @@ Future<Map<String, dynamic>> _fetchFinance(DateRange range, String today) async 
   // Fee payers who are no longer active: look their names up 200 ids at a time.
   final missing = {for (final f in fees) '${f['student_id']}'}.where((id) => id.isNotEmpty && !names.containsKey(id)).toList();
   for (var i = 0; i < missing.length; i += 200) {
-    final rows = await supabase.from('profiles').select('id, full_name, email').inFilter('id', missing.sublist(i, i + 200 > missing.length ? missing.length : i + 200));
+    final rows = await supabase
+        .from('profiles')
+        .select('id, full_name, email')
+        .inFilter('id', missing.sublist(i, i + 200 > missing.length ? missing.length : i + 200));
     for (final p in rows) {
       names['${p['id']}'] = nameOf(p);
     }
   }
   final budgets = res[6] as List?;
   return {
+    // Which period these rows are for: a period switch must never paint the previous period's numbers.
+    'range': _rangeKey(range),
     'fees': fees,
     'pending': res[1],
     'window': res[2],
-    'students': [for (final s in students) {'id': s['id'], 'created_at': s['created_at']}],
+    'students': [
+      for (final s in students) {'id': s['id'], 'created_at': s['created_at']},
+    ],
     'names': names,
     'expenses': res[4],
     'income': res[5],
@@ -89,34 +107,43 @@ Future<Map<String, dynamic>> _fetchFinance(DateRange range, String today) async 
   };
 }
 
+String _rangeKey(DateRange r) => '${r.start}_${r.end}';
+
 typedef _Parsed = ({List<FeeIncome> fees, List<FinanceEntry> entries, Map<String, String> names, Map<String, int> budgets, bool setupNeeded});
 
 _Parsed _parse(Map<String, dynamic> raw) => (
   fees: [for (final r in _rows(raw['fees'])) ?feeFromPayment(r)],
-  entries: [for (final r in _rows(raw['expenses'])) FinanceEntry.fromRow('expense', r), for (final r in _rows(raw['income'])) FinanceEntry.fromRow('income', r)],
+  entries: [
+    for (final r in _rows(raw['expenses'])) FinanceEntry.fromRow('expense', r),
+    for (final r in _rows(raw['income'])) FinanceEntry.fromRow('income', r),
+  ],
   names: {for (final e in ((raw['names'] as Map?) ?? const {}).entries) '${e.key}': '${e.value}'},
   budgets: {for (final e in ((raw['budgets'] as Map?) ?? const {}).entries) '${e.key}': (e.value as num).toInt()},
   setupNeeded: raw['expenses'] == null || raw['income'] == null || raw['budgets'] == null,
 );
 
 class _View {
+  final String key;
   final FinanceSummary s;
   final List<BudgetLine> budgetLines;
   final Map<String, int> budgets;
-  final List<FinanceTxn> top, recent;
-  final int ledgerCount, pendingAmount, pendingCount, expected, collectedForMonths, feeMonthCount;
+  final List<FinanceTxn> top, recent, entries;
+  final int ledgerCount, awaitingAmount, awaitingCount, expected, collectedForMonths, feeMonthCount, unpaidThisMonth;
   final List<AgeBucket> ageing;
   final List<FeeMonth> chart;
   final bool setupNeeded;
   const _View({
+    required this.key,
     required this.s,
     required this.budgetLines,
     required this.budgets,
     required this.top,
     required this.recent,
+    required this.entries,
     required this.ledgerCount,
-    required this.pendingAmount,
-    required this.pendingCount,
+    required this.awaitingAmount,
+    required this.awaitingCount,
+    required this.unpaidThisMonth,
     required this.expected,
     required this.collectedForMonths,
     required this.feeMonthCount,
@@ -138,20 +165,33 @@ _View _buildView(Map<String, dynamic> raw, DateRange r, String today) {
   final window = _rows(raw['window']);
   final periodMonths = monthsTouching(r);
   final period = feeMonths(periodMonths, students, window);
+  // The verification queue: pending fees the family backed with a screenshot or a UTR.
+  final awaiting = [
+    for (final x in pending)
+      if ('${x['proof_url'] ?? ''}'.isNotEmpty || '${x['transaction_id'] ?? ''}'.isNotEmpty) x,
+  ];
+  final chart = feeMonths(lastSixMonths(today), students, window);
+  final thisMonth = chart.isEmpty ? null : chart.last;
   return _View(
+    key: _rangeKey(r),
     s: s,
     budgetLines: budgetLines(s.byCategory, p.budgets, r),
     budgets: p.budgets,
     top: [for (final e in (p.entries.where((e) => e.kind == 'expense' && inRange(r, e.date)).toList()..sort((a, b) => b.amount - a.amount)).take(5)) txnOf(e)],
     recent: ledger.take(10).toList(),
+    entries: [
+      for (final t in ledger)
+        if (t.entry != null) t,
+    ],
     ledgerCount: ledger.length,
-    pendingAmount: pending.fold(0, (sum, x) => sum + ((x['amount'] as num?)?.toInt() ?? 0)),
-    pendingCount: pending.length,
+    awaitingAmount: awaiting.fold(0, (sum, x) => sum + ((x['amount'] as num?)?.toInt() ?? 0)),
+    awaitingCount: awaiting.length,
+    unpaidThisMonth: thisMonth == null ? 0 : (thisMonth.expected - thisMonth.collected).clamp(0, 1 << 40),
     expected: period.fold(0, (sum, m) => sum + m.expected),
     collectedForMonths: period.fold(0, (sum, m) => sum + m.collected),
     feeMonthCount: periodMonths.length,
     ageing: ageOverdue(pending, today),
-    chart: feeMonths(lastSixMonths(today), students, window),
+    chart: chart,
     setupNeeded: p.setupNeeded,
   );
 }
@@ -189,11 +229,15 @@ class AdminFinanceScreen extends HookConsumerWidget {
       decode: (j) => Map<String, dynamic>.from(j as Map),
       encode: (v) => v,
     );
-    final raw = data.data;
+    // Rows for another period (the frame before useAsyncData swaps keys) are never shown under this period's label.
+    final raw = data.data != null && (data.data!['range'] ?? _rangeKey(range)) == _rangeKey(range)
+        ? data.data
+        : null; // pre-tag caches: trust the per-range cache key
     final viewFuture = useMemoized(() => raw == null ? null : _viewAsync(raw, range, today), [raw, range]);
     final viewSnap = useFuture(viewFuture);
-    final view = raw == null ? null : viewSnap.data; // never paint a previous period's numbers
+    final view = raw != null && viewSnap.data?.key == _rangeKey(range) ? viewSnap.data : null;
     final exporting = useState(false);
+    final entries = useWindowed(view?.entries ?? const <FinanceTxn>[]);
 
     Future<void> exportCsv() async {
       if (raw == null) return;
@@ -213,8 +257,14 @@ class AdminFinanceScreen extends HookConsumerWidget {
     }
 
     Future<bool> saveBudgets(Map<String, int?> changes) async {
-      final set = [for (final e in changes.entries) if (e.value != null) {'category': e.key, 'monthly_limit': e.value}];
-      final cleared = [for (final e in changes.entries) if (e.value == null) e.key];
+      final set = [
+        for (final e in changes.entries)
+          if (e.value != null) {'category': e.key, 'monthly_limit': e.value},
+      ];
+      final cleared = [
+        for (final e in changes.entries)
+          if (e.value == null) e.key,
+      ];
       try {
         if (set.isNotEmpty) await supabase.from('expense_budgets').upsert(set);
         if (cleared.isNotEmpty) await supabase.from('expense_budgets').delete().inFilter('category', cleared);
@@ -238,10 +288,19 @@ class AdminFinanceScreen extends HookConsumerWidget {
       showBudgetsSheet(context, limits: v.budgets, spent: v.s.byCategory, periodLabel: rangeLabel(range), onSave: saveBudgets);
     }
 
-    void openPayments([int? bucket]) {
-      final path = bucket == null ? '/admin/payments' : '/admin/payments?age=$bucket';
+    /// Push (not go): Back returns to this cockpit instead of wiping the stack.
+    void openPayments([String query = '']) {
       haptics.lightClick();
-      context.go(path);
+      context.push('/admin/payments$query');
+    }
+
+    Future<void> openEntry(String kind, [FinanceEntry? editing]) async {
+      if (view?.setupNeeded == true) {
+        toast.info('Finance setup needed', _setupNotice);
+        return;
+      }
+      final saved = await showFinanceEntrySheet(context, kind: kind, editing: editing);
+      if (saved == true) await data.refetch();
     }
 
     final canPayments = adminCanOpen(scope, '/admin/payments');
@@ -250,14 +309,19 @@ class AdminFinanceScreen extends HookConsumerWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: Spacing.sm,
-        children: [CardHeader(title: title, subtitle: subtitle, right: right), ...children],
+        children: [
+          CardHeader(title: title, subtitle: subtitle, right: right),
+          ...children,
+        ],
       ),
     );
 
     Widget kv(String label, int value, {Color? color, bool bold = false}) => Row(
       spacing: Spacing.sm,
       children: [
-        Expanded(child: AppText(label, variant: TextVariant.small, tone: bold ? TextTone.defaultTone : TextTone.muted, fontWeight: bold ? FontWeight.w600 : null)),
+        Expanded(
+          child: AppText(label, variant: TextVariant.small, tone: bold ? TextTone.defaultTone : TextTone.muted, fontWeight: bold ? FontWeight.w600 : null),
+        ),
         AppText(rupees(value), variant: TextVariant.small, fontWeight: bold ? FontWeight.w800 : FontWeight.w600, color: color, style: tabularStyle),
       ],
     );
@@ -266,14 +330,31 @@ class AdminFinanceScreen extends HookConsumerWidget {
       final s = v.s;
       final margin = v.total > 0 ? v.net * 100 / v.total : null;
       final rate = v.expected > 0 ? v.collectedForMonths * 100 / v.expected : null;
-      final rateColor = rate == null ? c.mutedForeground : rate >= 90 ? Palette.emerald[600]! : rate >= 70 ? Palette.amber[600]! : Palette.rose[600]!;
+      final rateColor = rate == null
+          ? c.mutedForeground
+          : rate >= 90
+          ? Palette.emerald[600]!
+          : rate >= 70
+          ? Palette.amber[600]!
+          : Palette.rose[600]!;
       final monthsLabel = v.feeMonthCount == 1 ? '${monthNames[int.parse(range.start.substring(5, 7)) - 1]} fees' : '${v.feeMonthCount} fee months';
       final inTotal = s.cashIn + s.onlineIn;
 
       final stats = StatGrid(
         children: [
-          StatTile(label: 'Collected', value: rupees(s.feeIncome), sub: '${s.feeCount} payment${s.feeCount == 1 ? '' : 's'}', color: Palette.emerald[600], icon: Icon(LucideIcons.graduationCap, size: 20, color: Palette.emerald[600])),
-          StatTile(label: 'Expected', value: rupees(v.expected), sub: monthsLabel, icon: Icon(LucideIcons.target, size: 20, color: c.primary)),
+          StatTile(
+            label: 'Collected',
+            value: rupees(s.feeIncome),
+            sub: '${s.feeCount} payment${s.feeCount == 1 ? '' : 's'}',
+            color: Palette.emerald[600],
+            icon: Icon(LucideIcons.graduationCap, size: 20, color: Palette.emerald[600]),
+          ),
+          StatTile(
+            label: 'Expected',
+            value: rupees(v.expected),
+            sub: monthsLabel,
+            icon: Icon(LucideIcons.target, size: 20, color: c.primary),
+          ),
           StatTile(
             label: 'Collection rate',
             value: rate == null ? '—' : '${rate.toStringAsFixed(rate < 10 ? 1 : 0)}%',
@@ -282,36 +363,54 @@ class AdminFinanceScreen extends HookConsumerWidget {
             icon: Icon(LucideIcons.gauge, size: 20, color: rateColor),
           ),
           StatTile(
-            label: 'Outstanding',
-            value: rupees(v.pendingAmount),
-            sub: '${v.pendingCount} pending payment${v.pendingCount == 1 ? '' : 's'}',
+            label: 'Unpaid this month',
+            value: rupees(v.unpaidThisMonth),
+            sub: '${monthNames[int.parse(today.substring(5, 7)) - 1]} fees not yet in',
+            color: v.unpaidThisMonth > 0 ? Palette.rose[600] : Palette.emerald[600],
+            icon: Icon(LucideIcons.circleAlert, size: 20, color: v.unpaidThisMonth > 0 ? Palette.rose[600] : Palette.emerald[600]),
+            onTap: canPayments ? () => openPayments('?ledger=dues') : null,
+          ),
+          StatTile(
+            label: 'Awaiting verification',
+            value: '${v.awaitingCount}',
+            sub: v.awaitingCount == 0 ? 'Nothing to check' : '${rupees(v.awaitingAmount)} to verify',
             color: Palette.amber[600],
             icon: Icon(LucideIcons.hourglass, size: 20, color: Palette.amber[600]),
-            onTap: canPayments ? openPayments : null,
+            onTap: canPayments ? () => openPayments('?status=verify') : null,
           ),
-          StatTile(label: 'Expenses', value: rupees(s.expenses), sub: v.setupNeeded ? 'Not set up' : '${s.expenseCount} entr${s.expenseCount == 1 ? 'y' : 'ies'}', color: Palette.rose[600], icon: Icon(LucideIcons.trendingDown, size: 20, color: Palette.rose[600])),
+          StatTile(
+            label: 'Expenses',
+            value: rupees(s.expenses),
+            sub: v.setupNeeded ? 'Not set up' : '${s.expenseCount} entr${s.expenseCount == 1 ? 'y' : 'ies'}',
+            color: Palette.rose[600],
+            icon: Icon(LucideIcons.trendingDown, size: 20, color: Palette.rose[600]),
+            onTap: () => openEntry('expense'),
+          ),
+          StatTile(
+            label: 'Other income',
+            value: rupees(s.otherIncome),
+            sub: '${s.otherCount} entr${s.otherCount == 1 ? 'y' : 'ies'}',
+            color: Palette.indigo[500],
+            icon: Icon(LucideIcons.circlePlus, size: 20, color: Palette.indigo[500]),
+            onTap: () => openEntry('income'),
+          ),
           StatTile(
             label: v.net >= 0 ? 'Net profit' : 'Net loss',
             value: rupees(v.net.abs()),
-            sub: margin == null ? null : 'Margin ${margin.toStringAsFixed(margin.abs() < 10 ? 1 : 0)}%',
+            sub: 'Income ${rupees(v.total)}${margin == null ? '' : ' · margin ${margin.toStringAsFixed(margin.abs() < 10 ? 1 : 0)}%'}',
             color: v.net >= 0 ? Palette.emerald[600] : Palette.rose[600],
             icon: Icon(LucideIcons.piggyBank, size: 20, color: v.net >= 0 ? Palette.emerald[600] : Palette.rose[600]),
           ),
-          StatTile(label: 'Other income', value: rupees(s.otherIncome), sub: '${s.otherCount} entr${s.otherCount == 1 ? 'y' : 'ies'}', color: Palette.indigo[500], icon: Icon(LucideIcons.circlePlus, size: 20, color: Palette.indigo[500])),
-          StatTile(label: 'Total income', value: rupees(v.total), color: Palette.emerald[600], icon: Icon(LucideIcons.trendingUp, size: 20, color: Palette.emerald[600])),
         ],
       );
 
-      final ageing = card(
-        'Overdue ageing',
-        subtitle: canPayments ? 'Pending fees past their due date · tap a bucket to open them' : 'Pending fees past their due date',
-        [
-          if (v.ageing.every((b) => b.count == 0))
-            const AppText('No pending fee is past its due date.', variant: TextVariant.small, tone: TextTone.muted)
-          else
-            AgeingBuckets(buckets: v.ageing, onTap: canPayments ? openPayments : null),
-        ],
-      );
+      final ageing =
+          card('Overdue ageing', subtitle: canPayments ? 'Pending fees past their due date · tap a bucket to open them' : 'Pending fees past their due date', [
+            if (v.ageing.every((b) => b.count == 0))
+              const AppText('No pending fee is past its due date.', variant: TextVariant.small, tone: TextTone.muted)
+            else
+              AgeingBuckets(buckets: v.ageing, onTap: canPayments ? (b) => openPayments('?age=$b') : null),
+          ]);
       final chart = card('Collected vs expected', subtitle: 'Last 6 fee months', [CollectionChart(months: v.chart)]);
       final cash = inTotal + s.cashOut + s.onlineOut > 0
           ? card('Cash vs online', [
@@ -323,14 +422,27 @@ class AdminFinanceScreen extends HookConsumerWidget {
                       height: 8,
                       child: Row(
                         children: [
-                          if (s.cashIn > 0) Expanded(flex: s.cashIn, child: ColoredBox(color: Palette.amber[500]!)),
-                          if (s.onlineIn > 0) Expanded(flex: s.onlineIn, child: ColoredBox(color: c.primary)),
+                          if (s.cashIn > 0)
+                            Expanded(
+                              flex: s.cashIn,
+                              child: ColoredBox(color: Palette.amber[500]!),
+                            ),
+                          if (s.onlineIn > 0)
+                            Expanded(
+                              flex: s.onlineIn,
+                              child: ColoredBox(color: c.primary),
+                            ),
                         ],
                       ),
                     ),
                   ),
                 ),
-                AppText('${(s.cashIn * 100 / inTotal).round()}% cash · ${100 - (s.cashIn * 100 / inTotal).round()}% online', variant: TextVariant.caption, tone: TextTone.muted, style: tabularStyle),
+                AppText(
+                  '${(s.cashIn * 100 / inTotal).round()}% cash · ${100 - (s.cashIn * 100 / inTotal).round()}% online',
+                  variant: TextVariant.caption,
+                  tone: TextTone.muted,
+                  style: tabularStyle,
+                ),
               ],
               kv('Received in cash', s.cashIn),
               kv('Received online (UPI / GPay / bank)', s.onlineIn),
@@ -359,7 +471,13 @@ class AdminFinanceScreen extends HookConsumerWidget {
                       spacing: Spacing.sm,
                       children: [
                         Expanded(child: AppText(categoryLabel(l.category), variant: TextVariant.small, maxLines: 1)),
-                        AppText('${rupees(l.spent)}${l.budget != null ? ' / ${rupees(l.budget!)}' : ''}', variant: TextVariant.small, fontWeight: FontWeight.w600, color: over ? Palette.rose[600] : null, style: tabularStyle),
+                        AppText(
+                          '${rupees(l.spent)}${l.budget != null ? ' / ${rupees(l.budget!)}' : ''}',
+                          variant: TextVariant.small,
+                          fontWeight: FontWeight.w600,
+                          color: over ? Palette.rose[600] : null,
+                          style: tabularStyle,
+                        ),
                       ],
                     ),
                     if (pct != null)
@@ -367,7 +485,16 @@ class AdminFinanceScreen extends HookConsumerWidget {
                         label: '${categoryLabel(l.category)} budget used ${pct.round()}%',
                         child: ClipRRect(
                           borderRadius: BorderRadius.circular(3),
-                          child: LinearProgressIndicator(value: pct / 100, minHeight: 6, backgroundColor: c.muted, color: over ? Palette.rose[500] : pct > 80 ? Palette.amber[500] : Palette.emerald[500]),
+                          child: LinearProgressIndicator(
+                            value: pct / 100,
+                            minHeight: 6,
+                            backgroundColor: c.muted,
+                            color: over
+                                ? Palette.rose[500]
+                                : pct > 80
+                                ? Palette.amber[500]
+                                : Palette.emerald[500],
+                          ),
                         ),
                       ),
                   ],
@@ -375,17 +502,60 @@ class AdminFinanceScreen extends HookConsumerWidget {
               }(),
         ],
       );
-      final top = v.top.isEmpty ? null : card('Top expenses', [for (final t in v.top) FinanceTxnRow(key: ValueKey(t.id), txn: t)]);
+      FinanceTxnRow row(FinanceTxn t) => FinanceTxnRow(key: ValueKey(t.id), txn: t, onTap: t.entry == null ? null : () => openEntry(t.entry!.kind, t.entry));
+      final top = v.top.isEmpty ? null : card('Top expenses', [for (final t in v.top) row(t)]);
+      final book = card(
+        'Expenses & other income',
+        subtitle: v.setupNeeded ? 'Needs the finance migration' : '${v.entries.length} in ${rangeLabel(range)} · tap one to edit',
+        [
+          Wrap(
+            spacing: Spacing.sm,
+            runSpacing: Spacing.sm,
+            children: [
+              AppButton(
+                title: 'Add expense',
+                size: ButtonSize.sm,
+                variant: ButtonVariant.outline,
+                onPressed: () => openEntry('expense'),
+                icon: Icon(LucideIcons.arrowUpRight, size: 15, color: Palette.rose[600]),
+              ),
+              AppButton(
+                title: 'Add income',
+                size: ButtonSize.sm,
+                variant: ButtonVariant.outline,
+                onPressed: () => openEntry('income'),
+                icon: Icon(LucideIcons.arrowDownLeft, size: 15, color: Palette.emerald[600]),
+              ),
+            ],
+          ),
+          if (v.entries.isEmpty)
+            EmptyState(
+              title: 'No expenses or other income in this period',
+              description: 'Add rent, salaries, bills or admission fees to see your real profit.',
+              action: v.setupNeeded ? null : () => openEntry('expense'),
+              actionLabel: 'Add expense',
+            )
+          else ...[
+            for (final t in entries.visible) row(t),
+            ShowMore(remaining: entries.remaining, pageSize: entries.pageSize, onTap: entries.showMore),
+          ],
+        ],
+      );
       final recent = card('Recent transactions', subtitle: '${v.ledgerCount} in ${rangeLabel(range)}', [
         if (v.recent.isEmpty)
-          EmptyState(title: 'Nothing received or spent in this period yet', description: 'Try a longer period.', action: () => kind.value = PeriodKind.thisFy, actionLabel: 'Show this FY')
+          EmptyState(
+            title: 'Nothing received or spent in this period yet',
+            description: 'Try a longer period.',
+            action: () => kind.value = PeriodKind.thisFy,
+            actionLabel: 'Show this FY',
+          )
         else
-          for (final t in v.recent) FinanceTxnRow(key: ValueKey(t.id), txn: t),
+          for (final t in v.recent) row(t),
         if (v.ledgerCount > 10) const AppText('Export (top right) for the full ledger.', variant: TextVariant.caption, tone: TextTone.muted),
       ]);
 
       final left = [ageing, chart, ?cash];
-      final right = [budgets, ?top, recent];
+      final right = [book, budgets, ?top, recent];
       return [
         if (v.setupNeeded)
           SummaryBox(
@@ -402,11 +572,18 @@ class AdminFinanceScreen extends HookConsumerWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             spacing: Spacing.md,
             children: [
-              Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, spacing: Spacing.md, children: left)),
-              Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, spacing: Spacing.md, children: right)),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, spacing: Spacing.md, children: left),
+              ),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, spacing: Spacing.md, children: right),
+              ),
             ],
           )
-        else ...[...left, ...right],
+        else ...[
+          ...left,
+          ...right,
+        ],
       ];
     }
 

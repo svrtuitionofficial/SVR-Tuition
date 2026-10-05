@@ -10,7 +10,22 @@ import '../../../lib/payment_status.dart';
 
 typedef JsonRow = Map<String, dynamic>;
 
-const expenseCategories = ['salary', 'rent', 'electricity', 'internet', 'stationery', 'printing', 'marketing', 'maintenance', 'software', 'travel', 'refreshments', 'equipment', 'tax', 'misc'];
+const expenseCategories = [
+  'salary',
+  'rent',
+  'electricity',
+  'internet',
+  'stationery',
+  'printing',
+  'marketing',
+  'maintenance',
+  'software',
+  'travel',
+  'refreshments',
+  'equipment',
+  'tax',
+  'misc',
+];
 
 const _categoryLabels = {
   'salary': 'Tutor salary',
@@ -81,7 +96,13 @@ DateRange monthRange(int y, int m) => DateRange(_ymd(_utc(y, m, 1)), _ymd(_utc(y
 
 enum PeriodKind { thisMonth, lastMonth, thisQuarter, thisFy, custom }
 
-const periodLabels = {PeriodKind.thisMonth: 'This month', PeriodKind.lastMonth: 'Last month', PeriodKind.thisQuarter: 'This quarter', PeriodKind.thisFy: 'This FY', PeriodKind.custom: 'Custom'};
+const periodLabels = {
+  PeriodKind.thisMonth: 'This month',
+  PeriodKind.lastMonth: 'Last month',
+  PeriodKind.thisQuarter: 'This quarter',
+  PeriodKind.thisFy: 'This FY',
+  PeriodKind.custom: 'Custom',
+};
 
 /// The range a period stands for on [today]. Indian financial year: 1 April – 31 March.
 DateRange resolvePeriod(PeriodKind kind, String today, [DateRange? custom]) {
@@ -96,7 +117,9 @@ DateRange resolvePeriod(PeriodKind kind, String today, [DateRange? custom]) {
       final fy = m >= 4 ? y : y - 1;
       return DateRange('$fy-04-01', '${fy + 1}-03-31');
     case PeriodKind.custom:
-      if (custom != null && custom.start.isNotEmpty && custom.end.isNotEmpty) return custom.start.compareTo(custom.end) <= 0 ? custom : DateRange(custom.end, custom.start);
+      if (custom != null && custom.start.isNotEmpty && custom.end.isNotEmpty) {
+        return custom.start.compareTo(custom.end) <= 0 ? custom : DateRange(custom.end, custom.start);
+      }
       return monthRange(y, m);
     case PeriodKind.thisMonth:
       return monthRange(y, m);
@@ -140,7 +163,19 @@ class FinanceEntry {
   final String id, category, title, date, method;
   final int amount;
   final String? paidTo, referenceNo, notes, createdAt;
-  const FinanceEntry({required this.kind, required this.id, required this.category, required this.title, required this.amount, required this.date, required this.method, this.paidTo, this.referenceNo, this.notes, this.createdAt});
+  const FinanceEntry({
+    required this.kind,
+    required this.id,
+    required this.category,
+    required this.title,
+    required this.amount,
+    required this.date,
+    required this.method,
+    this.paidTo,
+    this.referenceNo,
+    this.notes,
+    this.createdAt,
+  });
 
   factory FinanceEntry.fromRow(String kind, JsonRow r) => FinanceEntry(
     kind: kind,
@@ -173,7 +208,14 @@ FeeIncome? feeFromPayment(JsonRow p) {
   final amount = _int(p['amount']);
   final at = _s(p['paid_at']) ?? _s(p['created_at']);
   if (amount <= 0 || at == null) return null;
-  return FeeIncome(id: '${p['id'] ?? ''}', studentId: '${p['student_id'] ?? ''}', amount: amount, method: _s(p['payment_method']) ?? 'upi', date: formatDateIST(at), at: at);
+  return FeeIncome(
+    id: '${p['id'] ?? ''}',
+    studentId: '${p['student_id'] ?? ''}',
+    amount: amount,
+    method: _s(p['payment_method']) ?? 'upi',
+    date: formatDateIST(at),
+    at: at,
+  );
 }
 
 // ---------------------------------------------------------------- aggregation
@@ -236,17 +278,31 @@ class FinanceTxn {
   final String id, type, category, title, date, method;
   final int amount;
   final FinanceEntry? entry;
-  const FinanceTxn({required this.id, required this.type, required this.category, required this.title, required this.amount, required this.date, required this.method, this.entry});
+  const FinanceTxn({
+    required this.id,
+    required this.type,
+    required this.category,
+    required this.title,
+    required this.amount,
+    required this.date,
+    required this.method,
+    this.entry,
+  });
   bool get isIn => type != 'expense';
 }
 
-FinanceTxn txnOf(FinanceEntry e) => FinanceTxn(id: '${e.kind}-${e.id}', type: e.kind, category: e.category, title: e.title, amount: e.amount, date: e.date, method: e.method, entry: e);
+FinanceTxn txnOf(FinanceEntry e) =>
+    FinanceTxn(id: '${e.kind}-${e.id}', type: e.kind, category: e.category, title: e.title, amount: e.amount, date: e.date, method: e.method, entry: e);
 
 /// Fees + other income + expenses inside r, newest first.
 List<FinanceTxn> mergedLedger(List<FeeIncome> fees, List<FinanceEntry> entries, DateRange r, Map<String, String> names) {
   final out = <(FinanceTxn, String)>[
     for (final f in fees)
-      if (inRange(r, f.date)) (FinanceTxn(id: 'fee-${f.id}', type: 'fee', category: 'fee', title: names[f.studentId] ?? 'Student', amount: f.amount, date: f.date, method: f.method), f.at),
+      if (inRange(r, f.date))
+        (
+          FinanceTxn(id: 'fee-${f.id}', type: 'fee', category: 'fee', title: names[f.studentId] ?? 'Student', amount: f.amount, date: f.date, method: f.method),
+          f.at,
+        ),
     for (final e in entries)
       if (inRange(r, e.date)) (txnOf(e), e.createdAt ?? ''),
   ]..sort((a, b) => a.$1.date != b.$1.date ? b.$1.date.compareTo(a.$1.date) : b.$2.compareTo(a.$2));
@@ -296,7 +352,10 @@ List<FeeMonth> feeMonths(List<(int, int)> months, List<JsonRow> students, List<J
       (
         year: y,
         month: m,
-        expected: joined.fold<int>(0, (sum, s) => s.key <= y * 12 + m && !waived.contains('${s.id}|$y|$m') ? sum + (fee[s.id]?.$2 ?? defaultMonthlyFeePaise) : sum),
+        expected: joined.fold<int>(
+          0,
+          (sum, s) => s.key <= y * 12 + m && !waived.contains('${s.id}|$y|$m') ? sum + (fee[s.id]?.$2 ?? defaultMonthlyFeePaise) : sum,
+        ),
         collected: collected[y * 12 + m] ?? 0,
       ),
   ];
@@ -320,7 +379,11 @@ int? ageBucketOf(JsonRow p, String today) {
   if (due == null) return null;
   final days = dayDiff(due, today);
   if (days < 1) return null;
-  return days <= 30 ? 0 : days <= 60 ? 1 : 2;
+  return days <= 30
+      ? 0
+      : days <= 60
+      ? 1
+      : 2;
 }
 
 typedef OverdueStudent = ({String studentId, int amount, int payments, int maxDays});
@@ -346,11 +409,21 @@ List<AgeBucket> ageOverdue(Iterable<JsonRow> rows, String today) {
     final sid = '${p['student_id']}';
     final days = dayDiff(dueDateOf(p)!, today);
     final cur = perStudent[sid];
-    perStudent[sid] = (amount: (cur?.amount ?? 0) + amount, payments: (cur?.payments ?? 0) + 1, maxDays: cur == null || days > cur.maxDays ? days : cur.maxDays);
+    perStudent[sid] = (
+      amount: (cur?.amount ?? 0) + amount,
+      payments: (cur?.payments ?? 0) + 1,
+      maxDays: cur == null || days > cur.maxDays ? days : cur.maxDays,
+    );
   }
   for (final e in perStudent.entries) {
     final v = e.value;
-    buckets[v.maxDays <= 30 ? 0 : v.maxDays <= 60 ? 1 : 2].students.add((studentId: e.key, amount: v.amount, payments: v.payments, maxDays: v.maxDays));
+    buckets[v.maxDays <= 30
+            ? 0
+            : v.maxDays <= 60
+            ? 1
+            : 2]
+        .students
+        .add((studentId: e.key, amount: v.amount, payments: v.payments, maxDays: v.maxDays));
   }
   for (final b in buckets) {
     b.students.sort((a, b) => b.amount - a.amount);
@@ -388,8 +461,18 @@ String paiseToInput(int paise) => paise % 100 == 0 ? '${paise ~/ 100}' : (paise 
 const maxEntryPaise = 1000000000;
 
 String _rs(int paise) => (paise / 100).toStringAsFixed(paise % 100 == 0 ? 0 : 2);
-String _cell(String v) => RegExp(r'[",\n]').hasMatch(v) ? '"${v.replaceAll('"', '""')}"' : v;
-String _csv(List<List<String>> rows) => rows.map((r) => r.map(_cell).join(',')).join('\n');
+
+/// One CSV cell, safe to open in Excel / Google Sheets: text starting with = + - @ (or a tab / CR) is prefixed with
+/// an apostrophe so a student name or expense title can never run as a formula (CSV injection). Plain numbers,
+/// including negative amounts, stay numbers.
+String safeCsvCell(String v) {
+  final s = RegExp(r'^[=+\-@\t\r]').hasMatch(v) && !RegExp(r'^-?\d+(\.\d+)?$').hasMatch(v) ? "'$v" : v;
+  return RegExp(r'[",\n\r]').hasMatch(s) ? '"${s.replaceAll('"', '""')}"' : s;
+}
+
+/// Rows → CSV text with [safeCsvCell] escaping.
+String csvTable(List<List<String>> rows) => rows.map((r) => r.map(safeCsvCell).join(',')).join('\n');
+String _csv(List<List<String>> rows) => csvTable(rows);
 
 /// Profit & loss for r followed by the cashbook (money in / out per line), as one CSV (web `financeCsv`).
 String financeCsv(DateRange r, List<FeeIncome> fees, List<FinanceEntry> entries, Map<String, String> names, Map<String, int> budgets) {
@@ -417,7 +500,11 @@ String financeCsv(DateRange r, List<FeeIncome> fees, List<FinanceEntry> entries,
     for (final t in mergedLedger(fees, entries, r, names).reversed)
       [
         t.date,
-        t.type == 'fee' ? 'Fee' : t.type == 'income' ? 'Other income' : 'Expense',
+        t.type == 'fee'
+            ? 'Fee'
+            : t.type == 'income'
+            ? 'Other income'
+            : 'Expense',
         categoryLabel(t.category),
         t.title,
         methodLabel(t.method),

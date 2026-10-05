@@ -29,7 +29,7 @@ class AccessAdmin {
       AccessAdmin(id: j['id'] as String, name: j['name'] as String? ?? '', email: j['email'] as String? ?? '', sections: parseAdminSections(j['sections']));
 }
 
-/// [missing] = admin_scopes is not deployed (20261004_admin_scopes.sql not applied).
+/// [missing] = admin_scopes is not deployed (20261003_admin_scopes.sql not applied).
 typedef _AccessData = ({List<AccessAdmin> admins, bool missing});
 
 Future<_AccessData> _fetch() async {
@@ -127,7 +127,7 @@ class AdminAccessScreen extends HookConsumerWidget {
               EmptyState(
                 icon: const Icon(LucideIcons.databaseZap, size: 26),
                 title: 'Workspaces are not enabled yet',
-                description: 'Run 20261004_admin_scopes.sql to enable workspaces.',
+                description: 'Apply the 20261003_admin_scopes.sql migration in Supabase (SQL editor), then tap Check again.',
                 action: data.refetch,
                 actionLabel: 'Check again',
               )

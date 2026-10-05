@@ -34,10 +34,17 @@ class _Enrolled {
 
 class _Data {
   final Batch batch;
+  /// Active batches (move targets).
   final List<Batch> allBatches;
   final List<_Enrolled> enrolled;
   final List<Profile> available;
-  const _Data({required this.batch, required this.allBatches, required this.enrolled, required this.available});
+  /// Student id → names of the OTHER batches they are actively enrolled in (shown next to "Available").
+  final Map<String, List<String>> otherBatches;
+  const _Data({required this.batch, required this.allBatches, required this.enrolled, required this.available, this.otherBatches = const {}});
+
+  /// Seats are held by active students only: a deactivated student still on the roster does not block an add.
+  int get activeCount => enrolled.where((e) => e.student.isActive).length;
+  int get seatsLeft => max(batch.capacity - activeCount, 0);
 }
 
 const _notFound = 'Batch not found';
@@ -59,10 +66,13 @@ Future<_Data> _load(String batchId) async {
             throw e;
           },
         ),
-    supabase.from('batches').select('id, name').eq('is_active', true).order('name', ascending: true).then<Object?>((r) => r, onError: (_) => const <_Row>[]),
+    supabase.from('batches').select('id, name, subject, is_active').order('name', ascending: true).then<Object?>((r) => r, onError: (_) => const <_Row>[]),
     selectAll((f, t) => supabase.from('enrollments').select('id, enrolled_at, student_id, profiles:student_id(id, full_name, email, is_active, role)').eq('batch_id', batchId).eq('is_active', true).order('id').range(f, t))
         .then<Object?>((r) => r, onError: (_) => null),
     selectAll((f, t) => supabase.from('profiles').select('id, full_name, email').eq('role', 'student').eq('is_active', true).order('id').range(f, t)).then<Object?>((r) => r, onError: (_) => null),
+    // Where everyone else currently sits, so "Available" can say "already in Class 9 - B" before a double enrolment.
+    selectAll((f, t) => supabase.from('enrollments').select('student_id, batch_id').eq('is_active', true).neq('batch_id', batchId).order('id').range(f, t))
+        .then<Object?>((r) => r, onError: (_) => const <_Row>[]),
   ]);
   final batchRow = res[0] as _Row?;
   if (batchRow == null) throw Exception(_notFound);
@@ -79,8 +89,14 @@ Future<_Data> _load(String batchId) async {
   enrolled.sort((a, b) => _byLabel(_labelOf(a.student), _labelOf(b.student)));
   final enrolledIds = enrRows.map((r) => r['student_id'] as String).toSet();
   final available = profRows.map(Profile.fromJson).where((p) => !enrolledIds.contains(p.id)).toList()..sort((a, b) => _byLabel(_labelOf(a), _labelOf(b)));
-  final allBatches = batchesRows.map(Batch.fromJson).toList()..sort((a, b) => _byLabel(a.name, b.name));
-  return _Data(batch: Batch.fromJson(batchRow), allBatches: allBatches, enrolled: enrolled, available: available);
+  final everyBatch = batchesRows.map(Batch.fromJson).toList()..sort((a, b) => _byLabel(a.name, b.name));
+  final names = {for (final b in everyBatch) b.id: b.name};
+  final otherBatches = <String, List<String>>{};
+  for (final r in res[4] as List<_Row>) {
+    final name = names[r['batch_id']];
+    if (name != null) (otherBatches[r['student_id'] as String] ??= []).add(name);
+  }
+  return _Data(batch: Batch.fromJson(batchRow), allBatches: [for (final b in everyBatch) if (b.isActive) b], enrolled: enrolled, available: available, otherBatches: otherBatches);
 }
 
 /// Activates (stamping enrolled_at, as every reactivation did) or deactivates enrollments, 200 ids per request.
@@ -138,7 +154,9 @@ class AdminBatchEnrollmentsScreen extends HookConsumerWidget {
     final batch = data.data?.batch;
     final enrolled = data.data?.enrolled ?? const <_Enrolled>[];
     final available = data.data?.available ?? const <Profile>[];
-    final remainingSeats = batch != null ? max(batch.capacity - enrolled.length, 0) : 0;
+    final activeCount = data.data?.activeCount ?? 0;
+    final remainingSeats = data.data?.seatsLeft ?? 0;
+    final selectedSet = useMemoized(() => selected.value.toSet(), [selected.value]);
 
     useEffect(() {
       final d = data.data;
@@ -208,13 +226,28 @@ class AdminBatchEnrollmentsScreen extends HookConsumerWidget {
           }
         }
         final seatsNeeded = reactivate.length + insert.length;
-        if (d.enrolled.length + seatsNeeded > d.batch.capacity) {
-          toast.error('Not enough seats in this batch for the selected add operation');
+        if (d.activeCount + seatsNeeded > d.batch.capacity) {
+          toast.error('Not enough seats', '$seatsNeeded needed, ${d.seatsLeft} left in ${d.batch.name}. Raise the capacity or pick fewer students.');
           return false;
         }
         if (seatsNeeded == 0) {
           toast.info('All selected students are already enrolled');
           return false;
+        }
+        // Allowed (a student can attend two batches), but never by accident.
+        final elsewhere = unique.where((id) => (d.otherBatches[id] ?? const []).isNotEmpty).length;
+        if (elsewhere > 0 && context.mounted) {
+          processing.value = false;
+          final ok = await confirm(
+            context,
+            elsewhere == unique.length && unique.length == 1
+                ? 'This student is already in ${d.otherBatches[unique.first]!.join(', ')}. Add them to ${d.batch.name} as well? They will attend both batches.'
+                : '$elsewhere of the ${unique.length} selected students are already in another batch. Add them here as well? They will attend both. To switch batches instead, use "Move" on their current batch.',
+            title: 'Enrol in two batches?',
+            confirmLabel: 'Add to both',
+          );
+          if (!ok || !context.mounted) return false;
+          processing.value = true;
         }
         if (reactivate.isNotEmpty) await _setActive(reactivate, true);
         var inserted = <String>[];
@@ -223,7 +256,7 @@ class AdminBatchEnrollmentsScreen extends HookConsumerWidget {
           inserted = rows.map((r) => r['id'] as String).toList();
         }
         await reloadQuiet();
-        toast.success('Added $seatsNeeded student${_plural(seatsNeeded)}${alreadyActive > 0 ? ', $alreadyActive already active' : ''}');
+        toast.success('Added $seatsNeeded student${_plural(seatsNeeded)} to ${d.batch.name}', alreadyActive > 0 ? '$alreadyActive already active' : null);
         final undoIds = [...reactivate, ...inserted];
         if (undoIds.isNotEmpty) {
           offerUndo(() async {
@@ -258,7 +291,7 @@ class AdminBatchEnrollmentsScreen extends HookConsumerWidget {
       try {
         await _setActive(ids, false);
         await reloadQuiet();
-        toast.success('Removed ${ids.length} student${_plural(ids.length)} from batch');
+        toast.success('Removed ${ids.length} student${_plural(ids.length)} from ${batch?.name ?? 'the batch'}');
         offerUndo(() async {
           try {
             await _setActive(ids, true);
@@ -299,7 +332,8 @@ class AdminBatchEnrollmentsScreen extends HookConsumerWidget {
       }
       final ok = await confirm(context, 'Move ${ids.length} selected student(s) to ${target.name}?', confirmLabel: 'Move');
       if (!ok) return;
-      final rows = d.enrolled.where((s) => ids.contains(s.enrollmentId)).toList();
+      final idSet = ids.toSet();
+      final rows = d.enrolled.where((s) => idSet.contains(s.enrollmentId)).toList();
       final studentIds = rows.map((s) => s.student.id).toList();
       if (studentIds.isEmpty) {
         toast.error('No valid selected students found for move');
@@ -380,7 +414,7 @@ class AdminBatchEnrollmentsScreen extends HookConsumerWidget {
       }
     }
 
-    final allFilteredSelected = filteredEnrolled.isNotEmpty && filteredEnrolled.every((s) => selected.value.contains(s.enrollmentId));
+    final allFilteredSelected = filteredEnrolled.isNotEmpty && filteredEnrolled.every((s) => selectedSet.contains(s.enrollmentId));
 
     Widget body;
     if (data.loading && data.data == null) {
@@ -395,7 +429,7 @@ class AdminBatchEnrollmentsScreen extends HookConsumerWidget {
       body = AppScreen(
         refreshing: data.refreshing,
         onRefresh: data.refresh,
-        bottomInset: undo.value != null ? 72 : 0,
+        // The Undo bar sits in the Scaffold's bottom slot, which already shrinks this body.
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           spacing: Spacing.md,
@@ -414,12 +448,16 @@ class AdminBatchEnrollmentsScreen extends HookConsumerWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const AppText('Batch Roster Manager', variant: TextVariant.title),
-                AppText('${batch.name} - ${batch.subject} - Capacity ${enrolled.length}/${batch.capacity}', variant: TextVariant.caption, tone: TextTone.muted),
+                AppText(
+                  '${batch.name} - ${batch.subject} - Capacity $activeCount/${batch.capacity}${enrolled.length > activeCount ? ' · ${enrolled.length - activeCount} deactivated (no seat)' : ''}',
+                  variant: TextVariant.caption,
+                  tone: TextTone.muted,
+                ),
               ],
             ),
             StatGrid(
               children: [
-                StatTile(label: 'Enrolled', value: enrolled.length, color: Palette.indigo[600]),
+                StatTile(label: 'Enrolled', value: activeCount, color: Palette.indigo[600]),
                 StatTile(label: 'Available', value: available.length, color: Palette.emerald[600]),
                 StatTile(label: 'Remaining Seats', value: remainingSeats, color: Palette.amber[600]),
                 StatTile(label: 'Selected', value: selected.value.length, color: Palette.blue[600]),
@@ -448,20 +486,6 @@ class AdminBatchEnrollmentsScreen extends HookConsumerWidget {
                 );
               },
             ),
-            if (undo.value != null)
-              Container(
-                padding: const EdgeInsets.all(Spacing.md),
-                decoration: BoxDecoration(color: isDark ? Palette.slate[800] : Palette.slate[900], borderRadius: BorderRadius.circular(Radii.lg)),
-                child: Row(
-                  spacing: Spacing.md,
-                  children: [
-                    const Expanded(
-                      child: AppText('Change applied', variant: TextVariant.label, tone: TextTone.inverse),
-                    ),
-                    AppButton(title: 'Undo', size: ButtonSize.sm, variant: ButtonVariant.secondary, onPressed: runUndo, disabled: processing.value),
-                  ],
-                ),
-              ),
             AppCard(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -488,9 +512,10 @@ class AdminBatchEnrollmentsScreen extends HookConsumerWidget {
                               size: ButtonSize.sm,
                               variant: ButtonVariant.outline,
                               disabled: processing.value || filteredEnrolled.isEmpty,
-                              onPressed: () => selected.value = allFilteredSelected
-                                  ? selected.value.where((id) => !filteredEnrolled.any((s) => s.enrollmentId == id)).toList()
-                                  : {...selected.value, ...filteredEnrolled.map((s) => s.enrollmentId)}.toList(),
+                              onPressed: () {
+                                final filteredIds = {for (final s in filteredEnrolled) s.enrollmentId};
+                                selected.value = allFilteredSelected ? selected.value.where((id) => !filteredIds.contains(id)).toList() : {...selected.value, ...filteredIds}.toList();
+                              },
                             ),
                             AppButton(
                               title: 'Remove Selected',
@@ -533,7 +558,7 @@ class AdminBatchEnrollmentsScreen extends HookConsumerWidget {
                     for (final s in enrolledRows.visible)
                       CheckRow(
                         key: ValueKey(s.enrollmentId),
-                        checked: selected.value.contains(s.enrollmentId),
+                        checked: selectedSet.contains(s.enrollmentId),
                         onToggle: () => selected.value = _toggleIn(selected.value, s.enrollmentId),
                         title: (s.student.fullName?.isNotEmpty ?? false) ? s.student.fullName! : 'No name',
                         subtitle: '${s.student.email} · Enrolled: ${_localDate(s.enrolledAt)}',
@@ -561,7 +586,28 @@ class AdminBatchEnrollmentsScreen extends HookConsumerWidget {
       );
     }
 
-    return Scaffold(appBar: stackAppBar(context, ref, 'Batch Roster'), body: body);
+    // The Undo bar lives in the Scaffold's bottom slot: inside the scroll body it sat under the fold.
+    return Scaffold(
+      appBar: stackAppBar(context, ref, 'Batch Roster'),
+      body: body,
+      bottomNavigationBar: undo.value == null
+          ? null
+          : SafeArea(
+              top: false,
+              child: Container(
+                margin: const EdgeInsets.fromLTRB(Spacing.md, 0, Spacing.md, Spacing.sm),
+                padding: const EdgeInsets.symmetric(horizontal: Spacing.md, vertical: Spacing.sm),
+                decoration: BoxDecoration(color: isDark ? Palette.slate[800] : Palette.slate[900], borderRadius: BorderRadius.circular(Radii.lg)),
+                child: Row(
+                  spacing: Spacing.md,
+                  children: [
+                    const Expanded(child: AppText('Change applied', variant: TextVariant.label, tone: TextTone.inverse, maxLines: 2)),
+                    AppButton(title: 'Undo', size: ButtonSize.sm, variant: ButtonVariant.secondary, onPressed: runUndo, disabled: processing.value),
+                  ],
+                ),
+              ),
+            ),
+    );
   }
 }
 
@@ -588,10 +634,12 @@ class _AddStudentsSheet extends HookConsumerWidget {
     final addSearch = useState('');
     final aq = useDebounced(addSearch.value, const Duration(milliseconds: 300)) ?? addSearch.value;
     final available = d?.available ?? const <Profile>[];
-    final remainingSeats = d == null ? 0 : max(d.batch.capacity - d.enrolled.length, 0);
+    final remainingSeats = d?.seatsLeft ?? 0;
+    final other = d?.otherBatches ?? const <String, List<String>>{};
     final filteredAvailable = useMemoized(() => available.where((s) => _matches(s, aq)).toList(), [available, aq]);
     final availableRows = useWindowed(filteredAvailable);
-    final allAvailSelected = filteredAvailable.isNotEmpty && filteredAvailable.every((s) => sel.contains(s.id));
+    final selSet = useMemoized(() => sel.toSet(), [sel]);
+    final allAvailSelected = filteredAvailable.isNotEmpty && filteredAvailable.every((s) => selSet.contains(s.id));
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -643,8 +691,10 @@ class _AddStudentsSheet extends HookConsumerWidget {
                       size: ButtonSize.sm,
                       variant: ButtonVariant.outline,
                       disabled: busy || filteredAvailable.isEmpty,
-                      onPressed: () =>
-                          selectedAvailable.value = allAvailSelected ? sel.where((id) => !filteredAvailable.any((s) => s.id == id)).toList() : {...sel, ...filteredAvailable.map((s) => s.id)}.toList(),
+                      onPressed: () {
+                        final ids = {for (final s in filteredAvailable) s.id};
+                        selectedAvailable.value = allAvailSelected ? sel.where((id) => !ids.contains(id)).toList() : {...sel, ...ids}.toList();
+                      },
                     ),
                     AppButton(
                       title: 'Add Selected (${sel.length})',
@@ -667,10 +717,12 @@ class _AddStudentsSheet extends HookConsumerWidget {
                   for (final s in availableRows.visible)
                     CheckRow(
                       key: ValueKey(s.id),
-                      checked: sel.contains(s.id),
+                      checked: selSet.contains(s.id),
                       onToggle: () => selectedAvailable.value = _toggleIn(sel, s.id),
                       title: _labelOf(s),
                       subtitle: s.email,
+                      badge: (other[s.id] ?? const []).isEmpty ? const AppBadge(label: 'No batch', tone: BadgeTone.success) : AppBadge(label: 'In ${other[s.id]!.join(', ')}', tone: BadgeTone.warning),
+
                       disabled: busy,
                       right: AppButton(
                         title: 'Add',

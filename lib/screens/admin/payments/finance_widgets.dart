@@ -50,8 +50,12 @@ class FinancePeriodBar extends StatelessWidget {
           Row(
             spacing: Spacing.sm,
             children: [
-              Expanded(child: DateField(label: 'From', value: range.start, maximumDate: max, onChanged: (v) => onChange(PeriodKind.custom, DateRange(v, range.end)))),
-              Expanded(child: DateField(label: 'To', value: range.end, maximumDate: max, onChanged: (v) => onChange(PeriodKind.custom, DateRange(range.start, v)))),
+              Expanded(
+                child: DateField(label: 'From', value: range.start, maximumDate: max, onChanged: (v) => onChange(PeriodKind.custom, DateRange(v, range.end))),
+              ),
+              Expanded(
+                child: DateField(label: 'To', value: range.end, maximumDate: max, onChanged: (v) => onChange(PeriodKind.custom, DateRange(range.start, v))),
+              ),
             ],
           ),
         AppText(rangeLabel(range), variant: TextVariant.small, tone: TextTone.muted),
@@ -63,12 +67,25 @@ class FinancePeriodBar extends StatelessWidget {
 /// One cashbook line (web `FinanceTxnRow`).
 class FinanceTxnRow extends ConsumerWidget {
   final FinanceTxn txn;
-  const FinanceTxnRow({super.key, required this.txn});
+
+  /// Opens the entry for editing (expenses / other income); null for fee rows.
+  final VoidCallback? onTap;
+  const FinanceTxnRow({super.key, required this.txn, this.onTap});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final tint = txn.isIn ? Palette.emerald[600]! : Palette.rose[600]!;
     final meta = [categoryLabel(txn.category), methodLabel(txn.method), formatDisplayDateIST(txn.date), ?txn.entry?.paidTo].join(' · ');
+    final row = _row(tint, meta);
+    if (onTap == null) return row;
+    return Semantics(
+      button: true,
+      label: 'Edit ${txn.title}',
+      child: Tap(onTap: onTap, child: row),
+    );
+  }
+
+  Widget _row(Color tint, String meta) {
     return ConstrainedBox(
       constraints: const BoxConstraints(minHeight: kTouchTarget),
       child: Padding(
@@ -102,6 +119,7 @@ class FinanceTxnRow extends ConsumerWidget {
 /// Overdue ageing: one tappable tile per bucket (count + amount).
 class AgeingBuckets extends ConsumerWidget {
   final List<AgeBucket> buckets;
+
   /// Bucket index; null hides the tap affordance.
   final void Function(int index)? onTap;
   final int? selected;
@@ -126,8 +144,18 @@ class AgeingBuckets extends ConsumerWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             AppText(b.label, variant: TextVariant.caption, tone: TextTone.muted, maxLines: 1),
-            FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft, child: AppText(rupees(b.amount), variant: TextVariant.label, fontWeight: FontWeight.w800, color: tint, style: tabularStyle, maxLines: 1)),
-            AppText('${b.count} payment${b.count == 1 ? '' : 's'} · ${b.students.length} student${b.students.length == 1 ? '' : 's'}', variant: TextVariant.caption, tone: TextTone.muted, maxLines: 2, style: tabularStyle),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: AppText(rupees(b.amount), variant: TextVariant.label, fontWeight: FontWeight.w800, color: tint, style: tabularStyle, maxLines: 1),
+            ),
+            AppText(
+              '${b.count} payment${b.count == 1 ? '' : 's'} · ${b.students.length} student${b.students.length == 1 ? '' : 's'}',
+              variant: TextVariant.caption,
+              tone: TextTone.muted,
+              maxLines: 2,
+              style: tabularStyle,
+            ),
           ],
         ),
       );
@@ -142,7 +170,11 @@ class AgeingBuckets extends ConsumerWidget {
     return LayoutBuilder(
       builder: (context, box) => box.maxWidth < 300
           ? Column(crossAxisAlignment: CrossAxisAlignment.stretch, spacing: Spacing.sm, children: [for (var i = 0; i < buckets.length; i++) tile(i)])
-          : Row(crossAxisAlignment: CrossAxisAlignment.start, spacing: Spacing.sm, children: [for (var i = 0; i < buckets.length; i++) Expanded(child: tile(i))]),
+          : Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              spacing: Spacing.sm,
+              children: [for (var i = 0; i < buckets.length; i++) Expanded(child: tile(i))],
+            ),
     );
   }
 }
@@ -162,7 +194,11 @@ class CollectionChart extends ConsumerWidget {
       mainAxisSize: MainAxisSize.min,
       spacing: 6,
       children: [
-        Container(width: 10, height: 10, decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(2))),
+        Container(
+          width: 10,
+          height: 10,
+          decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(2)),
+        ),
         AppText(label, variant: TextVariant.caption, tone: TextTone.muted),
       ],
     );
@@ -180,7 +216,15 @@ class CollectionChart extends ConsumerWidget {
           Row(
             children: [
               for (final m in months)
-                Expanded(child: AppText(monthNames[m.month - 1].substring(0, 3), variant: TextVariant.caption, tone: TextTone.muted, textAlign: TextAlign.center, maxLines: 1)),
+                Expanded(
+                  child: AppText(
+                    monthNames[m.month - 1].substring(0, 3),
+                    variant: TextVariant.caption,
+                    tone: TextTone.muted,
+                    textAlign: TextAlign.center,
+                    maxLines: 1,
+                  ),
+                ),
             ],
           ),
           Wrap(spacing: Spacing.md, runSpacing: 4, children: [legend(collectedColor, 'Collected'), legend(expectedColor, 'Expected')]),
@@ -208,7 +252,10 @@ class _BarsPainter extends CustomPainter {
       void draw(int v, double left, Paint p) {
         final h = size.height * v / top;
         if (h <= 0) return;
-        canvas.drawRRect(RRect.fromRectAndCorners(Rect.fromLTWH(left, size.height - h, bar, h), topLeft: const Radius.circular(3), topRight: const Radius.circular(3)), p);
+        canvas.drawRRect(
+          RRect.fromRectAndCorners(Rect.fromLTWH(left, size.height - h, bar, h), topLeft: const Radius.circular(3), topRight: const Radius.circular(3)),
+          p,
+        );
       }
 
       draw(months[i].expected, cx - bar - 1, pE);
@@ -308,14 +355,20 @@ class _BudgetsForm extends HookWidget {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               AppText(categoryLabel(k), variant: TextVariant.label, maxLines: 2),
-                              if ((spent[k] ?? 0) > 0) AppText('${rupees(spent[k]!)} in $periodLabel', variant: TextVariant.caption, tone: TextTone.muted, maxLines: 2),
+                              if ((spent[k] ?? 0) > 0)
+                                AppText('${rupees(spent[k]!)} in $periodLabel', variant: TextVariant.caption, tone: TextTone.muted, maxLines: 2),
                             ],
                           ),
                         ),
                       ),
                       SizedBox(
                         width: 130,
-                        child: AppInput(placeholder: 'No limit', controller: ctls[k], keyboardType: const TextInputType.numberWithOptions(decimal: true), error: errors.value[k]),
+                        child: AppInput(
+                          placeholder: 'No limit',
+                          controller: ctls[k],
+                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                          error: errors.value[k],
+                        ),
                       ),
                     ],
                   ),
@@ -328,8 +381,12 @@ class _BudgetsForm extends HookWidget {
             child: Row(
               spacing: Spacing.sm,
               children: [
-                Expanded(child: AppButton(title: 'Cancel', variant: ButtonVariant.outline, onPressed: busy.value ? null : () => Navigator.of(context).pop())),
-                Expanded(child: AppButton(title: busy.value ? 'Saving…' : 'Save budgets', loading: busy.value, onPressed: busy.value ? null : save)),
+                Expanded(
+                  child: AppButton(title: 'Cancel', variant: ButtonVariant.outline, onPressed: busy.value ? null : () => Navigator.of(context).pop()),
+                ),
+                Expanded(
+                  child: AppButton(title: busy.value ? 'Saving…' : 'Save budgets', loading: busy.value, onPressed: busy.value ? null : save),
+                ),
               ],
             ),
           ),
