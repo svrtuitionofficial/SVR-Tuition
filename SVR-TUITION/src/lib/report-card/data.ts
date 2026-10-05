@@ -51,6 +51,8 @@ export interface RawReportInput {
   homework: Array<{ id: string; due_date: string | null }>
   homeworkSubmissions: Array<{ homework_id: string; submitted_at: string | null }>
   payments: Array<{ status: string | null; amount: number | null; payment_method: string | null; paid_at: string | null }>
+  /** Approved month remarks (report_card_remarks, 20261006_ai.sql); listed before the per-test remarks. */
+  approvedRemarks?: string[]
 }
 
 export function monthLabel(month: number, year: number): string {
@@ -189,10 +191,13 @@ export function buildReportCard(input: RawReportInput): ReportCardData {
 
   const remarks = [
     ...new Set(
-      input.marks
+      [
+        ...(input.approvedRemarks ?? []).map((r) => r.trim()).filter(Boolean),
+        ...input.marks
         .filter((m) => m.student_id === sid && !quizExams.has(m.exam_id))
         .map((m) => (m.remarks ?? '').trim())
-        .filter((r) => r && r !== QUIZ_REMARK)
+        .filter((r) => r && r !== QUIZ_REMARK),
+      ]
     ),
   ]
 
@@ -256,7 +261,7 @@ export async function loadReportCardData(db: Db, studentId: string, month: numbe
   const inBatches = batchIds.length ? batchIds : ['00000000-0000-0000-0000-000000000000']
   const mine = (row: { student_id?: string | null }) => !row.student_id || row.student_id === studentId
 
-  const [batches, attendance, exams, quizSubmissions, papers, homework, payments] = await Promise.all([
+  const [batches, attendance, exams, quizSubmissions, papers, homework, payments, approvedRemarks] = await Promise.all([
     rows<{ name: string }>(db.from('batches').select('name').in('id', inBatches)),
     monthAttendance(db, studentId, r),
     rows<RawReportInput['exams'][number]>(
@@ -273,6 +278,10 @@ export async function loadReportCardData(db: Db, studentId: string, month: numbe
     ),
     rows<RawReportInput['payments'][number]>(
       db.from('payments').select('status, amount, payment_method, paid_at').eq('student_id', studentId).eq('month', month).eq('year', year)
+    ),
+    // [] until 20261006_ai.sql is applied.
+    rows<{ remark: string }>(
+      db.from('report_card_remarks').select('remark').eq('student_id', studentId).eq('month', month).eq('year', year).eq('approved', true)
     ),
   ])
 
@@ -311,5 +320,6 @@ export async function loadReportCardData(db: Db, studentId: string, month: numbe
     homework: hw.map((h) => ({ id: h.id, due_date: h.due_date })),
     homeworkSubmissions,
     payments,
+    approvedRemarks: approvedRemarks.map((r) => r.remark),
   })
 }

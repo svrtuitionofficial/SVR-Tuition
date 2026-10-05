@@ -103,9 +103,12 @@ export async function proxy(request: NextRequest) {
     '/api/cron/payment-reminders',
     '/api/admin/payments/reminders',
     '/api/metrics',
+    // v4 public pages: admission enquiry form, toppers board, certificate verification.
+    '/enquire',
+    '/toppers',
   ]
   const isAuthFlowRoute = pathname.startsWith('/auth/')
-  const isPublicRoute = publicRoutes.some(route => matchesRoute(pathname, route)) || isAuthFlowRoute
+  const isPublicRoute = publicRoutes.some(route => matchesRoute(pathname, route)) || isAuthFlowRoute || pathname.startsWith('/verify/')
 
   // Every /api/* request: per-IP ceiling + per-session limit by route class (crons exempt). Sign-in pages: per IP.
   if (pathname.startsWith('/api/')) {

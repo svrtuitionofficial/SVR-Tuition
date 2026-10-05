@@ -1,0 +1,38 @@
+name: Scheduled messages runner
+
+# Drives /api/cron/scheduled-messages every 15 minutes (Vercel Hobby crons only run once a day):
+# scheduled + repeating messages, automatic triggers (absent, fee due, marks, birthday, homework missed),
+# live-class reminders, admissions follow-up reminders and the email queue.
+# Needs the repository secret CRON_SECRET (same value as the CRON_SECRET env var on Vercel).
+# GitHub may delay scheduled runs by a few minutes under load; every step of the runner is idempotent.
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: scheduled-messages
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Call the runner
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          if [ -z "$CRON_SECRET" ]; then
+            echo "::error::Repository secret CRON_SECRET is not set"
+            exit 1
+          fi
+          status=$(curl -sS -o response.json -w '%{http_code}' --max-time 90 \
+            -H "Authorization: Bearer ${CRON_SECRET}" \
+            "https://svr-tuition.vercel.app/api/cron/scheduled-messages")
+          cat response.json; echo
+          if [ "$status" -ge 400 ]; then
+            echo "::error::Runner returned HTTP $status"
+            exit 1
+          fi

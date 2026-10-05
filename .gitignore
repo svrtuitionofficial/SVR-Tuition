@@ -104,4 +104,4 @@ graphify-out/
 **/graphify-out/
 
 # Local Builds
-APP/
+/APP/

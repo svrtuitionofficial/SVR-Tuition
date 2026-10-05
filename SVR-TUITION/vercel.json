@@ -23,6 +23,22 @@
     {
       "path": "/api/cron/monthly-report-cards",
       "schedule": "30 0 1-5 * *"
+    },
+    {
+      "path": "/api/cron/weekly-report",
+      "schedule": "0 4 * * 1"
+    },
+    {
+      "path": "/api/cron/daily-backup",
+      "schedule": "30 21 * * *"
+    },
+    {
+      "path": "/api/cron/scheduled-messages",
+      "schedule": "0 1 * * *"
+    },
+    {
+      "path": "/api/cron/fee-due",
+      "schedule": "30 3 * * *"
     }
   ]
 }
