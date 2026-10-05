@@ -14,6 +14,8 @@ export interface RosterResponse {
   whatsapp: WhatsAppItem[]
   /** Students in scope with an emailed report card for the month. */
   emailed: number
+  /** Their ids, so the app can show a per-student "Emailed" state. */
+  emailedIds: string[]
   /** False while report_card_sends is missing: nothing is recorded or counted. */
   tracking: boolean
 }
@@ -43,7 +45,7 @@ async function whatsAppSent(db: Db, month: number, year: number): Promise<Set<st
 
 export async function loadRoster(db: Db, decision: Extract<ScopeDecision, { ok: true }>, month: number, year: number): Promise<RosterResponse> {
   const students = await scopeStudents(db, decision)
-  if (!students.length) return { month, year, students: [], whatsapp: [], emailed: 0, tracking: true }
+  if (!students.length) return { month, year, students: [], whatsapp: [], emailed: 0, emailedIds: [], tracking: true }
   const ids = new Set(students.map((s) => s.id))
 
   const [linksRes, sentWa, emailedIds] = await Promise.all([
@@ -68,13 +70,14 @@ export async function loadRoster(db: Db, decision: Extract<ScopeDecision, { ok: 
 
   const tracking = sentWa !== null && emailedIds !== null
   const whatsapp = buildWhatsAppQueue(students, links, parents, sentWa ?? new Set())
-  const emailed = emailedIds ? students.filter((s) => emailedIds.has(s.id)).length : 0
+  const emailedInScope = emailedIds ? students.filter((s) => emailedIds.has(s.id)).map((s) => s.id) : []
   return {
     month,
     year,
     students: [...students].sort((a, b) => a.name.localeCompare(b.name)).map((s) => ({ id: s.id, name: s.name })),
     whatsapp,
-    emailed,
+    emailed: emailedInScope.length,
+    emailedIds: emailedInScope,
     tracking,
   }
 }

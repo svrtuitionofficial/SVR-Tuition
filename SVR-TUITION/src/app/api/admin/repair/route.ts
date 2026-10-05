@@ -33,43 +33,58 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    // 1. List all users from Auth
-    const { data: { users }, error: authError } = await adminClient.auth.admin.listUsers()
-    
-    if (authError) throw authError
+    // Create profiles only for auth users that have none. Existing profiles are never touched: the old
+    // upsert overwrote full_name with '' for every user created without metadata.
+    const perPage = 1000
+    let scanned = 0
+    let created = 0
+    const failed: { email: string | undefined; error: string }[] = []
 
-    const results = []
-    
-    // 2. Sync each user to their profile
-    for (const user of users) {
-      const metadata = user.user_metadata || {}
-      
-      const { error: profileError } = await (adminClient as any)
-        .from('profiles')
-        .upsert({
-          id: user.id,
-          email: user.email,
-          full_name: metadata.full_name || '',
-          phone: metadata.phone || user.phone || null,
-          father_name: metadata.father_name || null,
-          father_phone: metadata.father_phone || null,
-          mother_name: metadata.mother_name || null,
-          mother_phone: metadata.mother_phone || null,
-          address: metadata.address || null,
-          date_of_birth: metadata.date_of_birth || null,
-          updated_at: new Date().toISOString(),
-        }, { onConflict: 'id' })
+    for (let page = 1; ; page++) {
+      const { data, error: authError } = await adminClient.auth.admin.listUsers({ page, perPage })
+      if (authError) throw authError
+      const users = data.users
+      scanned += users.length
 
-      results.push({
-        email: user.email,
-        success: !profileError,
-        error: profileError?.message
-      })
+      if (users.length > 0) {
+        const rows = users.map((user) => {
+          const metadata = user.user_metadata || {}
+          return {
+            id: user.id,
+            email: user.email,
+            full_name: metadata.full_name || '',
+            phone: metadata.phone || user.phone || null,
+            father_name: metadata.father_name || null,
+            father_phone: metadata.father_phone || null,
+            mother_name: metadata.mother_name || null,
+            mother_phone: metadata.mother_phone || null,
+            address: metadata.address || null,
+            date_of_birth: metadata.date_of_birth || null,
+          }
+        })
+
+        // INSERT ... ON CONFLICT (id) DO NOTHING: returns only the rows actually created.
+        const { data: inserted, error: insertError } = await (adminClient as any)
+          .from('profiles')
+          .upsert(rows, { onConflict: 'id', ignoreDuplicates: true })
+          .select('id')
+
+        if (insertError) {
+          failed.push(...users.map((u) => ({ email: u.email, error: insertError.message })))
+        } else {
+          created += (inserted || []).length
+        }
+      }
+
+      if (users.length < perPage) break
     }
 
-    return NextResponse.json({ 
-      message: `Processed ${users.length} users`, 
-      results 
+    return NextResponse.json({
+      message: `Scanned ${scanned} users, created ${created} missing profiles`,
+      scanned,
+      created,
+      existing: scanned - created - failed.length,
+      failed,
     })
   } catch (error: any) {
     return NextResponse.json({ error: error.message }, { status: 500 })

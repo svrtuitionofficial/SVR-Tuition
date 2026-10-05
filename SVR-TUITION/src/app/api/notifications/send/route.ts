@@ -10,6 +10,7 @@ import { runAfterResponse } from '@/lib/late-alerts';
 import { dedupeRecipients, isDailyLimitError, isPaymentReminderMailerConfigured, sendNoticeEmail } from '@/lib/gmail-reminders';
 import { categoryFor, shouldEmail } from '@/lib/notification-prefs';
 import { isTransientError, runPool, withBackoff } from '@/lib/cron';
+import { publicAppUrl } from '@/lib/app-url';
 
 export const maxDuration = 60;
 
@@ -58,7 +59,7 @@ async function emailRecipients(db: Db, userIds: string[], parentsOfStudents: str
     people.push(...(data || []));
   }
   const to = dedupeRecipients(people.filter((p) => p.is_active !== false && shouldEmail(p.notification_prefs, mail.category)).map((p) => p.email));
-  const appUrl = process.env.NEXT_PUBLIC_APP_URL ? `${process.env.NEXT_PUBLIC_APP_URL}${mail.link}` : null;
+  const appUrl = mail.link ? `${publicAppUrl()}${mail.link}` : null;
   let sent = 0;
   let stop = false;
   await runPool(to, 3, async (email) => {

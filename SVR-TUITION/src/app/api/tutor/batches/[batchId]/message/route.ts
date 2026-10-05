@@ -65,8 +65,8 @@ export async function POST(
 
     if (!allEnrollments || allEnrollments.length === 0) {
       return NextResponse.json(
-        { message: 'No students enrolled in this batch' },
-        { status: 200 }
+        { success: false, error: 'No students enrolled in this batch', message: 'No students enrolled in this batch' },
+        { status: 400 }
       )
     }
 
@@ -75,11 +75,16 @@ export async function POST(
     const studentIds = activeEnrollments.map(e => e.student_id)
 
     if (studentIds.length === 0) {
-      return NextResponse.json({
-        message: `No active students to message. (${inactiveCount} inactive students found).`,
-        success: false,
-        details: { total: allEnrollments.length, active: 0, inactive: inactiveCount }
-      })
+      const noActive = `No active students to message. (${inactiveCount} inactive students found).`
+      return NextResponse.json(
+        {
+          error: noActive,
+          message: noActive,
+          success: false,
+          details: { total: allEnrollments.length, active: 0, inactive: inactiveCount },
+        },
+        { status: 400 }
+      )
     }
 
     // 2.5 Save to messages table so they appear on student dashboard and chat
@@ -116,8 +121,11 @@ export async function POST(
     const missingSubCount = result.results.filter(r => r.error === 'No push subscription found').length
     const otherErrorCount = result.failed - missingSubCount
 
-    let statusMessage = `Message sent to ${sentCount} students.`
-    
+    // The chat message is the delivery; push is a best-effort nudge on top of it.
+    let statusMessage = msgError
+      ? `Message could not be saved. Push sent to ${sentCount} students.`
+      : `Message sent to ${totalActive} students (push delivered to ${sentCount}).`
+
     if (sentCount < totalActive) {
       if (missingSubCount > 0) {
         statusMessage += ` ${missingSubCount} haven't enabled notifications.`
@@ -133,7 +141,10 @@ export async function POST(
 
     return NextResponse.json({
       message: statusMessage,
-      success: sentCount > 0,
+      success: !msgError,
+      ...(msgError ? { error: 'Failed to save the message for students' } : {}),
+      messages: msgError ? 0 : totalActive,
+      pushed: sentCount,
       details: {
         total: allEnrollments.length,
         active: totalActive,
@@ -143,7 +154,7 @@ export async function POST(
         otherErrors: otherErrorCount,
         results: result.results
       },
-    })
+    }, { status: msgError ? 500 : 200 })
   } catch (error) {
     console.error('Batch messaging error:', error)
     return NextResponse.json(

@@ -10,6 +10,7 @@ import { after } from 'next/server'
 import { claimItems, isTransientError, runPool, withBackoff } from '@/lib/cron'
 import { dedupeRecipients, isDailyLimitError, isPaymentReminderMailerConfigured, sendNoticeEmail } from '@/lib/gmail-reminders'
 import { sendPushBatch } from '@/lib/send-push'
+import { publicAppUrl } from '@/lib/app-url'
 import { shouldEmail } from '@/lib/notification-prefs'
 
 type Db = any
@@ -132,7 +133,7 @@ export async function sendLateAlerts(
   out.pushSent = push.filter((r) => r.success).length
 
   if (isPaymentReminderMailerConfigured()) {
-    const appUrl = process.env.NEXT_PUBLIC_APP_URL || null
+    const appUrl = publicAppUrl()
     const mails = messages.flatMap((m) => {
       const email = dedupeRecipients([people.get(m.userId)?.email])[0]
       return email && shouldEmail(prefs.get(m.userId), 'academic') ? [{ ...m, email }] : []

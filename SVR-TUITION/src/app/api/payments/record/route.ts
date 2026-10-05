@@ -8,6 +8,24 @@ import { isGoogleConfigured } from '@/lib/google-auth';
 import { tutorManagesStudent } from '@/lib/tutor-scope';
 import { isPaidLikePaymentStatus, normalizeAdminRecordStatus, normalizeVerificationStatus } from '@/lib/payment-status';
 import { parsePaidAt } from '@/lib/date-utils';
+import { runAfterResponse } from '@/lib/late-alerts';
+import { notifyPaymentDecision } from '@/lib/payment-notify';
+
+/** Sheets log + resync are slow Google calls: run them after the response so client timeouts never retry a write. */
+function syncSheetsAfterResponse(log?: Parameters<typeof logPaymentTransactionEvent>[0]) {
+  runAfterResponse(async () => {
+    if (log) await logPaymentTransactionEvent(log);
+    if (isGoogleConfigured()) await Promise.allSettled([runSync('payments'), runSync('dashboard')]);
+  });
+}
+
+/** Client-supplied idempotency key (`clientRequestId` or `referenceId`), stored as payments.reference_id. */
+function clientReference(body: Record<string, unknown>): string | null {
+  const raw = body.clientRequestId ?? body.referenceId;
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim().replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64);
+  return cleaned.length >= 8 ? cleaned : null;
+}
 
 /**
  * Payment recording endpoint
@@ -189,8 +207,37 @@ export async function POST(request: NextRequest) {
     const paidAtIso = isPaidLikeStatus ? parsePaidAt(body.paidAt) ?? nowIso : null;
     const proofUrl = isStaff ? sanitizeUrl(typeof body.proofUrl === 'string' ? body.proofUrl : null) : null;
 
+    // Idempotent retry: a client-supplied reference already recorded for this student returns that row.
+    // ponytail: check-then-insert, so two truly concurrent first attempts can still both insert; add a unique
+    // (student_id, reference_id) index once existing rows are deduplicated if that ever matters.
+    const clientRef = clientReference(body);
+    if (clientRef) {
+      const { data: existing } = await supabase
+        .from('payments')
+        .select('id, reference_id, amount, status')
+        .eq('student_id', payingForStudentId)
+        .eq('reference_id', clientRef)
+        .limit(1)
+        .maybeSingle();
+      if (existing) {
+        return NextResponse.json({
+          success: true,
+          duplicate: true,
+          payment: {
+            id: existing.id,
+            referenceId: existing.reference_id,
+            amount: existing.amount,
+            status: existing.status,
+            message: existing.status === 'pending'
+              ? 'Payment recorded. Admin will verify and confirm.'
+              : 'Payment recorded successfully.'
+          }
+        });
+      }
+    }
+
     // Generate a unique reference ID
-    const referenceId = `SVR${Date.now()}${Math.random().toString(36).substr(2, 4).toUpperCase()}`;
+    const referenceId = clientRef ?? `SVR${Date.now()}${Math.random().toString(36).substr(2, 4).toUpperCase()}`;
 
     // Create payment record
     const { data: payment, error } = await supabase
@@ -223,7 +270,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    await logPaymentTransactionEvent({
+    syncSheetsAfterResponse({
       event: 'payment_created',
       source: userRole === 'admin' ? 'admin_manual' : userRole === 'tutor' ? 'tutor_manual' : 'api_record',
       paymentId: payment.id,
@@ -240,13 +287,6 @@ export async function POST(request: NextRequest) {
       notes: payment.description,
       timestamp: payment.created_at,
     });
-
-    if (isGoogleConfigured()) {
-      await Promise.allSettled([
-        runSync('payments'),
-        runSync('dashboard'),
-      ]);
-    }
 
     return NextResponse.json({
       success: true,
@@ -535,7 +575,7 @@ export async function PATCH(request: NextRequest) {
       );
     }
 
-    await logPaymentTransactionEvent({
+    syncSheetsAfterResponse({
       event: 'payment_updated',
       source: role === 'admin' ? 'admin_edit' : updates.status ? 'tutor_verify' : 'tutor_manual',
       paymentId: payment.id,
@@ -553,11 +593,11 @@ export async function PATCH(request: NextRequest) {
       timestamp: payment.updated_at,
     });
 
-    if (isGoogleConfigured()) {
-      await Promise.allSettled([
-        runSync('payments'),
-        runSync('dashboard'),
-      ]);
+    // Approve / reject of a pending entry: tell the student and linked parents.
+    const decision = normalizeVerificationStatus(payment.status);
+    if (existingPayment.status === 'pending' && decision && payment.status !== existingPayment.status) {
+      const reason = typeof body.reason === 'string' ? body.reason : typeof body.notes === 'string' ? body.notes : null;
+      runAfterResponse(() => notifyPaymentDecision({ payment, decision, reason: decision === 'failed' ? reason : null, senderId: user.id }));
     }
 
     return NextResponse.json({
@@ -618,9 +658,7 @@ export async function DELETE(request: NextRequest) {
       return NextResponse.json({ error: 'Payment not found' }, { status: 404 });
     }
 
-    if (isGoogleConfigured()) {
-      await Promise.allSettled([runSync('payments'), runSync('dashboard')]);
-    }
+    syncSheetsAfterResponse();
 
     return NextResponse.json({ success: true, deleted: deleted.id });
   } catch (error) {

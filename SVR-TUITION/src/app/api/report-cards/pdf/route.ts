@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
+import { publicAppUrl } from '@/lib/app-url'
 import { getViewer } from '@/lib/report-card/auth'
 import { isNotFutureMonth, isValidMonth, loadReportCardData, type Db } from '@/lib/report-card/data'
 import { signReportCardLink, verifyReportCardLink } from '@/lib/report-card/link'
@@ -11,12 +12,8 @@ import { reportCardFileName } from '@/lib/report-card/send'
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
 
-/** Where the app lives, for the shareable PDF link. */
-function appOrigin(request: NextRequest): string {
-  const configured = process.env.NEXT_PUBLIC_APP_URL?.trim()
-  if (configured && /^https?:\/\//.test(configured)) return configured.replace(/\/+$/, '')
-  return request.nextUrl.origin
-}
+/** Where the app lives, for the shareable PDF link (never localhost in production). */
+const appOrigin = (request: NextRequest) => publicAppUrl(request.nextUrl.origin)
 
 /** Admin: anyone. Student: self. Parent: a linked student. Tutor: a student of one of their batches. */
 async function viewerMayView(db: Db, role: string | null, viewerId: string, studentId: string): Promise<boolean> {

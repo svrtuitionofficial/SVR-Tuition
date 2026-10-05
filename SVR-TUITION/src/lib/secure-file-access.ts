@@ -78,47 +78,39 @@ export function generateFileAccessToken(
 }
 
 /**
- * Verify and decode a file access token
+ * Decode a file access token, checking only its signature. `expired` says whether it is past its expiry;
+ * callers decide whether an expired or another user's token may still be honoured.
  */
-export function verifyFileAccessToken(token: string): FileAccessToken | null {
+export function decodeFileAccessToken(token: string): (FileAccessToken & { expired: boolean }) | null {
   try {
     const secretKey = getFileAccessSecret()
-
-    // Decode token
     const decoded = JSON.parse(Buffer.from(token, 'base64url').toString())
-    
     const { f: fileId, u: userId, r: role, t: type, e: expiresAt, s: providedSig } = decoded
-    
-    // Check expiration
-    if (Date.now() > expiresAt) {
-      console.log('Token expired')
-      return null
-    }
-    
-    // Verify signature
+
     const payload = { f: fileId, u: userId, r: role, t: type, e: expiresAt }
     const expectedSig = createHmac('sha256', secretKey)
       .update(JSON.stringify(payload))
       .digest('hex')
       .slice(0, 16)
-    
-    if (providedSig !== expectedSig) {
-      console.log('Invalid signature')
+
+    if (typeof fileId !== 'string' || providedSig !== expectedSig) {
       return null
     }
-    
-    return {
-      fileId,
-      userId,
-      role,
-      type,
-      expiresAt,
-      signature: providedSig,
-    }
-  } catch (error) {
-    console.error('Token verification failed:', error)
+
+    return { fileId, userId, role, type, expiresAt, signature: providedSig, expired: !(Date.now() <= expiresAt) }
+  } catch {
     return null
   }
+}
+
+/**
+ * Verify and decode a file access token (signature and expiry).
+ */
+export function verifyFileAccessToken(token: string): FileAccessToken | null {
+  const claims = decodeFileAccessToken(token)
+  if (!claims || claims.expired) return null
+  const { expired: _expired, ...rest } = claims
+  return rest
 }
 
 /**

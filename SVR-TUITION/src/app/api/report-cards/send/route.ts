@@ -14,10 +14,13 @@ const RESERVE_MS = 15_000
 /** How long a send call may hold the month's lock (a crashed call frees it after this). */
 const LOCK_TTL_SECONDS = 75
 const LOCK_RETRY_SECONDS = 30
+/** Most students one explicit resend (`force`) may cover. */
+const MAX_FORCE = 100
 
 /**
  * POST /api/report-cards/send
- * Body: { month, year, scope: 'all' | 'batch' | 'students', batchId?, studentIds?, channel: 'email', cursor? }
+ * Body: { month, year, scope: 'all' | 'batch' | 'students', batchId?, studentIds?, channel: 'email', cursor?, force? }
+ * `force` (scope 'students', up to 100): email again even when the month was already emailed.
  * Emails the month's report card (PDF) to every student in scope and their linked parents, ~45 s per call.
  * Students are processed in id order after [cursor]; the answer carries the next cursor so the client keeps
  * calling until `remaining` is 0. Students already emailed for the month are skipped (never a duplicate).
@@ -78,6 +81,8 @@ export async function POST(request: NextRequest) {
       year,
       sentBy: viewer.userId,
       deadlineAt: deadlineFor(started, maxDuration, RESERVE_MS),
+      // Resend only for a hand-picked list: a whole-school resend by mistake would mail every family twice.
+      force: body.force === true && decision.studentIds != null && decision.studentIds.length <= MAX_FORCE,
     })
     const nextCursor = run.processed > 0 ? pending[run.processed - 1].id : (cursor ?? '')
     const result = {

@@ -1,6 +1,30 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient as createServerClient } from '@/lib/supabase/server'
 import { createAdminClient } from '@/lib/supabase/admin'
+import { tutorTeachesBatch } from '@/lib/tutor-scope'
+
+type ServerClient = NonNullable<Awaited<ReturnType<typeof createServerClient>>>
+type ExamRow = { id: string; batch_id: string; name: string; description: string | null }
+
+/** Loads the exam and checks the caller may change it: admin, or a tutor of the exam's batch. */
+async function authorizeExam(
+  supabase: ServerClient,
+  db: any,
+  userId: string,
+  role: string | undefined,
+  examId: string
+): Promise<{ exam: ExamRow } | { response: NextResponse }> {
+  const { data: exam } = await db
+    .from('exams')
+    .select('id, batch_id, name, description')
+    .eq('id', examId)
+    .maybeSingle()
+  if (!exam) return { response: NextResponse.json({ error: 'Exam not found' }, { status: 404 }) }
+  if (role !== 'admin' && !(await tutorTeachesBatch(supabase, userId, exam.batch_id))) {
+    return { response: NextResponse.json({ error: 'You do not teach this batch' }, { status: 403 }) }
+  }
+  return { exam }
+}
 
 export async function GET(request: NextRequest) {
   const supabase = await createServerClient()
@@ -52,9 +76,9 @@ export async function POST(request: NextRequest) {
 
   try {
     const body = await request.json()
-    const { examId, marks } = body
+    const { examId, marks: postedMarks } = body
 
-    if (!examId || !Array.isArray(marks)) {
+    if (!examId || !Array.isArray(postedMarks)) {
       return NextResponse.json({ error: 'Invalid request body' }, { status: 400 })
     }
 
@@ -66,6 +90,24 @@ export async function POST(request: NextRequest) {
 
     // Cast to any to avoid strict Supabase type inference issues with select columns
     const db = adminSupabase as any
+
+    const auth = await authorizeExam(supabase, db, user.id, profile?.role, examId)
+    if ('response' in auth) return auth.response
+
+    // Only students actively enrolled in the exam's batch can be graded.
+    const { data: enrolled, error: enrolledError } = await db
+      .from('enrollments')
+      .select('student_id')
+      .eq('batch_id', auth.exam.batch_id)
+      .eq('is_active', true)
+    if (enrolledError) {
+      return NextResponse.json({ error: enrolledError.message }, { status: 500 })
+    }
+    const enrolledIds = new Set((enrolled || []).map((e: { student_id: string }) => e.student_id))
+    const marks = postedMarks.filter((m: any) => enrolledIds.has(m?.studentId))
+    const skippedStudentIds = postedMarks
+      .filter((m: any) => !enrolledIds.has(m?.studentId))
+      .map((m: any) => m?.studentId ?? null)
 
     // 1. Get existing marks for this exam to compare (optional but good for history)
     const { data: existingMarks } = await db
@@ -91,11 +133,9 @@ export async function POST(request: NextRequest) {
     }))
 
     // 3. Perform upsert
-    const { error: upsertError } = await db
-      .from('marks')
-      .upsert(upsertData, { 
-        onConflict: 'exam_id,student_id' 
-      })
+    const { error: upsertError } = upsertData.length
+      ? await db.from('marks').upsert(upsertData, { onConflict: 'exam_id,student_id' })
+      : { error: null }
 
     if (upsertError) {
       console.error('Upsert error:', upsertError)
@@ -140,7 +180,7 @@ export async function POST(request: NextRequest) {
         .in('student_id', deletedStudentIds)
     }
 
-    return NextResponse.json({ success: true })
+    return NextResponse.json({ success: true, saved: marks.length, skippedStudentIds })
   } catch (err) {
     console.error('API Error:', err)
     return NextResponse.json({ error: 'Internal Server Error' }, { status: 500 })
@@ -181,14 +221,10 @@ export async function DELETE(request: NextRequest) {
   }
 
   try {
-    // 1. Get exam info first to check for linked test paper
-    const { data: examData } = await adminSupabase
-      .from('exams')
-      .select('name, description')
-      .eq('id', examId)
-      .single()
-    
-    const exam = examData as { name: string; description: string | null } | null
+    // 1. Load the exam (also needed for the linked test paper) and check the caller may delete it.
+    const auth = await authorizeExam(supabase, adminSupabase, user.id, profile?.role, examId)
+    if ('response' in auth) return auth.response
+    const exam = auth.exam
 
     // 2. Delete history records
     await adminSupabase.from('marks_history').delete().eq('exam_id', examId)
@@ -208,7 +244,8 @@ export async function DELETE(request: NextRequest) {
       
       if (match && match[1]) {
         const testPaperId = match[1]
-        await adminSupabase.from('test_papers').delete().eq('id', testPaperId)
+        // Same batch only: the marker is free text, so it must not reach another batch's paper.
+        await adminSupabase.from('test_papers').delete().eq('id', testPaperId).eq('batch_id', exam.batch_id)
       }
     }
 

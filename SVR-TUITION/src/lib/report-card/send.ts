@@ -56,13 +56,30 @@ export async function sendReportCardEmail(to: string[], d: ReportCardData, pdf: 
     'Thank you,',
     'SVR Tuition Team',
   ].join('\n')
+  const kpi = (label: string, value: string) =>
+    `<td style="padding:12px 10px;background:#f9fafb;border:1px solid #e5e7eb;border-radius:8px;text-align:center;width:25%;">
+      <div style="font-size:18px;font-weight:700;color:#111827;">${esc(value)}</div>
+      <div style="font-size:11px;color:#6b7280;text-transform:uppercase;letter-spacing:.5px;">${esc(label)}</div></td>`
+  const pct = (v: number | null) => (v == null ? '-' : `${v}%`)
   const html = `
-    <div style="font-family: Arial, sans-serif; line-height: 1.6; color: #1f2937;">
-      <p>Dear Parent / Student,</p>
-      <p>Please find attached the monthly report card of <strong>${esc(d.studentName)}</strong> for <strong>${esc(d.monthLabel)}</strong>.</p>
-      <p style="background:#eef2ff;border-left:4px solid #4f46e5;padding:10px 12px;border-radius:6px;">${esc(d.summary)}</p>
-      <p>Thank you,<br />SVR Tuition Team</p>
-    </div>`
+  <div style="background:#f3f4f6;padding:24px 12px;font-family:Arial,Helvetica,sans-serif;">
+    <div style="max-width:600px;margin:0 auto;background:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #e5e7eb;">
+      <div style="background:#0b0b0f;padding:22px 24px;border-bottom:3px solid #c9a227;">
+        <div style="color:#ffffff;font-size:20px;font-weight:700;letter-spacing:.5px;">SVR TUITION</div>
+        <div style="color:#c9a227;font-size:13px;margin-top:2px;">Monthly Progress Report · ${esc(d.monthLabel)}</div>
+      </div>
+      <div style="padding:22px 24px;color:#374151;font-size:14px;line-height:1.6;">
+        <p style="margin:0 0 12px;">Dear Parent / Student,</p>
+        <p style="margin:0 0 16px;">The monthly report card of <strong style="color:#111827;">${esc(d.studentName)}</strong> for <strong>${esc(d.monthLabel)}</strong> is attached as a PDF.</p>
+        <table role="presentation" cellspacing="6" cellpadding="0" style="width:100%;border-collapse:separate;margin:0 0 16px;"><tr>
+          ${kpi('Attendance', pct(d.attendance?.percent ?? null))}${kpi('Average', pct(d.overallPercent ?? null))}${kpi('Grade', d.grade ?? '-')}${kpi('Fee', d.fee?.label ?? '-')}
+        </tr></table>
+        <div style="background:#fbf6e6;border-left:4px solid #c9a227;padding:12px 14px;border-radius:6px;margin:0 0 16px;">${esc(d.summary)}</div>
+        <p style="margin:0;">Thank you,<br /><strong>SVR Tuition Team</strong></p>
+      </div>
+      <div style="padding:12px 24px;background:#f9fafb;color:#9ca3af;font-size:11px;border-top:1px solid #e5e7eb;">This is an automated message from SVR Tuition. Please reply to this email if anything looks wrong.</div>
+    </div>
+  </div>`
   await getTransporter().sendMail({
     from: `SVR Tuition <${from}>`,
     to,
@@ -114,10 +131,13 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
  */
 export async function runReportCardEmails(
   db: Db,
-  opts: { studentIds: string[]; month: number; year: number; sentBy: string | null; deadlineAt: number; minGapMs?: number; skipNoEmail?: boolean }
+  opts: { studentIds: string[]; month: number; year: number; sentBy: string | null; deadlineAt: number; minGapMs?: number; skipNoEmail?: boolean; force?: boolean }
 ): Promise<EmailRunResult> {
   if (!isReportCardMailerConfigured()) throw new Error('Email service is not configured. Set GMAIL_USER and GMAIL_APP_PASSWORD.')
-  const done = await alreadyEmailed(db, opts.month, opts.year, opts.skipNoEmail ? ['sent', 'skipped'] : ['sent'])
+  // [force]: an explicit resend picked by staff (a corrected mark, a parent who lost the mail). Still checks the table
+  // exists so every send is recorded.
+  const emailed = await alreadyEmailed(db, opts.month, opts.year, opts.skipNoEmail ? ['sent', 'skipped'] : ['sent'])
+  const done = opts.force ? new Set<string>() : emailed
   const result: EmailRunResult = { sent: 0, skipped: 0, failed: 0, processed: 0, stoppedForLimit: false, failures: [] }
   const gap = opts.minGapMs ?? 1000
   let lastSend = 0

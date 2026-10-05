@@ -22,3 +22,20 @@ export async function tutorManagesStudent(
     .maybeSingle();
   return !!enrollment;
 }
+
+/** True when [tutorId] has a batch_tutors row for [batchId]. */
+export async function tutorTeachesBatch(
+  db: ServerClient,
+  tutorId: string,
+  batchId: string | null | undefined
+): Promise<boolean> {
+  if (!batchId) return false;
+  const { data } = await db
+    .from('batch_tutors')
+    .select('id')
+    .eq('batch_id', batchId)
+    .eq('tutor_id', tutorId)
+    .limit(1)
+    .maybeSingle();
+  return !!data;
+}

@@ -1,3 +1,4 @@
+import { publicAppUrl } from '@/lib/app-url'
 import type { Metadata, Viewport } from "next";
 import "./globals.css";
 import { PwaInstallPrompt } from "@/components/ui/pwa-install-prompt";
@@ -35,7 +36,7 @@ export const metadata: Metadata = {
     address: false,
     telephone: false,
   },
-  metadataBase: new URL(process.env.NEXT_PUBLIC_APP_URL || "https://svr-tuition.vercel.app"),
+  metadataBase: new URL(publicAppUrl()),
   openGraph: {
     title: "SVR Tuition - Excellence in Education",
     description: "Premium tuition management platform for students, tutors, parents, and administrators.",

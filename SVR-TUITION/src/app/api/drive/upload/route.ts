@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { deleteFileFromDrive, uploadFileToDrive, uploadFileToDriveInParentFolder } from '@/lib/google-drive'
+import { uploadFileToDrive, uploadFileToDriveInParentFolder } from '@/lib/google-drive'
 import { isDriveConfigured } from '@/lib/google-auth'
 import {
   getAnswerSubmissionsFolderId,
@@ -8,7 +8,6 @@ import {
   getChatAttachmentsFolderId,
   getAvatarsFolderId,
   getMarksheetsFolderId,
-  getPaymentProofsFolderId,
   getTestPapersFolderId,
 } from '@/lib/google-config'
 import { tutorManagesStudent } from '@/lib/tutor-scope'
@@ -184,8 +183,8 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
     const category = mapEntityToCategory(entityType)
 
-    // Payment proofs are filed under the student they belong to; that folder decides who may view the proof
-    // later (/api/files/payment-proof). Pin it to a student the uploader actually pays for.
+    // Payment proofs are filed under the student they belong to (<student_id>/...): Storage RLS on the private
+    // payment-proofs bucket keys access on that folder. Pin it to a student the uploader actually pays for.
     if (entityType === 'payment_proof') {
       if (userRole === 'student') {
         subPath = user.id
@@ -213,7 +212,9 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
     // Try Google Drive first using configured folders. If Drive rejects uploads due service-account
     // storage quota (My Drive limitation), gracefully fall back to Supabase for continuity.
-    const shouldUseDrive = isDriveConfigured()
+    // Payment proofs always go to the private Supabase bucket: a Drive copy could only be served through a
+    // `files` row, and that table does not exist (the upload used to land in Supabase after a wasted Drive trip).
+    const shouldUseDrive = isDriveConfigured() && entityType !== 'payment_proof'
     let driveUploadResult: {
       fileId: string
       viewUrl: string
@@ -241,8 +242,6 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
               return uploadFileToDriveInParentFolder(getChatAttachmentsFolderId(), [subPath], buffer, safeName, mime)
             case 'avatar':
               return uploadFileToDriveInParentFolder(getAvatarsFolderId(), [], buffer, safeName, mime)
-            case 'payment_proof':
-              return uploadFileToDriveInParentFolder(getPaymentProofsFolderId(), [subPath], buffer, safeName, mime, { publicLink: false })
             default:
               return uploadFileToDrive(getDrivePath(entityType, subPath), buffer, safeName, mime)
           }
@@ -280,33 +279,6 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         })
         .select('id')
         .single()
-
-      if (entityType === 'payment_proof') {
-        if (fileInsertError || !fileRecord) {
-          // The access-checked view route needs the files row; without it the proof could never be opened.
-          // Drop the Drive copy and keep the proof in the private Supabase bucket instead.
-          await deleteFileFromDrive(driveUploadResult.fileId).catch(() => undefined)
-          const url = await uploadToSupabase(buffer, safeName, file.type || 'application/octet-stream', entityType, subPath)
-          return NextResponse.json({ url, downloadUrl: url, fileName: safeName, storage: 'supabase', secure: true })
-        }
-        const proofUrl = `/api/files/payment-proof/${fileRecord.id}`
-        void logFileUploadEvent({
-          entityType,
-          category,
-          originalName: file.name,
-          storedName: safeName,
-          storage: 'google_drive',
-          viewUrl: proofUrl,
-          downloadUrl: proofUrl,
-          driveFileId: driveUploadResult.fileId,
-          uploadedBy: user.id,
-          uploaderRole: userRole,
-          subPath,
-          batchId,
-          notes: 'Stored in Google Drive (private payment proof, access-checked route)',
-        })
-        return NextResponse.json({ url: proofUrl, downloadUrl: proofUrl, fileId: fileRecord.id, fileName: driveUploadResult.fileName, storage: 'google_drive', secure: true })
-      }
 
       if (fileInsertError || !fileRecord) {
         // Graceful fallback in case the files table is unavailable.
@@ -428,6 +400,25 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
     // Fallback to Supabase Storage
     const url = await uploadToSupabase(buffer, safeName, file.type || 'application/octet-stream', entityType, subPath)
+
+    if (entityType === 'payment_proof') {
+      // Authenticated object URL: viewers mint a signed URL with their own session (Storage RLS decides access).
+      void logFileUploadEvent({
+        entityType,
+        category,
+        originalName: file.name,
+        storedName: safeName,
+        storage: 'supabase',
+        viewUrl: url,
+        downloadUrl: url,
+        uploadedBy: user.id,
+        uploaderRole: userRole,
+        subPath,
+        batchId,
+        notes: 'Stored in private Supabase payment-proofs bucket',
+      })
+      return NextResponse.json({ url, downloadUrl: url, fileName: safeName, storage: 'supabase', secure: true })
+    }
 
     const { data: fileRecord } = await supabase
       .from('files')

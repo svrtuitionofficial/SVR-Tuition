@@ -16,9 +16,8 @@ import { runPool, withBackoff } from '@/lib/cron'
 const VAPID_PUBLIC_KEY = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY || ''
 const LEGACY_VAPID_PRIVATE_KEY = process.env.NEXT_PRIVATE_VAPID_PUBLIC_KEY || ''
 const VAPID_PRIVATE_KEY = process.env.VAPID_PRIVATE_KEY || LEGACY_VAPID_PRIVATE_KEY || ''
-const VAPID_SUBJECT = process.env.NEXT_PUBLIC_APP_URL
-  ? `mailto:admin@${new URL(process.env.NEXT_PUBLIC_APP_URL).hostname}`
-  : 'mailto:svr.tuition.official@gmail.com'
+// A fixed mailbox: deriving it from NEXT_PUBLIC_APP_URL produced "admin@localhost" when that env was misconfigured.
+const VAPID_SUBJECT = `mailto:${process.env.GMAIL_USER || 'svr.tuition.official@gmail.com'}`
 
 let vapidConfigured = false
 let warnedLegacyKeyName = false

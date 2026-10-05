@@ -6,7 +6,8 @@ import { logPaymentTransactionEvent } from '@/lib/google-events';
 import { runSync } from '@/lib/sheets-sync';
 import { isGoogleConfigured } from '@/lib/google-auth';
 import { formatPaymentStatusLabel, normalizePaymentStatus, normalizeVerificationStatus } from '@/lib/payment-status';
-import { createAdminClient } from '@/lib/supabase/admin';
+import { runAfterResponse } from '@/lib/late-alerts';
+import { notifyPaymentDecision } from '@/lib/payment-notify';
 import { tutorManagesStudent } from '@/lib/tutor-scope';
 
 /**
@@ -118,10 +119,6 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // fee_status / admin_actions have admin-only write policies: after the role + scope checks above,
-    // write them with the service client so a tutor approval updates them too.
-    const privileged = (createAdminClient() as typeof supabase | null) ?? supabase;
-
     const sanitizedTransactionId = transactionId ? sanitizeInput(transactionId) : payment.transaction_id;
     const sanitizedNotes = notes ? sanitizeInput(notes) : null;
     const verifiedAt = new Date().toISOString();
@@ -146,63 +143,30 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // If paid, update student's fee status
-    if (normalizedStatus === 'paid') {
-      await privileged
-        .from('fee_status')
-        .upsert({
-          student_id: payment.student_id,
-          month: payment.month,
-          year: payment.year,
-          paid: true,
-          payment_id: paymentId,
-          updated_at: new Date().toISOString()
-        }, {
-          onConflict: 'student_id,month,year'
-        });
-    }
+    // No fee_status / admin_actions writes: neither table exists live; the payments row (verified_by/at) is the record.
 
-    // Log the verification action
-    await privileged.from('admin_actions').insert({
-      admin_id: user.id,
-      action: `payment_${normalizedStatus}`,
-      target_type: 'payment',
-      target_id: paymentId,
-      details: JSON.stringify({
-        amount: payment.amount,
-        student_id: payment.student_id,
+    // Tell the student and linked parents; Sheets log + resync are slow, so all of it runs after the response.
+    runAfterResponse(async () => {
+      await notifyPaymentDecision({ payment, decision: normalizedStatus, reason: typeof notes === 'string' ? notes : null, senderId: user.id });
+      await logPaymentTransactionEvent({
+        event: 'payment_verified',
+        source: role === 'tutor' ? 'tutor_verify' : 'api_verify',
+        paymentId,
+        studentId: payment.student_id,
+        paidBy: payment.paid_by,
+        amountPaise: payment.amount,
+        status: normalizedStatus,
+        paymentMethod: payment.payment_method,
+        transactionId: sanitizedTransactionId,
+        referenceId: payment.reference_id,
         month: payment.month,
         year: payment.year,
-        transactionId: sanitizedTransactionId,
-        notes: sanitizedNotes
-      }),
-      created_at: verifiedAt
+        verifiedBy: user.id,
+        notes: sanitizedNotes,
+        timestamp: verifiedAt,
+      });
+      if (isGoogleConfigured()) await Promise.allSettled([runSync('payments'), runSync('dashboard')]);
     });
-
-    await logPaymentTransactionEvent({
-      event: 'payment_verified',
-      source: role === 'tutor' ? 'tutor_verify' : 'api_verify',
-      paymentId,
-      studentId: payment.student_id,
-      paidBy: payment.paid_by,
-      amountPaise: payment.amount,
-      status: normalizedStatus,
-      paymentMethod: payment.payment_method,
-      transactionId: sanitizedTransactionId,
-      referenceId: payment.reference_id,
-      month: payment.month,
-      year: payment.year,
-      verifiedBy: user.id,
-      notes: sanitizedNotes,
-      timestamp: verifiedAt,
-    });
-
-    if (isGoogleConfigured()) {
-      await Promise.allSettled([
-        runSync('payments'),
-        runSync('dashboard'),
-      ]);
-    }
 
     return NextResponse.json({
       success: true,

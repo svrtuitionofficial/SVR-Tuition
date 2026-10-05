@@ -322,3 +322,15 @@ export function validatePasswordStrength(password: string): {
     strength
   }
 }
+
+/**
+ * Plain text for fields React renders: trimmed, length-capped, control characters removed (newlines/tabs kept
+ * when `multiline`). Not HTML-escaped: React escapes on render, and escaping on write stored "&" as "&amp;".
+ */
+export function cleanText(raw: unknown, max: number, multiline = false): string {
+  if (typeof raw !== 'string') return ''
+  const stripped = multiline
+    ? raw.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+    : raw.replace(/[\u0000-\u001F\u007F]+/g, ' ')
+  return stripped.trim().slice(0, max).trim()
+}

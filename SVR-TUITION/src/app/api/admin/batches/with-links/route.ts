@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient as createServerClient } from '@/lib/supabase/server'
 import { createAdminClient } from '@/lib/supabase/admin'
-import { sanitizeInput, sanitizeNumber, sanitizeUUID } from '@/lib/sanitize'
+import { cleanText, sanitizeNumber, sanitizeUUID } from '@/lib/sanitize'
 
 /** Google Drive calls can be slow under load; never beyond the plan limit. */
 export const maxDuration = 60
@@ -80,7 +80,7 @@ function normalizeSchedule(raw: unknown): BatchSchedule {
       )
     : []
 
-  const time = typeof candidate.time === 'string' ? sanitizeInput(candidate.time).slice(0, 64) : ''
+  const time = cleanText(candidate.time, 64)
 
   return { days, time }
 }
@@ -118,37 +118,83 @@ async function validateProfilesForRole(
   }
 }
 
+/** Profile ids among [ids] whose profile is deactivated (the admin UI hides them, so they are never submitted). */
+async function inactiveProfileIds(adminClient: any, ids: string[]): Promise<Set<string> | { error: string }> {
+  if (ids.length === 0) return new Set()
+  const { data, error } = await adminClient.from('profiles').select('id, is_active').in('id', ids)
+  if (error) return { error: error.message }
+  return new Set(((data || []) as { id: string; is_active: boolean | null }[]).filter((p) => p.is_active === false).map((p) => p.id))
+}
+
 async function syncTutorLinks(
   adminClient: any,
   batchId: string,
-  tutorIds: string[]
+  tutorIds: string[],
+  requestedPrimaryId: string | null
 ) {
   if (!adminClient) {
     return { error: 'Admin client unavailable' }
   }
 
-  const { error: removeError } = await adminClient
+  const { data: existing, error: existingError } = await adminClient
     .from('batch_tutors')
-    .delete()
+    .select('tutor_id, is_primary')
     .eq('batch_id', batchId)
 
-  if (removeError) {
-    return { error: removeError.message }
+  if (existingError) {
+    return { error: existingError.message }
+  }
+
+  const current = (existing || []) as { tutor_id: string; is_primary: boolean | null }[]
+  const selected = new Set(tutorIds)
+  const unselected = current.map((l) => l.tutor_id).filter((id) => !selected.has(id))
+
+  // Links of deactivated tutors are kept: they are hidden in the editor, not removed by the admin.
+  const inactive = await inactiveProfileIds(adminClient, unselected)
+  if ('error' in inactive) return { error: inactive.error }
+  const toRemove = unselected.filter((id) => !inactive.has(id))
+
+  if (toRemove.length > 0) {
+    const { error: removeError } = await adminClient
+      .from('batch_tutors')
+      .delete()
+      .eq('batch_id', batchId)
+      .in('tutor_id', toRemove)
+
+    if (removeError) {
+      return { error: removeError.message }
+    }
   }
 
   if (tutorIds.length === 0) {
     return { error: null }
   }
 
-  const links = tutorIds.map((tutorId, index) => ({
+  // Primary: the explicit choice, else the current primary if still selected, else the first selected.
+  const currentPrimary = current.find((l) => l.is_primary && selected.has(l.tutor_id))?.tutor_id
+  const primaryId =
+    requestedPrimaryId && selected.has(requestedPrimaryId) ? requestedPrimaryId : currentPrimary ?? tutorIds[0]
+
+  // Kept (inactive) links must not stay primary next to the chosen one.
+  const { error: demoteError } = await adminClient
+    .from('batch_tutors')
+    .update({ is_primary: false })
+    .eq('batch_id', batchId)
+    .neq('tutor_id', primaryId)
+
+  if (demoteError) {
+    return { error: demoteError.message }
+  }
+
+  const links = tutorIds.map((tutorId) => ({
     batch_id: batchId,
     tutor_id: tutorId,
-    is_primary: index === 0,
+    is_primary: tutorId === primaryId,
   }))
 
   const { error: addError } = await adminClient
     .from('batch_tutors')
-    .insert(links)
+    .upsert(links, { onConflict: 'batch_id,tutor_id' })
 
   if (addError) {
     return { error: addError.message }
@@ -202,8 +248,12 @@ async function syncStudentLinks(
     }
   }
 
-  for (const existingItem of current) {
-    if (existingItem.is_active && !selectedSet.has(existingItem.student_id)) {
+  const unselected = current.filter((item) => item.is_active && !selectedSet.has(item.student_id))
+  // Deactivated students are hidden in the editor, so their absence is not a removal: keep them enrolled.
+  const inactive = await inactiveProfileIds(adminClient, unselected.map((item) => item.student_id))
+  if ('error' in inactive) return { error: inactive.error }
+  for (const existingItem of unselected) {
+    if (!inactive.has(existingItem.student_id)) {
       toDeactivateIds.push(existingItem.id)
     }
   }
@@ -247,17 +297,19 @@ async function syncStudentLinks(
 }
 
 function buildPayload(body: Record<string, unknown>) {
-  const name = sanitizeInput(typeof body.name === 'string' ? body.name : '')
-  const standard = sanitizeInput(typeof body.standard === 'string' ? body.standard : '')
-  const subject = sanitizeInput(typeof body.subject === 'string' ? body.subject : '')
+  const name = cleanText(body.name, 120)
+  const standard = cleanText(body.standard, 80)
+  const subject = cleanText(body.subject, 80)
   const resolvedStandard = standard || subject
-  const description = sanitizeInput(typeof body.description === 'string' ? body.description : '')
+  const description = cleanText(body.description, 2000, true)
   const capacity = sanitizeNumber(body.capacity, { min: 1, max: 500, default: 30 })
   const schedule = normalizeSchedule(body.schedule)
   const tutorIds = parseUuidArray(body.tutorIds)
   const studentIds = parseUuidArray(body.studentIds)
+  const primaryTutorId = typeof body.primaryTutorId === 'string' ? sanitizeUUID(body.primaryTutorId) : null
 
   return {
+    primaryTutorId,
     name,
     standard: resolvedStandard,
     subject: resolvedStandard || 'General',
@@ -383,7 +435,7 @@ async function upsertBatchWithLinks(request: NextRequest, mode: 'create' | 'upda
       return NextResponse.json({ error: 'Unable to resolve batch id' }, { status: 500 })
     }
 
-    const tutorSync = await syncTutorLinks(db, finalBatchId, payload.tutorIds)
+    const tutorSync = await syncTutorLinks(db, finalBatchId, payload.tutorIds, payload.primaryTutorId)
     if (tutorSync.error) {
       throw new Error(`Failed to sync tutors: ${tutorSync.error}`)
     }

@@ -4,6 +4,7 @@ import { createAdminClient } from '@/lib/supabase/admin'
 import { sanitizeInput, sanitizeUUID, sanitizeUrl } from '@/lib/sanitize'
 import { isGoogleConfigured } from '@/lib/google-auth'
 import { runSync } from '@/lib/sheets-sync'
+import { runAfterResponse } from '@/lib/late-alerts'
 import { isValidDateString } from '@/lib/date-utils'
 import type { UserRole } from '@/types/database'
 
@@ -212,11 +213,9 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: insertError?.message || 'Failed to create homework' }, { status: 500 })
   }
 
+  // Sheets resync is slow: run it after the response so a client timeout never triggers a duplicate retry.
   if (isGoogleConfigured()) {
-    await Promise.allSettled([
-      runSync('homework'),
-      runSync('dashboard'),
-    ])
+    runAfterResponse(() => Promise.allSettled([runSync('homework'), runSync('dashboard')]))
   }
 
   return NextResponse.json({ success: true, homework: createdHomework })

@@ -1,4 +1,5 @@
 import { createAdminClient } from '@/lib/supabase/admin'
+import { publicAppUrl } from '@/lib/app-url'
 import { isDailyLimitError, isPaymentReminderMailerConfigured, sendPaymentReminderEmail } from '@/lib/gmail-reminders'
 import { isPaidLikePaymentStatus, normalizePaymentStatus } from '@/lib/payment-status'
 import { claimItems, fetchAllByKey, isTransientError, releaseItems, runPool, withBackoff } from '@/lib/cron'
@@ -210,7 +211,7 @@ export async function runPaymentReminderDispatch(options: ReminderDispatchOption
     return { success: true, skipped: true, reason: `Today is before day ${DEADLINE_DAY}; no reminders sent.`, month, year }
   }
 
-  const appUrl = process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000'
+  const appUrl = publicAppUrl()
   const buildReviewPayUrl = (role: 'student' | 'parent'): string => {
     const targetPath = role === 'parent' ? '/parent/payments' : '/student/payments'
     return `${appUrl}/login?redirect=${encodeURIComponent(targetPath)}`

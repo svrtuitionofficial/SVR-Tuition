@@ -323,9 +323,33 @@ export async function DELETE(request: NextRequest) {
     return NextResponse.json({ error: 'Missing user id' }, { status: 400 })
   }
 
+  if (id === adminCheck.user?.id) {
+    return NextResponse.json({ error: 'You cannot delete your own account here' }, { status: 400 })
+  }
+
   const adminClient = createAdminClient()
   if (!adminClient) {
     return NextResponse.json({ error: 'Admin client unavailable' }, { status: 503 })
+  }
+
+  // Only student accounts may be deleted here; admins, tutors and parents are deactivated instead.
+  const { data: target, error: targetError } = await adminClient
+    .from('profiles')
+    .select('role')
+    .eq('id', id)
+    .maybeSingle()
+
+  if (targetError) {
+    return NextResponse.json({ error: targetError.message }, { status: 500 })
+  }
+  if (!target) {
+    return NextResponse.json({ error: 'User not found' }, { status: 404 })
+  }
+  if ((target as { role: string }).role !== 'student') {
+    return NextResponse.json(
+      { error: 'Only student accounts can be deleted. Deactivate admins, tutors and parents instead.' },
+      { status: 400 }
+    )
   }
 
   // Delete the user from auth (this should cascade to profiles if configured, 
