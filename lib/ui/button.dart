@@ -181,12 +181,7 @@ class AppIconButton extends HookConsumerWidget {
           _ => Colors.transparent,
         };
     final semanticLabel = accessibilityLabel ?? label;
-    return Semantics(
-      button: true,
-      label: semanticLabel,
-      child: Tooltip(
-        message: semanticLabel ?? '',
-        child: AnimatedScale(
+    final button = AnimatedScale(
           scale: pressed.value && !reduced ? 0.92 : 1,
           duration: const Duration(milliseconds: 140),
           curve: Curves.easeOut,
@@ -209,8 +204,13 @@ class AppIconButton extends HookConsumerWidget {
               child: SizedBox(width: size, height: size, child: Center(child: icon)),
             ),
           ),
-        ),
-      ),
+        );
+    // Tooltip needs an Overlay; global banners (UploadProgressBanner, PushPrompt) sit above the Navigator's.
+    final tooltip = semanticLabel != null && semanticLabel.isNotEmpty && Overlay.maybeOf(context) != null;
+    return Semantics(
+      button: true,
+      label: semanticLabel,
+      child: tooltip ? Tooltip(message: semanticLabel, child: button) : button,
     );
   }
 }

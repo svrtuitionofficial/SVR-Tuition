@@ -93,7 +93,9 @@ AsyncData<T> useAsyncData<T>(
     }
   }
 
-  final data = useState<T?>(initial != null ? dec(initial.value) : null);
+  // Decode the cached copy once: useState ignores its argument after the first build, and fromJson on a
+  // large cached payload every rebuild (keystroke, presence tick) was pure UI-thread waste.
+  final data = useState<T?>(useMemoized(() => initial != null ? dec(initial.value) : null));
   final loading = useState<bool>(enabled && initial == null);
   final refreshing = useState<bool>(false);
   final error = useState<Object?>(null);

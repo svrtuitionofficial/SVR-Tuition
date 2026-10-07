@@ -80,6 +80,7 @@ class AiAnswerFeedbackScreen extends HookConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final c = ref.watch(colorsProvider);
+    final isDark = ref.watch(isDarkProvider);
     final toast = ref.read(toastProvider);
     final uid = ref.watch(userIdProvider) ?? '';
 
@@ -208,82 +209,193 @@ class AiAnswerFeedbackScreen extends HookConsumerWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           spacing: Spacing.md,
           children: [
-            AppCard(
-              child: Row(
-                spacing: Spacing.md,
-                children: [
-                  Container(
-                    width: 44,
-                    height: 44,
-                    decoration: BoxDecoration(color: c.primary.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(Radii.md)),
-                    child: Icon(LucideIcons.scanText, color: c.primary, size: 22),
+            // ---- Executive AI Vision Hero
+            Reveal(
+              delay: 40,
+              child: Container(
+                padding: const EdgeInsets.all(Spacing.lg),
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: isDark
+                        ? const [Color(0xff1e1b4b), Color(0xff0f172a)]
+                        : const [Color(0xff312e81), Color(0xff1e1b4b)],
                   ),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const AppText('Check my answer', variant: TextVariant.heading),
-                        AppText('Photograph your written answer to get an estimated mark and what to fix.', variant: TextVariant.caption, tone: TextTone.muted, maxLines: 3),
-                      ],
+                  borderRadius: BorderRadius.circular(Radii.xl),
+                  border: Border.all(
+                    color: const Color(0xff4338ca).withValues(alpha: 0.5),
+                    width: 1,
+                  ),
+                  boxShadow: const [
+                    BoxShadow(
+                      color: Color(0x33312e81),
+                      blurRadius: 18,
+                      offset: Offset(0, 8),
                     ),
-                  ),
-                ],
-              ),
-            ),
-            Align(alignment: Alignment.centerLeft, child: AppBadge(label: '$left of $_limit checks left today', tone: left == 0 ? BadgeTone.destructive : left <= 3 ? BadgeTone.warning : BadgeTone.info)),
-            if (unavailable.value) AiUnavailableState(onRetry: () => unavailable.value = false),
-            if (shown != null) ...[
-              AnswerFeedbackCard(
-                result: shown.r,
-                onAskTutor: () => askTutor(shown.r, shown.question, answerPhotos.value.firstOrNull, subj: subject.text.trim(), chap: chapter.text.trim()),
-                onAgain: reset,
-              ),
-            ] else
-              AppCard(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  spacing: Spacing.md,
+                  ],
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    AppInput(label: 'Subject', controller: subject, placeholder: 'e.g. Maths'),
-                    if (subjects.isNotEmpty)
-                      Wrap(spacing: 6, runSpacing: 6, children: [for (final s in subjects) AppChip(label: s, selected: subject.text == s, onTap: () => subject.text = s)]),
-                    AppInput(label: 'Chapter', controller: chapter, placeholder: 'e.g. Quadratic Equations'),
-                    AppInput(label: 'Question', controller: question, multiline: true, minLines: 2, placeholder: 'Type the question, or add a photo of it below'),
-                    const FieldLabel('Question photo (optional)'),
-                    AiPhotoStrip(
-                      photos: [?questionPhoto.value],
-                      max: 1,
-                      addLabel: 'Add question',
-                      onAdd: busy.value ? null : addQuestion,
-                      onRemove: (_) => questionPhoto.value = null,
+                    Container(
+                      width: 48,
+                      height: 48,
+                      decoration: BoxDecoration(
+                        gradient: const LinearGradient(
+                          colors: [Color(0xff6366f1), Color(0xff8b5cf6)],
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                        ),
+                        borderRadius: BorderRadius.circular(Radii.lg),
+                        boxShadow: [
+                          BoxShadow(
+                            color: const Color(0xff6366f1).withValues(alpha: 0.4),
+                            blurRadius: 12,
+                            offset: const Offset(0, 4),
+                          ),
+                        ],
+                      ),
+                      child: const Icon(LucideIcons.scanLine, color: Colors.white, size: 24),
                     ),
-                    const FieldLabel('Your written answer', required: true),
-                    AiPhotoStrip(
-                      photos: answerPhotos.value,
-                      max: 2,
-                      addLabel: answerPhotos.value.isEmpty ? 'Add answer' : 'Add page 2',
-                      onAdd: busy.value ? null : addAnswer,
-                      onRemove: (i) => answerPhotos.value = [...answerPhotos.value]..removeAt(i),
+                    const SizedBox(width: Spacing.md),
+                    const Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'AI ANSWER SCANNER',
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: 1.1,
+                              color: Color(0xffa5b4fc),
+                            ),
+                          ),
+                          SizedBox(height: 2),
+                          Text(
+                            'Check my answer',
+                            style: TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.w800,
+                              color: Colors.white,
+                              letterSpacing: -0.3,
+                            ),
+                          ),
+                          SizedBox(height: 4),
+                          Text(
+                            'Photograph your written answer to get an estimated mark and what to fix.',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: Color(0xffc7d2fe),
+                              height: 1.35,
+                            ),
+                            maxLines: 3,
+                          ),
+                        ],
+                      ),
                     ),
-                    AppInput(
-                      label: 'Max marks (optional)',
-                      controller: maxMarks,
-                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                      inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[0-9.]'))],
-                      placeholder: 'e.g. 3',
-                    ),
-                    AppButton(
-                      title: busy.value ? 'Checking… (up to a minute)' : 'Check my answer',
-                      onPressed: busy.value || left == 0 ? null : check,
-                      loading: busy.value,
-                      fullWidth: true,
-                      icon: const Icon(LucideIcons.sparkles, size: 16, color: Palette.white),
-                    ),
-                    const AiDisclaimer('An AI estimate to help you practise, not your official mark. Your tutor decides the real marks.'),
                   ],
                 ),
               ),
-            const SectionHeader(title: 'Past checks'),
+            ),
+            Reveal(
+              delay: 80,
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: (left == 0 ? c.destructive : left <= 3 ? Palette.amber[600]! : c.primary).withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(Radii.full),
+                    border: Border.all(
+                      color: (left == 0 ? c.destructive : left <= 3 ? Palette.amber[600]! : c.primary).withValues(alpha: 0.25),
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 7,
+                        height: 7,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: left == 0 ? c.destructive : left <= 3 ? Palette.amber[600]! : c.primary,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        '$left of $_limit checks left today',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          color: left == 0 ? c.destructive : left <= 3 ? Palette.amber[700]! : c.primary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            if (unavailable.value) AiUnavailableState(onRetry: () => unavailable.value = false),
+            if (shown != null) ...[
+              Reveal(
+                delay: 100,
+                child: AnswerFeedbackCard(
+                  result: shown.r,
+                  onAskTutor: () => askTutor(shown.r, shown.question, answerPhotos.value.firstOrNull, subj: subject.text.trim(), chap: chapter.text.trim()),
+                  onAgain: reset,
+                ),
+              ),
+            ] else
+              Reveal(
+                delay: 110,
+                child: AppCard(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    spacing: Spacing.md,
+                    children: [
+                      AppInput(label: 'Subject', controller: subject, placeholder: 'e.g. Maths'),
+                      if (subjects.isNotEmpty)
+                        Wrap(spacing: 6, runSpacing: 6, children: [for (final s in subjects) AppChip(label: s, selected: subject.text == s, onTap: () => subject.text = s)]),
+                      AppInput(label: 'Chapter', controller: chapter, placeholder: 'e.g. Quadratic Equations'),
+                      AppInput(label: 'Question', controller: question, multiline: true, minLines: 2, placeholder: 'Type the question, or add a photo of it below'),
+                      const FieldLabel('Question photo (optional)'),
+                      AiPhotoStrip(
+                        photos: [?questionPhoto.value],
+                        max: 1,
+                        addLabel: 'Add question',
+                        onAdd: busy.value ? null : addQuestion,
+                        onRemove: (_) => questionPhoto.value = null,
+                      ),
+                      const FieldLabel('Your written answer', required: true),
+                      AiPhotoStrip(
+                        photos: answerPhotos.value,
+                        max: 2,
+                        addLabel: answerPhotos.value.isEmpty ? 'Add answer' : 'Add page 2',
+                        onAdd: busy.value ? null : addAnswer,
+                        onRemove: (i) => answerPhotos.value = [...answerPhotos.value]..removeAt(i),
+                      ),
+                      AppInput(
+                        label: 'Max marks (optional)',
+                        controller: maxMarks,
+                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                        inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[0-9.]'))],
+                        placeholder: 'e.g. 3',
+                      ),
+                      AppButton(
+                        title: busy.value ? 'Scanning & checking… (up to a minute)' : 'Check my answer',
+                        onPressed: busy.value || left == 0 ? null : check,
+                        loading: busy.value,
+                        fullWidth: true,
+                        icon: const Icon(LucideIcons.sparkles, size: 16, color: Palette.white),
+                      ),
+                      const AiDisclaimer('An AI estimate to help you practise, not your official mark. Your tutor decides the real marks.'),
+                    ],
+                  ),
+                ),
+              ),
+            const Reveal(delay: 140, child: SectionHeader(title: 'Past checks')),
             if (d == null && data.loading)
               const SkeletonList(count: 3)
             else if (d == null && data.error != null)
@@ -293,31 +405,34 @@ class AiAnswerFeedbackScreen extends HookConsumerWidget {
             else if ((d?.history ?? const []).isEmpty)
               EmptyState(title: 'No checks yet', description: 'Your checked answers appear here.', icon: Icon(LucideIcons.history, size: 26, color: c.mutedForeground))
             else
-              AppCard(
-                padded: false,
-                child: Column(
-                  children: [
-                    for (final h in d!.history)
-                      ListRow(
-                        key: ValueKey(h.id),
-                        title: h.question.isNotEmpty ? h.question : (h.chapter.isNotEmpty ? h.chapter : 'Answer check'),
-                        subtitle: [if (h.subject.isNotEmpty) h.subject, if (h.createdAt.isNotEmpty) formatRelativeTime(h.createdAt)].join(' · '),
-                        right: AppBadge(label: '${fmtMarks(h.result.estimatedMarks)}/${fmtMarks(h.result.maxMarks)}', tone: aiScoreTone(h.result.percent)),
-                        onTap: () => showAppSheet<void>(
-                          context,
-                          title: h.question.isNotEmpty ? 'Answer check' : (h.chapter.isNotEmpty ? h.chapter : 'Answer check'),
-                          subtitle: [if (h.subject.isNotEmpty) h.subject, if (h.createdAt.isNotEmpty) formatDateTime(h.createdAt)].join(' · '),
-                          builder: (ctx) => AnswerFeedbackCard(
-                            result: h.result,
-                            question: h.question,
-                            onAskTutor: () {
-                              Navigator.of(ctx).pop();
-                              askTutor(h.result, h.question, null, subj: h.subject, chap: h.chapter);
-                            },
+              Reveal(
+                delay: 160,
+                child: AppCard(
+                  padded: false,
+                  child: Column(
+                    children: [
+                      for (final h in d!.history)
+                        ListRow(
+                          key: ValueKey(h.id),
+                          title: h.question.isNotEmpty ? h.question : (h.chapter.isNotEmpty ? h.chapter : 'Answer check'),
+                          subtitle: [if (h.subject.isNotEmpty) h.subject, if (h.createdAt.isNotEmpty) formatRelativeTime(h.createdAt)].join(' · '),
+                          right: AppBadge(label: '${fmtMarks(h.result.estimatedMarks)}/${fmtMarks(h.result.maxMarks)}', tone: aiScoreTone(h.result.percent)),
+                          onTap: () => showAppSheet<void>(
+                            context,
+                            title: h.question.isNotEmpty ? 'Answer check' : (h.chapter.isNotEmpty ? h.chapter : 'Answer check'),
+                            subtitle: [if (h.subject.isNotEmpty) h.subject, if (h.createdAt.isNotEmpty) formatDateTime(h.createdAt)].join(' · '),
+                            builder: (ctx) => AnswerFeedbackCard(
+                              result: h.result,
+                              question: h.question,
+                              onAskTutor: () {
+                                Navigator.of(ctx).pop();
+                                askTutor(h.result, h.question, null, subj: h.subject, chap: h.chapter);
+                              },
+                            ),
                           ),
                         ),
-                      ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
           ],

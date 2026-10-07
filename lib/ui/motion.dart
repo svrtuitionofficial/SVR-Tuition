@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
@@ -92,14 +93,8 @@ class Reveal extends HookConsumerWidget {
       return timer.cancel;
     }, [controller, delay, instant]);
 
-    final t = useCurved(controller, fluidCurve);
-    // End state: no Opacity/Transform layers at all (an OpacityLayer stays composited even at 1.0). The child
-    // is re-parented through a GlobalKey when the wrappers drop, so its subtree keeps its State (hooks,
-    // fetches, scroll offsets) instead of being torn down and rebuilt at the end of every entrance.
-    final keep = useMemoized(GlobalKey.new);
-    final kept = KeyedSubtree(key: keep, child: child);
-    if (instant || t >= 1) return kept;
-    final scale = scaleFrom < 1 ? scaleFrom + (1 - scaleFrom) * t : 1.0;
+    final curved = useCurved(controller, fluidCurve);
+    final t = instant ? 1.0 : curved.clamp(0.0, 1.0);
     final offset = switch (direction) {
       RevealDirection.up => Offset(0, from * (1 - t)),
       RevealDirection.down => Offset(0, -from * (1 - t)),
@@ -107,13 +102,80 @@ class Reveal extends HookConsumerWidget {
       RevealDirection.right => Offset(-from * (1 - t), 0),
       RevealDirection.none => Offset.zero,
     };
-    return Opacity(
-      opacity: t.clamp(0, 1),
-      child: Transform.translate(
-        offset: offset,
-        child: Transform.scale(scale: scale, child: kept),
-      ),
+    // One widget for the whole entrance: the tree shape never changes, so the child is never re-parented
+    // (a GlobalKey swap re-ran didChangeDependencies on the whole subtree the frame each entrance ended).
+    return _RevealPaint(opacity: t, offset: offset, scale: scaleFrom < 1 ? scaleFrom + (1 - scaleFrom) * t : 1.0, child: child);
+  }
+}
+
+class _RevealPaint extends SingleChildRenderObjectWidget {
+  final double opacity;
+  final Offset offset;
+  final double scale;
+  const _RevealPaint({required this.opacity, required this.offset, required this.scale, super.child});
+
+  @override
+  _RenderReveal createRenderObject(BuildContext context) => _RenderReveal()..set(opacity, offset, scale);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderReveal renderObject) => renderObject.set(opacity, offset, scale);
+}
+
+/// Opacity + translate + centre-scale while animating; at rest it paints the child straight through with no
+/// layer at all (an OpacityLayer stays composited even at 1.0).
+class _RenderReveal extends RenderProxyBox {
+  double _opacity = 1;
+  Offset _offset = Offset.zero;
+  double _scale = 1;
+
+  bool get _animating => _opacity < 1 || _offset != Offset.zero || _scale != 1;
+
+  void set(double opacity, Offset offset, double scale) {
+    if (opacity == _opacity && offset == _offset && scale == _scale) return;
+    final was = _animating;
+    _opacity = opacity;
+    _offset = offset;
+    _scale = scale;
+    if (was != _animating) markNeedsCompositingBitsUpdate();
+    markNeedsPaint();
+  }
+
+  Matrix4 get _transform {
+    final c = size.center(Offset.zero);
+    return Matrix4.translationValues(_offset.dx + c.dx, _offset.dy + c.dy, 0)
+      ..scaleByDouble(_scale, _scale, 1, 1)
+      ..translateByDouble(-c.dx, -c.dy, 0, 1);
+  }
+
+  @override
+  bool get alwaysNeedsCompositing => child != null && _animating;
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    final child = this.child;
+    if (child == null) return;
+    if (!_animating) {
+      layer = null;
+      context.paintChild(child, offset);
+      return;
+    }
+    final alpha = Color.getAlphaFromOpacity(_opacity);
+    if (alpha == 0) {
+      layer = null;
+      return;
+    }
+    layer = context.pushOpacity(
+      offset,
+      alpha,
+      (ctx, o) => ctx.pushTransform(true, o, _transform, (ctx2, o2) => ctx2.paintChild(child, o2)),
+      oldLayer: layer as OpacityLayer?,
     );
+  }
+
+  // ponytail: hit tests ignore the ≤12px entrance offset for its ~300ms; taps land where the row will rest.
+  @override
+  void applyPaintTransform(RenderBox child, Matrix4 transform) {
+    if (_animating) transform.multiply(_transform);
   }
 }
 
@@ -197,29 +259,27 @@ class Tap extends HookConsumerWidget {
       onTap!();
     }
 
+    // Scale only: an AnimatedOpacity press-dim is a composited repaint boundary even at rest (alpha 255),
+    // i.e. one extra layer per Tap on every card, tile and chip.
     final body = AnimatedScale(
       scale: down ? scale : 1,
       duration: const Duration(milliseconds: 140),
       curve: Curves.easeOut,
-      child: AnimatedOpacity(
-        opacity: down ? 0.92 : 1,
-        duration: const Duration(milliseconds: 140),
-        child: ink
-            ? Material(
-                type: MaterialType.transparency,
+      child: ink
+          ? Material(
+              type: MaterialType.transparency,
+              borderRadius: borderRadius,
+              clipBehavior: borderRadius == null ? Clip.none : Clip.antiAlias,
+              child: InkWell(
                 borderRadius: borderRadius,
-                clipBehavior: borderRadius == null ? Clip.none : Clip.antiAlias,
-                child: InkWell(
-                  borderRadius: borderRadius,
-                  onTap: active ? fire : null,
-                  onLongPress: active ? onLongPress : null,
-                  onHighlightChanged: active ? (v) => pressed.value = v : null,
-                  highlightColor: Colors.transparent,
-                  child: child,
-                ),
-              )
-            : child,
-      ),
+                onTap: active ? fire : null,
+                onLongPress: active ? onLongPress : null,
+                onHighlightChanged: active ? (v) => pressed.value = v : null,
+                highlightColor: Colors.transparent,
+                child: child,
+              ),
+            )
+          : child,
     );
     return Semantics(
       button: true,

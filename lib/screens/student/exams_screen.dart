@@ -10,6 +10,7 @@ import '../../hooks/use_async_data.dart';
 import '../../hooks/use_windowed.dart';
 import '../../lib/date_utils.dart';
 import '../../lib/device_profile.dart';
+import '../../lib/device_tier.dart' show staggerLimit;
 import '../../models/exam.dart';
 import '../../shell/role_shell.dart';
 import '../../theme/theme.dart';
@@ -112,7 +113,8 @@ class StudentExamsScreen extends HookConsumerWidget {
                     final isToday = e.examDate == today;
                     return Reveal(
                       key: ValueKey(e.id),
-                      delay: 100 + idx * 40,
+                      // Capped like Stagger.wrap: row 40 must not wait 1.7 s to appear.
+                      delay: 100 + idx.clamp(0, staggerLimit) * 40,
                       child: RepaintBoundary(
                       child: Container(
                         padding: const EdgeInsets.all(Spacing.lg),

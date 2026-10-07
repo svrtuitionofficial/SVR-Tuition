@@ -161,75 +161,109 @@ class RewardsBody extends HookConsumerWidget {
 
     final List<Widget> body = switch (tab.value) {
       _Tab.overview => [
-        StreakHero(o: o, childName: childName),
+        Reveal(delay: 40, child: StreakHero(o: o, childName: childName)),
         if (readOnly)
-          AppButton(title: 'Send ${childName ?? 'them'} a cheer', variant: ButtonVariant.outline, fullWidth: true, onPressed: cheer, icon: Icon(LucideIcons.heart, size: 16, color: c.destructive)),
-        PointsSummary(o: o),
-        ActivityCalendar(o: o),
-        ChallengesCard(challenges: b.challenges),
-        ReferralCard(
-          forParent: readOnly,
-          code: code,
-          uses: (referral.data?['uses'] as num?)?.toInt() ?? 0,
-          loading: referral.loading && referral.data == null,
-          onCopy: code == null
-              ? null
-              : () async {
-                  await Clipboard.setData(ClipboardData(text: code));
-                  toast.success('Code copied', code);
-                },
-          onShare: code == null ? null : () => shareText(referralShareMessage(code), 'Join SVR Tuition'),
+          Reveal(delay: 80, child: AppButton(title: 'Send ${childName ?? 'them'} a cheer', variant: ButtonVariant.outline, fullWidth: true, onPressed: cheer, icon: Icon(LucideIcons.heart, size: 16, color: c.destructive))),
+        Reveal(delay: 90, child: PointsSummary(o: o)),
+        Reveal(delay: 130, child: ActivityCalendar(o: o)),
+        Reveal(delay: 170, child: ChallengesCard(challenges: b.challenges)),
+        Reveal(
+          delay: 210,
+          child: ReferralCard(
+            forParent: readOnly,
+            code: code,
+            uses: (referral.data?['uses'] as num?)?.toInt() ?? 0,
+            loading: referral.loading && referral.data == null,
+            onCopy: code == null
+                ? null
+                : () async {
+                    await Clipboard.setData(ClipboardData(text: code));
+                    toast.success('Code copied', code);
+                  },
+            onShare: code == null ? null : () => shareText(referralShareMessage(code), 'Join SVR Tuition'),
+          ),
         ),
-        const HowToEarnCard(),
+        const Reveal(delay: 250, child: HowToEarnCard()),
       ],
       _Tab.store => [
-        if (!readOnly) AppText('You have ${formatIndianNumber(o.balance)} points', variant: TextVariant.heading),
+        if (!readOnly)
+          Reveal(
+            delay: 40,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: Spacing.md, vertical: Spacing.sm),
+              decoration: BoxDecoration(
+                color: c.primary.withValues(alpha: 0.08),
+                borderRadius: BorderRadius.circular(Radii.md),
+                border: Border.all(color: c.primary.withValues(alpha: 0.2)),
+              ),
+              child: Row(
+                children: [
+                  const Icon(LucideIcons.coins, size: 18, color: Color(0xffc9a227)),
+                  const SizedBox(width: Spacing.sm),
+                  Text('Points Balance: ', style: TextStyle(fontSize: 13, color: c.mutedForeground, fontWeight: FontWeight.w600)),
+                  Text('${formatIndianNumber(o.balance)} pts', style: TextStyle(fontSize: 15, color: c.foreground, fontWeight: FontWeight.w800)),
+                ],
+              ),
+            ),
+          ),
         if (b.redemptions.any((r) => r.open))
-          AppCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const CardHeader(title: 'Requests in progress'),
-                for (final r in b.redemptions.where((r) => r.open))
-                  RedemptionTile(
-                    r: r,
-                    trailing: readOnly || r.status != 'requested'
-                        ? null
-                        : AppButton(title: 'Cancel request', size: ButtonSize.sm, variant: ButtonVariant.ghost, loading: busyId.value == r.id, onPressed: busyId.value == null ? () => cancel(r) : null),
-                  ),
-              ],
+          Reveal(
+            delay: 80,
+            child: AppCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const CardHeader(title: 'Requests in progress'),
+                  for (final r in b.redemptions.where((r) => r.open))
+                    RedemptionTile(
+                      r: r,
+                      trailing: readOnly || r.status != 'requested'
+                          ? null
+                          : AppButton(title: 'Cancel request', size: ButtonSize.sm, variant: ButtonVariant.ghost, loading: busyId.value == r.id, onPressed: busyId.value == null ? () => cancel(r) : null),
+                    ),
+                ],
+              ),
             ),
           ),
         if (b.items.isEmpty)
           EmptyState(title: 'No rewards yet', description: 'The centre has not added rewards to the store yet. Keep collecting points!', icon: Icon(LucideIcons.gift, size: 26, color: c.mutedForeground))
         else
-          for (final item in b.items)
-            RewardItemTile(
-              item: item,
-              balance: o.balance,
-              busy: busyId.value == item.id,
-              readOnly: readOnly,
-              onRedeem: busyId.value == null ? () => redeem(item) : null,
+          for (var i = 0; i < b.items.length; i++)
+            Reveal(
+              delay: 90 + i * 30,
+              child: RewardItemTile(
+                item: b.items[i],
+                balance: o.balance,
+                busy: busyId.value == b.items[i].id,
+                readOnly: readOnly,
+                onRedeem: busyId.value == null ? () => redeem(b.items[i]) : null,
+              ),
             ),
       ],
       _Tab.history => [
         if (b.redemptions.any((r) => !r.open))
-          AppCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [const CardHeader(title: 'Past rewards'), for (final r in b.redemptions.where((r) => !r.open)) RedemptionTile(r: r)],
+          Reveal(
+            delay: 40,
+            child: AppCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [const CardHeader(title: 'Past rewards'), for (final r in b.redemptions.where((r) => !r.open)) RedemptionTile(r: r)],
+              ),
             ),
           ),
         if (b.ledger.isEmpty)
           EmptyState(title: 'No points yet', description: 'Points appear here as soon as they are earned.', icon: Icon(LucideIcons.coins, size: 26, color: c.mutedForeground))
         else
-          AppCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                CardHeader(title: 'Points history', subtitle: b.ledger.length >= 100 ? 'Latest 100 entries' : null),
-                for (final e in b.ledger) LedgerTile(e: e),
-              ],
+          Reveal(
+            delay: 80,
+            child: AppCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  CardHeader(title: 'Points history', subtitle: b.ledger.length >= 100 ? 'Latest 100 entries' : null),
+                  for (final e in b.ledger) LedgerTile(e: e),
+                ],
+              ),
             ),
           ),
       ],

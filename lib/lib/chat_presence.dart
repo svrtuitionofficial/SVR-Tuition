@@ -78,10 +78,17 @@ void _usePresence(String meId, bool broadcast, void Function(Set<String>) onChan
 }
 
 /// Ids currently online (app in foreground). Pass `broadcast=false` to stay invisible.
-Set<String> usePresence(String meId, bool broadcast) {
-  final ids = useState<Set<String>>(_onlineIds);
-  _usePresence(meId, broadcast, (s) => ids.value = s);
-  return ids.value;
+/// [among]: only these ids matter; the caller rebuilds when one of them flips, not when anyone else in the
+/// institution comes or goes.
+Set<String> usePresence(String meId, bool broadcast, {Set<String>? among}) {
+  Set<String> pick(Set<String> s) => among == null ? s : s.intersection(among);
+  final ids = useState<Set<String>>(pick(_onlineIds));
+  _usePresence(meId, broadcast, (s) {
+    final next = pick(s);
+    if (!setEquals(next, ids.value)) ids.value = next;
+  });
+  // Read live: [among] arriving later (tutor list loaded) must not wait for the next sync.
+  return pick(_onlineIds);
 }
 
 /// One peer's online state: the caller rebuilds only when that peer flips, not when anyone else comes or goes.

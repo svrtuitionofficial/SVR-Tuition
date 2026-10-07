@@ -224,7 +224,8 @@ class StudentChatListScreen extends HookConsumerWidget {
     // Tutors who hid their online status never broadcast presence, so they simply show no dot.
     // Lite phones only listen (a presence heartbeat is one more websocket timer on a 2 GB device).
     final broadcast = ref.watch(perfProvider.select((p) => p.presenceBroadcast));
-    final online = usePresence(uid, profile.showOnlineStatus && broadcast);
+    final tutorIds = useMemoized(() => {for (final t in data ?? const <_Tutor>[]) t.id}, [data]);
+    final online = usePresence(uid, profile.showOnlineStatus && broadcast, among: tutorIds);
 
     final availableSubjects = useMemoized(() {
       final subs = <String>{};

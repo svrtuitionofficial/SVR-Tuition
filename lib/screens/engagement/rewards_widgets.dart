@@ -23,8 +23,10 @@ class StreakHero extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final c = ref.watch(colorsProvider);
+    final isDark = ref.watch(isDarkProvider);
     final next = nextMilestone(o.currentStreak);
     final alive = o.currentStreak > 0;
+
     return AppCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -38,29 +40,134 @@ class StreakHero extends ConsumerWidget {
                 height: 64,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  gradient: alive ? const LinearGradient(colors: [Color(0xfffbbf24), _flame], begin: Alignment.topCenter, end: Alignment.bottomCenter) : null,
+                  gradient: alive
+                      ? const LinearGradient(
+                          colors: [Color(0xfffbbf24), Color(0xfff97316), Color(0xffea580c)],
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                        )
+                      : null,
                   color: alive ? null : c.muted,
+                  boxShadow: alive
+                      ? [
+                          BoxShadow(
+                            color: const Color(0xfff97316).withValues(alpha: 0.35),
+                            blurRadius: 16,
+                            spreadRadius: 2,
+                            offset: const Offset(0, 4),
+                          ),
+                        ]
+                      : null,
                 ),
-                child: Icon(LucideIcons.flame, size: 34, color: alive ? Colors.white : c.mutedForeground, semanticLabel: 'Streak'),
+                child: Icon(
+                  LucideIcons.flame,
+                  size: 34,
+                  color: alive ? Colors.white : c.mutedForeground,
+                  semanticLabel: 'Streak',
+                ),
               ),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
-                  spacing: 2,
+                  spacing: 3,
                   children: [
-                    AppText(childName == null ? 'Your streak' : "$childName's streak", variant: TextVariant.caption, tone: TextTone.muted, maxLines: 1, overflow: TextOverflow.ellipsis),
-                    AppText('${o.currentStreak} day${o.currentStreak == 1 ? '' : 's'}', variant: TextVariant.title, fontWeight: FontWeight.w800, maxLines: 1),
                     AppText(
-                      o.activeToday ? 'Today counted ✓' : (alive ? 'Open the app today to keep it going' : 'Open the app daily to start a streak'),
+                      childName == null ? 'CURRENT STREAK' : "${childName!.toUpperCase()}'S STREAK",
                       variant: TextVariant.caption,
-                      tone: o.activeToday ? TextTone.success : TextTone.muted,
-                      maxLines: 2,
+                      tone: TextTone.muted,
+                      style: const TextStyle(letterSpacing: 0.8),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    AppText('${o.currentStreak} day${o.currentStreak == 1 ? '' : 's'}', variant: TextVariant.title, fontWeight: FontWeight.w800, maxLines: 1),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2.5),
+                      decoration: BoxDecoration(
+                        color: (o.activeToday ? c.success : (alive ? const Color(0xfff97316) : c.muted)).withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(Radii.full),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            o.activeToday ? LucideIcons.circleCheck : (alive ? LucideIcons.flame : LucideIcons.circleDashed),
+                            size: 11,
+                            color: o.activeToday ? c.success : (alive ? const Color(0xfff97316) : c.mutedForeground),
+                          ),
+                          const SizedBox(width: 4),
+                          Flexible(
+                            child: Text(
+                              o.activeToday
+                                  ? 'Today counted ✓'
+                                  : (alive ? 'Open app today to continue' : 'Open daily to start streak'),
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: o.activeToday ? c.success : (alive ? const Color(0xfff97316) : c.mutedForeground),
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ],
                 ),
               ),
             ],
           ),
+          if (next != null)
+            Container(
+              padding: const EdgeInsets.all(Spacing.md),
+              decoration: BoxDecoration(
+                color: c.muted.withValues(alpha: 0.35),
+                borderRadius: BorderRadius.circular(Radii.md),
+                border: Border.all(color: c.border.withValues(alpha: 0.5)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: 6,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(LucideIcons.target, size: 13, color: c.primary),
+                          const SizedBox(width: 5),
+                          Text(
+                            'Next Milestone: ${next.milestone} Days',
+                            style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: c.foreground),
+                          ),
+                        ],
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: const Color(0xfff97316).withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(Radii.full),
+                        ),
+                        child: Text(
+                          '${next.left}d left',
+                          style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800, color: Color(0xfff97316)),
+                        ),
+                      ),
+                    ],
+                  ),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(Radii.full),
+                    child: LinearProgressIndicator(
+                      value: next.milestone > 0 ? (o.currentStreak / next.milestone).clamp(0.0, 1.0) : 0,
+                      minHeight: 6,
+                      backgroundColor: c.muted,
+                      valueColor: const AlwaysStoppedAnimation<Color>(Color(0xfff97316)),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           Wrap(
             spacing: Spacing.sm,
             runSpacing: Spacing.sm,
@@ -92,10 +199,10 @@ class ActivityCalendar extends ConsumerWidget {
     final rows = streakCalendar(o.today, o.days);
     Widget cell(CalendarCell d) {
       final (Color bg, Widget? child, String label) = switch (d.state) {
-        DayState.active => (_flame.withValues(alpha: 0.16), const Icon(LucideIcons.flame, size: 14, color: _flame), 'active'),
-        DayState.frozen => (_frost.withValues(alpha: 0.16), const Icon(LucideIcons.snowflake, size: 14, color: _frost), 'frozen'),
+        DayState.active => (const Color(0xfff97316).withValues(alpha: 0.18), const Icon(LucideIcons.flame, size: 14, color: _flame), 'active'),
+        DayState.frozen => (const Color(0xff38bdf8).withValues(alpha: 0.18), const Icon(LucideIcons.snowflake, size: 14, color: _frost), 'frozen'),
         DayState.missed => (c.destructive.withValues(alpha: 0.08), null, 'missed'),
-        DayState.today => (c.primary.withValues(alpha: 0.12), null, 'today'),
+        DayState.today => (c.primary.withValues(alpha: 0.14), null, 'today'),
         DayState.future || DayState.idle => (c.muted.withValues(alpha: 0.5), null, ''),
       };
       return Expanded(
@@ -115,7 +222,7 @@ class ActivityCalendar extends ConsumerWidget {
                     FittedBox(
                       child: Padding(
                         padding: const EdgeInsets.all(2),
-                        child: Text('${d.dayOfMonth}', style: TextStyle(fontSize: 11, color: d.state == DayState.future ? c.mutedForeground.withValues(alpha: 0.5) : c.mutedForeground)),
+                        child: Text('${d.dayOfMonth}', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: d.state == DayState.future ? c.mutedForeground.withValues(alpha: 0.45) : c.mutedForeground)),
                       ),
                     ),
               ),
@@ -131,7 +238,7 @@ class ActivityCalendar extends ConsumerWidget {
         spacing: Spacing.sm,
         children: [
           const CardHeader(title: 'Active days', subtitle: 'Last 5 weeks'),
-          Row(children: [for (final l in const ['M', 'T', 'W', 'T', 'F', 'S', 'S']) Expanded(child: Center(child: AppText(l, variant: TextVariant.small, tone: TextTone.muted)))]),
+          Row(children: [for (final l in const ['M', 'T', 'W', 'T', 'F', 'S', 'S']) Expanded(child: Center(child: Text(l, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: c.mutedForeground))))]),
           for (final r in rows) Row(children: [for (final d in r) cell(d)]),
         ],
       ),
