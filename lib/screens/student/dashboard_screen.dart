@@ -317,10 +317,13 @@ class StudentDashboardScreen extends HookConsumerWidget {
     final derived = useMemoized(() => d == null ? null : _derive(d), [d]);
     final layout = useLayout();
 
-    // Prewarm student payments cache in background so tapping 'Fee Status' opens instantly without frame drops.
+    // Prewarm key student destinations in background so navigating to Progress Insights,
+    // AI Answer Check, or Payments opens instantly on frame 1 without disk reads or skeleton flashes.
     useEffect(() {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         warmMemoryCache('student-payments:$uid');
+        warmMemoryCache('learning-insights:$uid');
+        warmMemoryCache('ai-answer-checks:$uid');
       });
       return null;
     }, [uid]);

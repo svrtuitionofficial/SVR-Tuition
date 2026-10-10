@@ -219,17 +219,19 @@ AsyncData<T> useAsyncData<T>(
 
   // Tab bodies stay mounted in the shell's IndexedStack, so without this every hook on every visited tab
   // refetched on each foreground (≈28 requests per resume for a student), not just the visible one.
-  final ownPath = useMemoized(() {
+  final ownPath = useRef<String?>(null);
+  useEffect(() {
     try {
-      return GoRouter.of(ctx).routerDelegate.currentConfiguration.uri.path;
-    } catch (_) {
-      return null; // not under a GoRouter (tests / previews): always "visible"
-    }
-  });
+      ownPath.value = GoRouter.of(ctx).routerDelegate.currentConfiguration.uri.path;
+    } catch (_) {}
+    return null;
+  }, const []);
+
   bool visible() {
-    if (ownPath == null) return true;
+    final path = ownPath.value;
+    if (path == null) return true;
     try {
-      return GoRouter.of(ctx).routerDelegate.currentConfiguration.uri.path == ownPath;
+      return GoRouter.of(ctx).routerDelegate.currentConfiguration.uri.path == path;
     } catch (_) {
       return true;
     }

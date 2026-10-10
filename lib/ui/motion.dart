@@ -81,30 +81,45 @@ class Reveal extends HookConsumerWidget {
     final repeat = useMemoized(() => once != null && _alreadyRevealed(once!));
     final instant = useReducedMotion() || repeat || perf.motionScale == 0;
     int scaled(int base) => (base * perf.motionScale).round();
-    final controller = useAnimationController(duration: Duration(milliseconds: scaled(duration ?? 300)), initialValue: instant ? 1 : 0);
+    final controller = useAnimationController(
+      duration: Duration(milliseconds: scaled(duration ?? 300)),
+      initialValue: instant ? 1 : 0,
+    );
     useEffect(() {
-      if (instant) {
-        controller.value = 1;
-        return null;
-      }
+      if (instant) return null;
       final timer = Timer(Duration(milliseconds: scaled(delay)), () {
         if (!controller.isCompleted) controller.forward();
       });
       return timer.cancel;
     }, [controller, delay, instant]);
 
-    final curved = useCurved(controller, fluidCurve);
-    final t = instant ? 1.0 : curved.clamp(0.0, 1.0);
-    final offset = switch (direction) {
-      RevealDirection.up => Offset(0, from * (1 - t)),
-      RevealDirection.down => Offset(0, -from * (1 - t)),
-      RevealDirection.left => Offset(from * (1 - t), 0),
-      RevealDirection.right => Offset(-from * (1 - t), 0),
-      RevealDirection.none => Offset.zero,
-    };
-    // One widget for the whole entrance: the tree shape never changes, so the child is never re-parented
-    // (a GlobalKey swap re-ran didChangeDependencies on the whole subtree the frame each entrance ended).
-    return _RevealPaint(opacity: t, offset: offset, scale: scaleFrom < 1 ? scaleFrom + (1 - scaleFrom) * t : 1.0, child: child);
+    final curved = useMemoized(() => CurvedAnimation(parent: controller, curve: fluidCurve), [controller]);
+    useEffect(() => curved.dispose, [curved]);
+
+    if (instant) return child;
+
+    return RepaintBoundary(
+      child: AnimatedBuilder(
+        animation: curved,
+        builder: (context, staticChild) {
+          final t = curved.value.clamp(0.0, 1.0);
+          final offset = switch (direction) {
+            RevealDirection.up => Offset(0, from * (1 - t)),
+            RevealDirection.down => Offset(0, -from * (1 - t)),
+            RevealDirection.left => Offset(from * (1 - t), 0),
+            RevealDirection.right => Offset(-from * (1 - t), 0),
+            RevealDirection.none => Offset.zero,
+          };
+          return _RevealPaint(
+            opacity: t,
+            offset: offset,
+            scale: scaleFrom < 1 ? scaleFrom + (1 - scaleFrom) * t : 1.0,
+            child: staticChild,
+          );
+        },
+        child: child,
+      ),
+    );
   }
 }
 

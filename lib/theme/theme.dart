@@ -114,11 +114,11 @@ ThemeData buildMaterialTheme(ThemeColors c, bool isDark, {bool liteMotion = fals
     dialogTheme: DialogThemeData(backgroundColor: c.card, surfaceTintColor: Colors.transparent),
     snackBarTheme: SnackBarThemeData(backgroundColor: c.surfaceElevated, contentTextStyle: TextStyle(color: c.foreground)),
     textTheme: Typography.material2021(platform: TargetPlatform.android).black.apply(bodyColor: c.foreground, displayColor: c.foreground),
-    // lite: the Cupertino builder animates a full-height edge-shadow gradient plus the outgoing page's
-    // parallax for ~400 ms; the fade-upwards builder is one opacity + one translate for 300 ms.
-    pageTransitionsTheme: PageTransitionsTheme(builders: {
-      TargetPlatform.android: liteMotion ? const FadeUpwardsPageTransitionsBuilder() : const CupertinoPageTransitionsBuilder(),
-      TargetPlatform.iOS: const CupertinoPageTransitionsBuilder(),
+    // Android: FadeUpwardsPageTransitionsBuilder provides fluid, lightweight native transitions (280ms)
+    // without the heavy Cupertino full-height shadow gradient and dual-page parallax compositing.
+    pageTransitionsTheme: const PageTransitionsTheme(builders: {
+      TargetPlatform.android: FadeUpwardsPageTransitionsBuilder(),
+      TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
     }),
   );
 }
