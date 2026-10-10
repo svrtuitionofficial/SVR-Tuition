@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -261,9 +262,12 @@ class PaperCard extends ConsumerWidget {
                 ];
                 // Side by side normally; stacked on 320 dp phones where a 110 dp cell cannot hold
                 // "Unavailable" at 1.6x text scale.
+                final textScaler = MediaQuery.textScalerOf(context);
+                final rowHeight = math.max(104.0, textScaler.scale(76.0) + 28.0);
                 return layoutOf(context).isSmall
                     ? Column(crossAxisAlignment: CrossAxisAlignment.stretch, spacing: Spacing.sm, children: cells)
-                    : IntrinsicHeight(
+                    : SizedBox(
+                        height: rowHeight,
                         child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, spacing: Spacing.sm, children: [for (final w in cells) Expanded(child: w)]),
                       );
               },

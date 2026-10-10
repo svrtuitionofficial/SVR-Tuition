@@ -23,7 +23,6 @@ class StreakHero extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final c = ref.watch(colorsProvider);
-    final isDark = ref.watch(isDarkProvider);
     final next = nextMilestone(o.currentStreak);
     final alive = o.currentStreak > 0;
 

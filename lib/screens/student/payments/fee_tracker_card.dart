@@ -1,6 +1,8 @@
 /// "Fee Tracker" card of the student Payments screen: year pills, legend and the 12-month grid.
 library;
 
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -37,6 +39,8 @@ class FeeTrackerCard extends ConsumerWidget {
     final c = ref.watch(colorsProvider);
     final isDark = ref.watch(isDarkProvider);
     final hairline = 1 / MediaQuery.devicePixelRatioOf(context);
+    final textScaler = MediaQuery.textScalerOf(context);
+    final rowHeight = math.max(72.0, textScaler.scale(56.0) + 16.0);
 
     Widget dot(Color color, [double size = 6]) => Container(width: size, height: size, decoration: BoxDecoration(color: color, shape: BoxShape.circle));
 
@@ -98,7 +102,6 @@ class FeeTrackerCard extends ConsumerWidget {
 
       final content = Container(
         width: double.infinity,
-        constraints: const BoxConstraints(minHeight: 68),
         padding: const EdgeInsets.symmetric(vertical: Spacing.xs, horizontal: 2),
         decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(Radii.md), border: Border.all(color: borderColor, width: 1.5)),
         child: Column(
@@ -201,10 +204,10 @@ class FeeTrackerCard extends ConsumerWidget {
             child: Column(
               spacing: Spacing.sm,
               children: [
-                // IntrinsicHeight, not a bare stretch Row: inside the page's scroll view a stretching Row
-                // hands its cells an infinite height and the layout asserts.
+                // Scaled height per row guarantees instant O(1) single-pass layout without expensive IntrinsicHeight passes.
                 for (final row in _monthRows)
-                  IntrinsicHeight(
+                  SizedBox(
+                    height: rowHeight,
                     child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, spacing: Spacing.sm, children: [for (final m in row) monthCell(m)]),
                   ),
               ],

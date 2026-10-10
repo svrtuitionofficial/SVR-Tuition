@@ -30,6 +30,22 @@ void _memSet(String key, _Entry entry) {
 /// Sign-out: the next account must not paint the previous account's screens.
 void clearMemoryCache() => _mem.clear();
 
+/// Warms the in-memory LRU cache from DiskCache in the background.
+/// Calling this on parent screens (e.g. Dashboard) ensures that when the user
+/// navigates to a child screen (e.g. Payments), the screen paints instantly
+/// on frame 1 from memory with zero disk read and zero skeleton flash.
+Future<void> warmMemoryCache(String cacheKey) async {
+  final mk = _memKey(cacheKey);
+  if (_mem.containsKey(mk)) return;
+  try {
+    final raw = await DiskCache.get(mk);
+    if (raw is Map) {
+      final entry = _Entry((raw['at'] as num?)?.toInt() ?? 0, raw['value']);
+      _memSet(mk, entry);
+    }
+  } catch (_) {}
+}
+
 // One network call per cacheKey at a time: five parent tabs mounting `useLinkedStudents` share one request
 // instead of five; a resume storm across live tabs collapses the same way.
 final _inflight = <String, Future<Object?>>{};

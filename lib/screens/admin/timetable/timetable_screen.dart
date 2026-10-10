@@ -348,38 +348,41 @@ class _SlotRow extends ConsumerWidget {
     return AppCard(
       padded: false,
       onTap: onTap,
-      child: IntrinsicHeight(
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Container(width: 5, decoration: BoxDecoration(color: color, borderRadius: const BorderRadius.horizontal(left: Radius.circular(Radii.lg)))),
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.all(Spacing.md),
-                child: Row(
-                  spacing: Spacing.md,
-                  children: [
-                    SizedBox(
-                      width: 72,
-                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                        AppText(minTo12h(slot.startMin), variant: TextVariant.label, maxLines: 1),
-                        AppText(slot.assumedEnd ? 'no end time' : minTo12h(slot.endMin), variant: TextVariant.small, tone: TextTone.muted, maxLines: 1),
-                      ]),
-                    ),
-                    Expanded(
-                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                        AppText(b.name, variant: TextVariant.subheading, maxLines: 2),
-                        AppText(meta, variant: TextVariant.caption, tone: TextTone.muted, maxLines: 2),
-                      ]),
-                    ),
-                    if (clash) Icon(LucideIcons.triangleAlert, size: 18, color: c.destructive),
-                    AppIconButton(icon: Icon(LucideIcons.calendarX2, size: 18, color: c.mutedForeground), accessibilityLabel: 'Move or cancel a class of ${b.name}', onPressed: onReschedule),
-                  ],
+      child: Stack(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(Spacing.md + 5, Spacing.md, Spacing.md, Spacing.md),
+            child: Row(
+              spacing: Spacing.md,
+              children: [
+                SizedBox(
+                  width: 72,
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    AppText(minTo12h(slot.startMin), variant: TextVariant.label, maxLines: 1),
+                    AppText(slot.assumedEnd ? 'no end time' : minTo12h(slot.endMin), variant: TextVariant.small, tone: TextTone.muted, maxLines: 1),
+                  ]),
                 ),
-              ),
+                Expanded(
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    AppText(b.name, variant: TextVariant.subheading, maxLines: 2),
+                    AppText(meta, variant: TextVariant.caption, tone: TextTone.muted, maxLines: 2),
+                  ]),
+                ),
+                if (clash) Icon(LucideIcons.triangleAlert, size: 18, color: c.destructive),
+                AppIconButton(icon: Icon(LucideIcons.calendarX2, size: 18, color: c.mutedForeground), accessibilityLabel: 'Move or cancel a class of ${b.name}', onPressed: onReschedule),
+              ],
             ),
-          ],
-        ),
+          ),
+          Positioned(
+            left: 0,
+            top: 0,
+            bottom: 0,
+            width: 5,
+            child: Container(
+              decoration: BoxDecoration(color: color, borderRadius: const BorderRadius.horizontal(left: Radius.circular(Radii.lg))),
+            ),
+          ),
+        ],
       ),
     );
   }

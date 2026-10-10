@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:go_router/go_router.dart';
@@ -536,9 +537,11 @@ class AdminLinkingScreen extends HookConsumerWidget {
             ),
           ),
         );
-    // Equal-height tiles: IntrinsicHeight gives the stretch Row a finite height (inside the scroll view a bare
-    // stretch Row asked for an infinite one and crashed the screen on every load).
-    Widget tileRow(List<Widget> tiles) => IntrinsicHeight(child: Row(spacing: Spacing.sm, crossAxisAlignment: CrossAxisAlignment.stretch, children: [for (final t in tiles) Expanded(child: t)]));
+    // Equal-height tiles: SizedBox with dynamic scaled height gives single-pass layout without IntrinsicHeight.
+    Widget tileRow(List<Widget> tiles) => SizedBox(
+          height: math.max(76.0, MediaQuery.textScalerOf(context).scale(52.0) + 24.0),
+          child: Row(spacing: Spacing.sm, crossAxisAlignment: CrossAxisAlignment.stretch, children: [for (final t in tiles) Expanded(child: t)]),
+        );
 
     Widget auditRow(String key, String title, String subtitle, String? extra, VoidCallback onRemove) => RepaintBoundary(
           key: ValueKey(key),

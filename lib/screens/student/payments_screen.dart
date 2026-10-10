@@ -6,12 +6,10 @@ import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
-import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 
 import '../../auth/auth_provider.dart';
 import '../../components/payments/fee_data.dart';
 import '../../components/payments/fee_due_cards.dart';
-import '../../components/payments/fee_status_timeline.dart';
 import '../../components/payments/payment_confirmation_modal.dart';
 import '../../components/payments/receipt_sheet.dart';
 import '../../core/supabase.dart';
@@ -49,21 +47,20 @@ class StudentPaymentsData {
   }
 }
 
-Future<StudentPaymentsData> loadStudentPayments(String uid) async {
+Future<StudentPaymentsData> loadStudentPayments(String uid, {Map<String, dynamic>? studentInfo}) async {
   final feeConfig = loadFeeConfig(uid); // in parallel; never throws
-  Map<String, dynamic>? student;
-  try {
-    student = await supabase.from('profiles').select('id, full_name, created_at').eq('id', uid).maybeSingle();
-  } on PostgrestException {
-    student = null;
-  }
-  List<Map<String, dynamic>> data;
-  try {
-    data = await supabase.from('payments').select('*').eq('student_id', uid).order('created_at', ascending: false);
-  } on PostgrestException {
-    throw Exception('Failed to load payments');
-  }
-  return StudentPaymentsData(payments: data, studentInfo: student, feeConfig: await feeConfig);
+  final studentFuture = studentInfo != null
+      ? Future<Map<String, dynamic>?>.value(studentInfo)
+      : supabase.from('profiles').select('id, full_name, created_at').eq('id', uid).maybeSingle().catchError((_) => null);
+  final paymentsFuture = supabase.from('payments').select('*').eq('student_id', uid).order('created_at', ascending: false).catchError((_) => <Map<String, dynamic>>[]);
+
+  final results = await Future.wait([studentFuture, paymentsFuture, feeConfig]);
+  final payments = (results[1] as List).cast<Map<String, dynamic>>();
+  return StudentPaymentsData(
+    payments: payments,
+    studentInfo: results[0] as Map<String, dynamic>?,
+    feeConfig: results[2] as Map<String, dynamic>?,
+  );
 }
 
 int? _int(Object? v) => v is num ? v.toInt() : null;
@@ -92,9 +89,14 @@ class StudentPaymentsScreen extends HookConsumerWidget {
     final shadows = ref.watch(perfProvider.select((p) => p.shadows));
     final profile = ref.watch(profileProvider);
     final uid = profile!.id;
+    final cachedProfile = useMemoized(() => {
+      'id': profile.id,
+      'full_name': profile.fullName,
+      'created_at': profile.createdAt,
+    }, [profile.id, profile.fullName, profile.createdAt]);
 
     final d = useAsyncData<StudentPaymentsData>(
-      () => loadStudentPayments(uid),
+      () => loadStudentPayments(uid, studentInfo: cachedProfile),
       cacheKey: 'student-payments:$uid',
       keys: [uid],
       decode: StudentPaymentsData.fromJson,
@@ -117,7 +119,6 @@ class StudentPaymentsScreen extends HookConsumerWidget {
       final y = int.tryParse(yearFilter.value) ?? currentYear;
       return y == currentYear ? dues : computeStudentDues(createdAt, payments, y, schedule: schedule);
     }, [dues, createdAt, payments, yearFilter.value, currentYear, schedule]);
-    final submissions = useMemoized(() => recentSubmissions(payments), [payments]);
     final filteredHistory = useMemoized(() => payments.where((p) => '${p['year']}' == yearFilter.value).toList(), [payments, yearFilter.value]);
     final studentLabel = _str(data?.studentInfo?['full_name']) ?? _str(profile.fullName) ?? 'Student';
 
@@ -196,8 +197,11 @@ class StudentPaymentsScreen extends HookConsumerWidget {
     // Reopen a UPI payment interrupted by Android killing the app while the UPI app was in front.
     useEffect(() {
       var active = true;
-      getPendingUpi(uid).then((p) {
-        if (active && p != null) initiatePayment(p.target);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!active) return;
+        getPendingUpi(uid).then((p) {
+          if (active && p != null) initiatePayment(p.target);
+        });
       });
       return () => active = false;
     }, [uid]);
@@ -501,7 +505,7 @@ class StudentPaymentsScreen extends HookConsumerWidget {
                       child: ListView.separated(
                         shrinkWrap: true,
                         itemCount: filteredHistory.length,
-                        separatorBuilder: (_, __) => Divider(height: 1, color: c.border.withValues(alpha: 0.6)),
+                        separatorBuilder: (_, _) => Divider(height: 1, color: c.border.withValues(alpha: 0.6)),
                         itemBuilder: (_, i) {
                           final p = filteredHistory[i];
                           return InkWell(
@@ -634,12 +638,11 @@ class StudentPaymentsScreen extends HookConsumerWidget {
               ErrorState(error: d.error, onRetry: d.refetch)
             else ...[
               // Outstanding Balance Hero Card
-              Reveal(delay: 40, child: heroBanner()),
+              RepaintBoundary(child: heroBanner()),
 
               // One card per unpaid month (breakdown + one-tap UPI), and "pay all dues" in one payment.
               if (dues.unpaidMonths.isNotEmpty)
-                Reveal(
-                  delay: 80,
+                RepaintBoundary(
                   child: FeeDueCards(
                     dues: dues,
                     onPayMonth: payForMonthState,
@@ -649,8 +652,7 @@ class StudentPaymentsScreen extends HookConsumerWidget {
                 ),
 
               // 12-Month Interactive Grid with Integrated Year Switcher
-              Reveal(
-                delay: 120,
+              RepaintBoundary(
                 child: FeeTrackerCard(
                   dues: yearDues,
                   yearFilter: yearFilter.value,

@@ -3,7 +3,12 @@
 *.log
 *.pyc
 *.swp
+*.swo
+*~
 .DS_Store
+Thumbs.db
+desktop.ini
+ehthumbs.db
 .atom/
 .build/
 .buildlog/
@@ -12,18 +17,25 @@
 .swiftpm/
 migrate_working_dir/
 
-# IntelliJ related
+# IDE and Editor directories
 *.iml
 *.ipr
 *.iws
 .idea/
+.vscode/
 
-# The .vscode folder contains launch configuration and tasks you configure in
-# VS Code which you may wish to be included in version control, so this line
-# is commented out by default.
-#.vscode/
+# AI Assistants & Local Tooling
+.agents/
+.claude/
+.cline/
+.config/
+.cursor/
+.gemini/
+.antigravity/
+.codegraph/
+graphify-out/
 
-# Flutter/Dart/Pub related
+# Flutter / Dart / Pub related
 **/doc/api/
 **/ios/Flutter/.last_build_id
 .dart_tool/
@@ -33,36 +45,38 @@ migrate_working_dir/
 /build/
 /coverage/
 
-# Symbolication related
-app.*.symbols
+# Output binaries
+*.apk
+*.aab
+*.ipa
 
-# Obfuscation related
+# Symbolication & Obfuscation
+app.*.symbols
 app.*.map.json
 
-# Android Studio will place build artifacts here
+# Android Studio build artifacts
 /android/app/debug
 /android/app/profile
 /android/app/release
+**/android/.gradle/
+**/android/.kotlin/
 
-# Secrets / local config
+# iOS build artifacts
+**/ios/Pods/
+**/ios/.symlinks/
+**/ios/Flutter/Flutter.framework
+**/ios/Flutter/Flutter.podspec
+
+# Secrets / local config / Environment variables
+*.env*
+.env*
 env.json
 android/key.properties
 *.keystore
 *.jks
 android/upload.keystore
 android/local.properties
-**/android/.gradle/
-**/android/.kotlin/
 android/app/google-services.json
-
-# Secrets that were sitting untracked-but-not-ignored in this repo (keystore passwords,
-# Supabase keys, Firebase service-account private key). Never commit these.
-*.env
 google-services*.json
 *firebase-adminsdk*.json
 *.der
-
-# Code intelligence & knowledge graphs
-.codegraph/
-graphify-out/
-

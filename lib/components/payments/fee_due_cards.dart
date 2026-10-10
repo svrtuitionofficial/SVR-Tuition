@@ -7,7 +7,6 @@ import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
-import '../../lib/device_profile.dart';
 import '../../lib/date_utils.dart';
 import '../../lib/tuition_dues.dart';
 import '../../theme/theme.dart';
@@ -41,7 +40,6 @@ class FeeDueCards extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final c = ref.watch(colorsProvider);
     final isDark = ref.watch(isDarkProvider);
-    final shadows = ref.watch(perfProvider.select((p) => p.shadows));
     final unpaid = dues.unpaidMonths.where((m) => m.amountPaise > 0).toList();
     if (unpaid.isEmpty) return const SizedBox.shrink();
     final total = unpaid.fold<int>(0, (s, m) => s + m.amountPaise);

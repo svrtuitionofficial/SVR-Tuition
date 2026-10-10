@@ -317,6 +317,14 @@ class StudentDashboardScreen extends HookConsumerWidget {
     final derived = useMemoized(() => d == null ? null : _derive(d), [d]);
     final layout = useLayout();
 
+    // Prewarm student payments cache in background so tapping 'Fee Status' opens instantly without frame drops.
+    useEffect(() {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        warmMemoryCache('student-payments:$uid');
+      });
+      return null;
+    }, [uid]);
+
     final hour = getISTDateParts(DateTime.now()).hour;
     final greeting = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
     final firstName = ((profile.fullName?.isNotEmpty == true ? profile.fullName! : 'Student')).split(' ')[0];
@@ -387,7 +395,8 @@ class StudentDashboardScreen extends HookConsumerWidget {
         children: [
           // Hero card with ambient lighting and refined typography
           Reveal(
-            child: AppCard(
+            child: RepaintBoundary(
+              child: AppCard(
               padded: false,
               radius: BorderRadius.circular(Radii.xxl),
               child: Stack(
@@ -581,6 +590,7 @@ class StudentDashboardScreen extends HookConsumerWidget {
               ),
             ),
           ),
+        ),
 
           if (data.loading && d == null)
             const SkeletonList(count: 4)
@@ -590,57 +600,61 @@ class StudentDashboardScreen extends HookConsumerWidget {
             // Stat tiles: 4-card grid with responsive metric cards
             Reveal(
               delay: 60,
-              child: StatGrid(
-                children: [
-                  _Tile(
-                    title: 'Enrolled Batches',
-                    value: d.enrolledCount,
-                    trend: '+${d.enrolledCount} active batches',
-                    color: Palette.blue[500]!,
-                    icon: LucideIcons.users,
-                    badge: 'Active',
-                    badgeTone: BadgeTone.primary,
-                  ),
-                  _Tile(
-                    title: 'Attendance Rate',
-                    value: rate,
-                    suffix: '%',
-                    trend: '${d.present}/${d.attendanceTotal} sessions attended',
-                    color: rate >= 75 ? Palette.emerald[500]! : Palette.amber[500]!,
-                    icon: LucideIcons.clipboardCheck,
-                    badge: rate >= 75 ? 'Target Met' : 'Needs Focus',
-                    badgeTone: rate >= 75 ? BadgeTone.success : BadgeTone.warning,
-                    onTap: () => context.push('/student/attendance'),
-                  ),
-                  _Tile(
-                    title: 'Pending Homework',
-                    value: d.pendingHomeworkCount,
-                    trend: d.pendingHomeworkCount > 0 ? 'Submit soon!' : 'All caught up! 🎉',
-                    color: d.pendingHomeworkCount > 0 ? Palette.amber[500]! : Palette.emerald[500]!,
-                    icon: LucideIcons.bookOpen,
-                    badge: d.pendingHomeworkCount > 0 ? '${d.pendingHomeworkCount} Due' : 'Cleared',
-                    badgeTone: d.pendingHomeworkCount > 0 ? BadgeTone.warning : BadgeTone.success,
-                    onTap: () => context.go('/student/homework'),
-                  ),
-                  _Tile(
-                    title: 'Average Score',
-                    value: avg,
-                    suffix: '%',
-                    trend: d.marksCount > 0 ? '${d.marksCount} tests evaluated' : 'No tests yet',
-                    color: avg >= 75 ? Palette.emerald[500]! : avg >= 60 ? Palette.blue[500]! : Palette.rose[500]!,
-                    icon: LucideIcons.trophy,
-                    badge: avg >= 85 ? 'Grade A+' : avg >= 70 ? 'Grade A' : avg >= 55 ? 'Grade B' : 'Review',
-                    badgeTone: avg >= 70 ? BadgeTone.indigo : BadgeTone.warning,
-                    onTap: () => context.go('/student/results'),
-                  ),
-                ],
+              child: RepaintBoundary(
+                child: StatGrid(
+                  children: [
+                    _Tile(
+                      title: 'Enrolled Batches',
+                      value: d.enrolledCount,
+                      trend: '+${d.enrolledCount} active batches',
+                      color: Palette.blue[500]!,
+                      icon: LucideIcons.users,
+                      badge: 'Active',
+                      badgeTone: BadgeTone.primary,
+                    ),
+                    _Tile(
+                      title: 'Attendance Rate',
+                      value: rate,
+                      suffix: '%',
+                      trend: '${d.present}/${d.attendanceTotal} sessions attended',
+                      color: rate >= 75 ? Palette.emerald[500]! : Palette.amber[500]!,
+                      icon: LucideIcons.clipboardCheck,
+                      badge: rate >= 75 ? 'Target Met' : 'Needs Focus',
+                      badgeTone: rate >= 75 ? BadgeTone.success : BadgeTone.warning,
+                      onTap: () => context.push('/student/attendance'),
+                    ),
+                    _Tile(
+                      title: 'Pending Homework',
+                      value: d.pendingHomeworkCount,
+                      trend: d.pendingHomeworkCount > 0 ? 'Submit soon!' : 'All caught up! 🎉',
+                      color: d.pendingHomeworkCount > 0 ? Palette.amber[500]! : Palette.emerald[500]!,
+                      icon: LucideIcons.bookOpen,
+                      badge: d.pendingHomeworkCount > 0 ? '${d.pendingHomeworkCount} Due' : 'Cleared',
+                      badgeTone: d.pendingHomeworkCount > 0 ? BadgeTone.warning : BadgeTone.success,
+                      onTap: () => context.go('/student/homework'),
+                    ),
+                    _Tile(
+                      title: 'Average Score',
+                      value: avg,
+                      suffix: '%',
+                      trend: d.marksCount > 0 ? '${d.marksCount} tests evaluated' : 'No tests yet',
+                      color: avg >= 75 ? Palette.emerald[500]! : avg >= 60 ? Palette.blue[500]! : Palette.rose[500]!,
+                      icon: LucideIcons.trophy,
+                      badge: avg >= 85 ? 'Grade A+' : avg >= 70 ? 'Grade A' : avg >= 55 ? 'Grade B' : 'Review',
+                      badgeTone: avg >= 70 ? BadgeTone.indigo : BadgeTone.warning,
+                      onTap: () => context.go('/student/results'),
+                    ),
+                  ],
+                ),
               ),
             ),
 
             // Today's tuition schedule widget
             Reveal(
               delay: 120,
-              child: TodayTuitionScheduleWidget(timing: d.timing, role: UserRole.student, onManage: () => context.push('/student/calendar')),
+              child: RepaintBoundary(
+                child: TodayTuitionScheduleWidget(timing: d.timing, role: UserRole.student, onManage: () => context.push('/student/calendar')),
+              ),
             ),
             const StudentProgressCard(),
             FeatureShortcuts(title: 'Study smarter', items: [
@@ -992,36 +1006,38 @@ class _SectionCard extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final c = ref.watch(colorsProvider);
-    return AppCard(
-      padded: false,
-      radius: BorderRadius.circular(Radii.xxl),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Container(
-            padding: const EdgeInsets.all(Spacing.lg),
-            decoration: BoxDecoration(border: Border(bottom: BorderSide(color: c.border, width: 1 / MediaQuery.devicePixelRatioOf(context)))),
-            // Badge drops under the title when both cannot share the line (320 dp / large text).
-            child: Wrap(
-              alignment: WrapAlignment.spaceBetween,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              spacing: Spacing.md,
-              runSpacing: Spacing.xs,
-              children: [
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  spacing: Spacing.md,
-                  children: [
-                    Container(width: 5, height: 22, decoration: BoxDecoration(color: accent, borderRadius: BorderRadius.circular(3))),
-                    Flexible(child: AppText(title, variant: TextVariant.heading, fontWeight: FontWeight.w800, maxLines: 1, style: const TextStyle(letterSpacing: -0.2))),
-                  ],
-                ),
-                ?right,
-              ],
+    return RepaintBoundary(
+      child: AppCard(
+        padded: false,
+        radius: BorderRadius.circular(Radii.xxl),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Container(
+              padding: const EdgeInsets.all(Spacing.lg),
+              decoration: BoxDecoration(border: Border(bottom: BorderSide(color: c.border, width: 1 / MediaQuery.devicePixelRatioOf(context)))),
+              // Badge drops under the title when both cannot share the line (320 dp / large text).
+              child: Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: Spacing.md,
+                runSpacing: Spacing.xs,
+                children: [
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    spacing: Spacing.md,
+                    children: [
+                      Container(width: 5, height: 22, decoration: BoxDecoration(color: accent, borderRadius: BorderRadius.circular(3))),
+                      Flexible(child: AppText(title, variant: TextVariant.heading, fontWeight: FontWeight.w800, maxLines: 1, style: const TextStyle(letterSpacing: -0.2))),
+                    ],
+                  ),
+                  ?right,
+                ],
+              ),
             ),
-          ),
-          Padding(padding: const EdgeInsets.all(Spacing.lg), child: child),
-        ],
+            Padding(padding: const EdgeInsets.all(Spacing.lg), child: child),
+          ],
+        ),
       ),
     );
   }

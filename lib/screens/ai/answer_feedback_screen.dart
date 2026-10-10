@@ -478,7 +478,7 @@ class _AskTutorSheet extends HookConsumerWidget {
         final p = attach.value ? photo : null;
         final upload = p == null
             ? null
-            : await uploadFile(PickedFile(uri: p.path, name: p.name.toLowerCase().endsWith('.jpg') || p.name.toLowerCase().endsWith('.jpeg') ? p.name : '${p.name}.jpg', size: p.bytes.length, mimeType: 'image/jpeg'), UploadEntityType.chatAttachment, subPath: 'doubts/$uid');
+            : await uploadFile(PickedFile(uri: p.path, name: p.name.toLowerCase().endsWith('.jpg') || p.name.toLowerCase().endsWith('.jpeg') ? p.name : '${p.name}.jpg', size: p.bytes.length, mimeType: 'image/jpeg'), UploadEntityType.doubtAttachment, subPath: 'doubts/$uid');
         final created = await supabase.from('doubts').insert({
           'student_id': uid,
           'batch_id': batchId.value,

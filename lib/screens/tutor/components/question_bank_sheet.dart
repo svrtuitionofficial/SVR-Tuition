@@ -121,7 +121,7 @@ List<BankQuestion> pickRandom(List<BankQuestion> pool, int n, Random rng) => (Li
 Future<List<BankQuestion>> _fetchBank() async {
   try {
     final rows = await supabase.from('quizzes').select('id, title, questions, created_at, batch:batches(subject)').order('created_at', ascending: false).limit(100);
-    return runHeavy(() => flattenQuizBank(rows), size: rows.length * 2048);
+    return await runHeavy(() => flattenQuizBank(rows), size: rows.length * 2048);
   } on PostgrestException catch (e) {
     if (_schemaMissing.contains(e.code)) return const [];
     rethrow;

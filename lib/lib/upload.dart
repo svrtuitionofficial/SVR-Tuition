@@ -42,7 +42,7 @@ class UploadResult {
       );
 }
 
-enum UploadEntityType { testPaper, testSubmission, marksheet, homework, homeworkSubmission, chatAttachment, avatar, paymentProof, material }
+enum UploadEntityType { testPaper, testSubmission, marksheet, homework, homeworkSubmission, chatAttachment, avatar, paymentProof, material, doubtAttachment }
 
 /// Wire value sent as the `entityType` multipart field (snake_case, as the web route expects).
 extension UploadEntityTypeWire on UploadEntityType {
@@ -56,6 +56,7 @@ extension UploadEntityTypeWire on UploadEntityType {
         UploadEntityType.avatar => 'avatar',
         UploadEntityType.paymentProof => 'payment_proof',
         UploadEntityType.material => 'material',
+        UploadEntityType.doubtAttachment => 'doubt_attachment',
       };
 }
 
@@ -72,6 +73,7 @@ const _extToMime = <String, List<String>>{
 const _bucketMap = <UploadEntityType, String>{
   UploadEntityType.avatar: 'avatars',
   UploadEntityType.chatAttachment: 'chat-attachments',
+  UploadEntityType.doubtAttachment: 'chat-attachments',
   UploadEntityType.paymentProof: 'payment-proofs',
   UploadEntityType.material: 'homework',
   UploadEntityType.homework: 'homework',
@@ -308,9 +310,14 @@ Future<UploadResult> _uploadToDrive(PickedFile file, UploadEntityType entityType
     ..files.add(http.MultipartFile('file', counted, total, filename: file.name, contentType: MediaType.parse(mimeType)));
   if (token != null) req.headers['Authorization'] = 'Bearer $token';
   if (opts.batchId != null) req.fields['batchId'] = opts.batchId!;
+  final isDoubt = entityType == UploadEntityType.doubtAttachment || subPath.startsWith('doubts');
+  if (isDoubt) {
+    req.fields['folderId'] = Env.doubtsFolderId;
+    req.fields['driveFolderId'] = Env.doubtsFolderId;
+  }
 
   try {
-    final streamed = await client.send(req).timeout(const Duration(minutes: 5));
+    final streamed = await client.send(req).timeout(const Duration(seconds: 45));
     final res = await http.Response.fromStream(streamed);
     final body = utf8.decode(res.bodyBytes);
     if (res.statusCode < 200 || res.statusCode >= 300) throw _parseUploadError(res.statusCode, body);
