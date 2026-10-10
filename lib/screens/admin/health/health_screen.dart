@@ -41,8 +41,13 @@ class _ScanResult {
   const _ScanResult(this.issues, this.errors, this.errorsReady, this.checks, this.at);
 }
 
-const _missingTable = ['42P01', 'PGRST205', 'PGRST202', '42883'];
-bool _isMissing(Object e) => _missingTable.any((c) => e.toString().contains(c)) || e.toString().contains('does not exist');
+const _missingTable = ['42P01', '42501', 'PGRST205', 'PGRST202', '42883', 'PGRST301'];
+bool _isMissing(Object e) {
+  final s = e.toString().toLowerCase();
+  return _missingTable.any((c) => s.contains(c.toLowerCase())) ||
+      s.contains('does not exist') ||
+      s.contains('permission denied');
+}
 
 Future<List<Map<String, dynamic>>> _safeAll(String table, String cols, {Object? Function(dynamic q)? where}) async {
   try {

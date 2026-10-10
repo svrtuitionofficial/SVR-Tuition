@@ -123,6 +123,7 @@ GRANT EXECUTE ON FUNCTION public.report_app_error(TEXT, TEXT, TEXT, TEXT, TEXT, 
 DO $$
 BEGIN
     IF to_regclass('public.cron_runs') IS NOT NULL THEN
+        EXECUTE 'GRANT SELECT ON public.cron_runs TO authenticated';
         EXECUTE 'ALTER TABLE public.cron_runs ENABLE ROW LEVEL SECURITY';
         EXECUTE 'DROP POLICY IF EXISTS "Admins read cron runs" ON public.cron_runs';
         EXECUTE 'CREATE POLICY "Admins read cron runs" ON public.cron_runs FOR SELECT USING (public.get_auth_role() = ''admin'')';
