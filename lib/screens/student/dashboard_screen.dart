@@ -584,7 +584,7 @@ class StudentDashboardScreen extends HookConsumerWidget {
                                 text: taskPill.text,
                               ),
                             ];
-                            return layout.isSmall
+                            return (layout.isSmall || layout.width < 460)
                                 ? Column(crossAxisAlignment: CrossAxisAlignment.stretch, spacing: Spacing.sm, children: pills)
                                 : Row(spacing: Spacing.sm, children: [for (final p in pills) Expanded(child: p)]);
                           }),
@@ -1103,20 +1103,21 @@ class _HeroPill extends ConsumerWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   spacing: 2,
                   children: [
-                    Wrap(
-                      spacing: 4,
-                      runSpacing: 2,
-                      crossAxisAlignment: WrapCrossAlignment.center,
+                    Row(
                       children: [
-                        AppText(
-                          label.toUpperCase(),
-                          variant: TextVariant.small,
-                          tone: TextTone.muted,
-                          maxLines: 1,
-                          fontSize: 10,
-                          fontWeight: FontWeight.w700,
-                          style: const TextStyle(letterSpacing: 0.5),
+                        Flexible(
+                          child: AppText(
+                            label.toUpperCase(),
+                            variant: TextVariant.small,
+                            tone: TextTone.muted,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            fontSize: 10,
+                            fontWeight: FontWeight.w700,
+                            style: const TextStyle(letterSpacing: 0.5),
+                          ),
                         ),
+                        const SizedBox(width: 6),
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                           decoration: BoxDecoration(color: b.bg, borderRadius: BorderRadius.circular(Radii.full)),
@@ -1124,7 +1125,14 @@ class _HeroPill extends ConsumerWidget {
                         ),
                       ],
                     ),
-                    AppText(text, variant: TextVariant.label, maxLines: 1, fontWeight: FontWeight.w800, fontSize: 13),
+                    AppText(
+                      text,
+                      variant: TextVariant.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      fontWeight: FontWeight.w800,
+                      fontSize: 13,
+                    ),
                   ],
                 ),
               ),
