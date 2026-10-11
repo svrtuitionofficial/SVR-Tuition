@@ -607,15 +607,18 @@ class _AddChaptersSheet extends HookConsumerWidget {
           else if (sourceSnap.hasError)
             AppText(errorMessage(sourceSnap.error!), variant: TextVariant.small, tone: TextTone.destructive)
           else
-            AppText(
-              (sourceSnap.data ?? const []).isEmpty
-                  ? 'No chapters in that batch yet.'
-                  : '${sourceSnap.data!.length} chapters: ${sourceSnap.data!.take(4).map((x) => x.title).join(', ')}${sourceSnap.data!.length > 4 ? '…' : ''}',
-              variant: TextVariant.small,
-              tone: TextTone.muted,
-              maxLines: 3,
-              overflow: TextOverflow.ellipsis,
-            ),
+            () {
+              final chapters = sourceSnap.data ?? const [];
+              return AppText(
+                chapters.isEmpty
+                    ? 'No chapters in that batch yet.'
+                    : '${chapters.length} chapters: ${chapters.take(4).map((x) => x.title).join(', ')}${chapters.length > 4 ? '…' : ''}',
+                variant: TextVariant.small,
+                tone: TextTone.muted,
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+              );
+            }(),
           toggleRow('Also copy planned dates', copyDates.value, (v) => copyDates.value = v),
           AppButton(
             title: 'Copy ${(sourceSnap.data ?? const []).length} chapters',

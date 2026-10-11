@@ -655,13 +655,13 @@ class TutorQuizBuilderScreen extends HookConsumerWidget {
                 icon: const Icon(LucideIcons.send, size: 18, color: Palette.white),
                 color: Palette.violet[600],
               ),
-              if (data.data?.warning != null) AppText(data.data!.warning!, variant: TextVariant.small, color: Palette.amber[600], textAlign: TextAlign.center),
-              if (data.data != null && data.data!.batches.isEmpty) const AppText('No active batches found', variant: TextVariant.small, tone: TextTone.muted, textAlign: TextAlign.center),
+              if (data.data?.warning case final w?) AppText(w, variant: TextVariant.small, color: Palette.amber[600], textAlign: TextAlign.center),
+              if (data.data != null && (data.data?.batches ?? const []).isEmpty) const AppText('No active batches found', variant: TextVariant.small, tone: TextTone.muted, textAlign: TextAlign.center),
             ] else ...[
-              if (data.data?.warning != null) AppText(data.data!.warning!, variant: TextVariant.small, color: Palette.amber[600]),
+              if (data.data?.warning case final w?) AppText(w, variant: TextVariant.small, color: Palette.amber[600]),
               if (data.loading && data.data == null)
                 const SkeletonList(count: 3)
-              else if (data.data == null || data.data!.quizzes.isEmpty)
+              else if (data.data == null || (data.data?.quizzes ?? const []).isEmpty)
                 EmptyState(title: 'No tests yet', description: 'Created tests will appear here.', icon: Icon(LucideIcons.listChecks, size: 26, color: c.mutedForeground))
               else ...[
                 for (final q in quizRows.visible)

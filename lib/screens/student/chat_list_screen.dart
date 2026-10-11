@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:go_router/go_router.dart';
@@ -209,10 +210,10 @@ class StudentChatListScreen extends HookConsumerWidget {
     final c = ref.watch(colorsProvider);
     final isDark = ref.watch(isDarkProvider);
     final profile = ref.watch(profileProvider);
-    final uid = profile!.id;
+    final uid = profile?.id ?? '';
     final res = useAsyncData<List<_Tutor>>(
-      () => _loadStudentTutors(uid),
-      cacheKey: 'student-chat-tutors:$uid',
+      () => uid.isEmpty ? Completer<List<_Tutor>>().future : _loadStudentTutors(uid),
+      cacheKey: uid.isEmpty ? null : 'student-chat-tutors:$uid',
       keys: [uid],
       encode: (v) => v.map((t) => t.toJson()).toList(),
       decode: (j) => (j as List).whereType<Map>().map((m) => _Tutor.fromJson(Map<String, dynamic>.from(m))).toList(),
@@ -225,7 +226,7 @@ class StudentChatListScreen extends HookConsumerWidget {
     // Lite phones only listen (a presence heartbeat is one more websocket timer on a 2 GB device).
     final broadcast = ref.watch(perfProvider.select((p) => p.presenceBroadcast));
     final tutorIds = useMemoized(() => {for (final t in data ?? const <_Tutor>[]) t.id}, [data]);
-    final online = usePresence(uid, profile.showOnlineStatus && broadcast, among: tutorIds);
+    final online = usePresence(uid, profile?.showOnlineStatus == true && broadcast, among: tutorIds);
 
     final availableSubjects = useMemoized(() {
       final subs = <String>{};

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:go_router/go_router.dart';
@@ -305,10 +306,10 @@ class StudentDashboardScreen extends HookConsumerWidget {
     final isDark = ref.watch(isDarkProvider);
     final perf = ref.watch(perfProvider);
     final profile = ref.watch(profileProvider);
-    final uid = profile!.id;
+    final uid = profile?.id ?? '';
     final data = useAsyncData<_DashboardData>(
-      () => _loadDashboard(uid),
-      cacheKey: 'student-dashboard:$uid',
+      () => uid.isEmpty ? Completer<_DashboardData>().future : _loadDashboard(uid),
+      cacheKey: uid.isEmpty ? null : 'student-dashboard:$uid',
       keys: [uid],
       decode: (j) => _DashboardData.fromJson(Map<String, dynamic>.from(j as Map)),
       encode: (v) => v.toJson(),
@@ -320,6 +321,7 @@ class StudentDashboardScreen extends HookConsumerWidget {
     // Prewarm key student destinations in background so navigating to Progress Insights,
     // AI Answer Check, or Payments opens instantly on frame 1 without disk reads or skeleton flashes.
     useEffect(() {
+      if (uid.isEmpty) return null;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         warmMemoryCache('student-payments:$uid');
         warmMemoryCache('learning-insights:$uid');
@@ -330,7 +332,8 @@ class StudentDashboardScreen extends HookConsumerWidget {
 
     final hour = getISTDateParts(DateTime.now()).hour;
     final greeting = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
-    final firstName = ((profile.fullName?.isNotEmpty == true ? profile.fullName! : 'Student')).split(' ')[0];
+    final name = profile?.fullName?.trim();
+    final firstName = (name != null && name.isNotEmpty ? name : 'Student').split(' ')[0];
 
     final indigoSoft = isDark ? const Color.fromRGBO(99, 102, 241, 0.2) : Palette.indigo[50]!;
     final timingPill = () {
@@ -340,7 +343,7 @@ class StudentDashboardScreen extends HookConsumerWidget {
         return (
           label: 'Holiday Today',
           badge: 'No Class',
-          text: t.holidayReason?.isNotEmpty == true ? t.holidayReason! : 'Tuition Closed',
+          text: (t.holidayReason?.trim().isNotEmpty == true ? t.holidayReason : null) ?? 'Tuition Closed',
           icon: LucideIcons.treePalm,
           color: Palette.rose[500]!,
           soft: isDark ? const Color.fromRGBO(244, 63, 94, 0.2) : Palette.rose[50]!,
@@ -506,7 +509,7 @@ class StudentDashboardScreen extends HookConsumerWidget {
                                     child: Stack(
                                       clipBehavior: Clip.none,
                                       children: [
-                                        Avatar(name: profile.fullName, email: profile.email, url: profile.avatarUrl, size: 56),
+                                        Avatar(name: profile?.fullName, email: profile?.email ?? '', url: profile?.avatarUrl, size: 56),
                                         Positioned(
                                           right: -1,
                                           bottom: -1,

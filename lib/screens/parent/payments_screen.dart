@@ -103,7 +103,7 @@ class ParentPaymentsScreen extends HookConsumerWidget {
     final ls = useLinkedStudents(ref);
     final sid = ls.selectedId;
     final q = useAsyncData<_PaymentsData>(
-      () => _loadPayments(sid!),
+      () => _loadPayments(sid ?? ''),
       cacheKey: 'parent-payments:${ls.uid}:$sid',
       keys: [sid],
       enabled: sid != null,
@@ -113,7 +113,7 @@ class ParentPaymentsScreen extends HookConsumerWidget {
     // Dues drive the header tiles, the Pay button and the month chooser: until THIS child's payments are in,
     // an empty list would read as "N months pending" and offer months that are already paid.
     final loaded = q.data?.key == sid;
-    final payments = loaded ? q.data!.payments : const <Payment>[];
+    final payments = loaded ? (q.data?.payments ?? const <Payment>[]) : const <Payment>[];
     final currentYear = DateTime.now().year;
 
     final payTarget = useState<_PayTarget?>(null);
@@ -131,7 +131,7 @@ class ParentPaymentsScreen extends HookConsumerWidget {
     }
 
     final selectedStudent = ls.selected;
-    final schedule = useMemoized(() => loaded ? feeScheduleFromRaw(q.data!.feeConfig) : null, [loaded, q.data]);
+    final schedule = useMemoized(() => loaded && q.data != null ? feeScheduleFromRaw(q.data!.feeConfig) : null, [loaded, q.data]);
     final rawPayments = useMemoized(() => payments.map((p) => p.raw).toList(), [payments]);
     final dues = useMemoized(
       () => computeStudentDues(selectedStudent?.createdAt, rawPayments, currentYear, schedule: schedule),

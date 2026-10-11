@@ -12,6 +12,8 @@ import '../navigation/router.dart' show rootNavigatorKey;
 import '../lib/images.dart';
 import '../theme/theme.dart';
 import '../ui/ui.dart';
+import 'biometric_offer_sheet.dart';
+import 'prompt_coordinator.dart';
 
 /// App lock overlay. When the user enabled biometric unlock, the signed-in UI is covered
 /// on cold start and whenever the app returns after [biometricRelockMs] in the background.
@@ -125,42 +127,58 @@ class _BiometricGateState extends ConsumerState<BiometricGate> with WidgetsBindi
     }
   }
 
-  Future<void> _enableFromOffer() async {
-    await markBiometricPromptShown();
-    final r = await authenticateBiometric('Enable ${_info.label} unlock');
-    if (!r.success) return;
-    await setBiometricLockEnabled(true);
-    if (mounted) setState(() => _enabled = true);
-    ref.read(toastProvider).success('${_info.label} unlock enabled', 'You can turn it off any time from Profile.');
-  }
-
   Future<void> _declineOffer() => markBiometricPromptShown();
 
   void _showOffer() {
     final ctx = rootNavigatorKey.currentContext;
     if (ctx == null || !mounted || _locked || _offerOpen || !_hasSession) return;
+
+    // Coordination: if another prompt (e.g. push notification banner) is active, postpone the offer
+    if (ref.read(promptCoordinatorProvider) != ActivePrompt.none) {
+      _offerTimer?.cancel();
+      _offerTimer = Timer(const Duration(seconds: 2), _showOffer);
+      return;
+    }
+
     _offerOpen = true;
+    ref.read(promptCoordinatorProvider.notifier).setActive(ActivePrompt.biometricSheet);
+
+    // Dismiss any existing toast before the modal sheet opens so nothing sits awkwardly above the backdrop
+    ref.read(toastItemsProvider.notifier).dismissAll();
+
     var handled = false;
-    showAppSheet<void>(
+    showBiometricOfferSheet(
       ctx,
-      title: 'Unlock with ${_info.label}?',
-      subtitle: 'Skip typing your password when you come back to the app.',
-      builder: (sheetCtx) => _OfferBody(
-        label: _info.label,
-        onEnable: () async {
-          handled = true;
-          await _enableFromOffer();
-          if (sheetCtx.mounted) Navigator.of(sheetCtx).pop();
-        },
-        onDecline: () {
-          handled = true;
-          _declineOffer();
-          Navigator.of(sheetCtx).pop();
-        },
-      ),
-    ).whenComplete(() {
+      info: _info,
+      onEnable: () async {
+        await markBiometricPromptShown();
+        final r = await authenticateBiometric('Enable ${_info.label} unlock');
+        if (!r.success) return false;
+        await setBiometricLockEnabled(true);
+        if (mounted) setState(() => _enabled = true);
+        handled = true;
+        return true;
+      },
+      onDecline: () {
+        handled = true;
+        _declineOffer();
+      },
+    ).then((result) async {
       _offerOpen = false;
-      if (!handled) _declineOffer();
+      if (!handled && result != true) _declineOffer();
+      ref.read(promptCoordinatorProvider.notifier).clear();
+
+      // Dismiss the sheet and wait for the backdrop to fade away and dashboard to restore
+      if (result == true && mounted) {
+        await Future.delayed(const Duration(milliseconds: 320));
+        if (mounted) {
+          haptics.successPattern();
+          ref.read(toastProvider).success(
+            '${_info.label} unlock enabled',
+            'You can turn it off any time from Profile.',
+          );
+        }
+      }
     });
   }
 
@@ -188,42 +206,6 @@ class _BiometricGateState extends ConsumerState<BiometricGate> with WidgetsBindi
       ],
     );
   }
-}
-
-class _OfferBody extends StatelessWidget {
-  final String label;
-  final Future<void> Function() onEnable;
-  final VoidCallback onDecline;
-  const _OfferBody({required this.label, required this.onEnable, required this.onDecline});
-
-  @override
-  Widget build(BuildContext context) => Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: Spacing.md,
-        children: [
-          Row(
-            spacing: Spacing.md,
-            children: [
-              Container(
-                width: 44,
-                height: 44,
-                decoration: BoxDecoration(color: Palette.indigo[600], borderRadius: BorderRadius.circular(Radii.lg)),
-                child: const Center(child: Icon(LucideIcons.shieldCheck, size: 22, color: Palette.white)),
-              ),
-              Expanded(
-                child: AppText('Your sign-in stays on this device. The app will ask for $label when it reopens after a while.', variant: TextVariant.caption, tone: TextTone.muted),
-              ),
-            ],
-          ),
-          Row(
-            spacing: Spacing.sm,
-            children: [
-              Expanded(child: AppButton(title: 'Not now', variant: ButtonVariant.outline, onPressed: onDecline)),
-              Expanded(child: AppButton(title: 'Enable', onPressed: onEnable)),
-            ],
-          ),
-        ],
-      );
 }
 
 class _LockScreen extends ConsumerWidget {

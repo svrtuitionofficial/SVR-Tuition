@@ -248,7 +248,7 @@ class DoubtThreadScreen extends HookConsumerWidget {
                 ],
               ),
             ),
-            if (data!.replies.isEmpty)
+            if (data == null || data.replies.isEmpty)
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: Spacing.md),
                 child: AppText(isStaff ? 'No replies yet. Explain with text or attach a photo of the worked solution.' : 'Your tutor has been notified. Replies appear here.', variant: TextVariant.caption, tone: TextTone.muted, textAlign: TextAlign.center),

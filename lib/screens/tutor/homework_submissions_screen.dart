@@ -142,7 +142,7 @@ class TutorHomeworkSubmissionsScreen extends HookConsumerWidget {
     Future<void> writeGrade(String submissionId, String normalized, String feedback) => supabase.from('homework_submissions').update({
           'grade': normalized.isEmpty ? null : normalized,
           'feedback': feedback.isEmpty ? null : feedback,
-          'graded_by': profile!.id,
+          'graded_by': profile?.id ?? '',
           'graded_at': DateTime.now().toUtc().toIso8601String(),
         }).eq('id', submissionId);
 

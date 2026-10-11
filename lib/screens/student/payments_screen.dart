@@ -1,6 +1,7 @@
 /// Port of RN `screens/student/PaymentsScreen.tsx` (route `/student/payments?pay=<id>`, header "Fee Status").
 library;
 
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -88,16 +89,16 @@ class StudentPaymentsScreen extends HookConsumerWidget {
     final toast = ref.read(toastProvider);
     final shadows = ref.watch(perfProvider.select((p) => p.shadows));
     final profile = ref.watch(profileProvider);
-    final uid = profile!.id;
+    final uid = profile?.id ?? '';
     final cachedProfile = useMemoized(() => {
-      'id': profile.id,
-      'full_name': profile.fullName,
-      'created_at': profile.createdAt,
-    }, [profile.id, profile.fullName, profile.createdAt]);
+      'id': profile?.id,
+      'full_name': profile?.fullName,
+      'created_at': profile?.createdAt,
+    }, [profile?.id, profile?.fullName, profile?.createdAt]);
 
     final d = useAsyncData<StudentPaymentsData>(
-      () => loadStudentPayments(uid, studentInfo: cachedProfile),
-      cacheKey: 'student-payments:$uid',
+      () => uid.isEmpty ? Completer<StudentPaymentsData>().future : loadStudentPayments(uid, studentInfo: cachedProfile),
+      cacheKey: uid.isEmpty ? null : 'student-payments:$uid',
       keys: [uid],
       decode: StudentPaymentsData.fromJson,
       encode: (v) => v.toJson(),
@@ -120,7 +121,7 @@ class StudentPaymentsScreen extends HookConsumerWidget {
       return y == currentYear ? dues : computeStudentDues(createdAt, payments, y, schedule: schedule);
     }, [dues, createdAt, payments, yearFilter.value, currentYear, schedule]);
     final filteredHistory = useMemoized(() => payments.where((p) => '${p['year']}' == yearFilter.value).toList(), [payments, yearFilter.value]);
-    final studentLabel = _str(data?.studentInfo?['full_name']) ?? _str(profile.fullName) ?? 'Student';
+    final studentLabel = _str(data?.studentInfo?['full_name']) ?? _str(profile?.fullName) ?? 'Student';
 
     // Open direct payment modal
     Future<void> initiatePayment(PendingUpiTarget target, {String? detail}) async {

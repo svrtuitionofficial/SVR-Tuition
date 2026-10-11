@@ -1,6 +1,7 @@
 /// Port of RN `screens/student/ResultsScreen.tsx` (student "Results" tab; body only, AppHeader from the shell).
 library;
 
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
@@ -68,11 +69,11 @@ class StudentResultsScreen extends HookConsumerWidget {
     final perf = ref.watch(perfProvider);
     final layout = useLayout();
     final profile = ref.watch(profileProvider);
-    final uid = profile!.id;
+    final uid = profile?.id ?? '';
 
     final d = useAsyncData<StudentResultsData>(
-      () => loadStudentResults(uid),
-      cacheKey: 'student-results:$uid',
+      () => uid.isEmpty ? Completer<StudentResultsData>().future : loadStudentResults(uid),
+      cacheKey: uid.isEmpty ? null : 'student-results:$uid',
       keys: [uid],
       decode: StudentResultsData.fromJson,
       encode: (v) => v.toJson(),

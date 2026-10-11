@@ -381,7 +381,7 @@ class DemoSheet extends HookConsumerWidget {
           searchable: true,
           value: batchId.value,
           onChanged: (v) => batchId.value = v,
-          options: [for (final b in batches.data!) SelectOption(value: b.id, label: b.name)],
+          options: [for (final b in (batches.data ?? const [])) SelectOption(value: b.id, label: b.name)],
           placeholder: 'Choose batch',
         ),
         Wrap(
@@ -588,7 +588,7 @@ class ConvertSheet extends HookConsumerWidget {
             onChanged: (v) => batchId.value = v,
             options: [
               const SelectOption<String?>(value: null, label: 'Do not enrol now'),
-              for (final b in batches.data!) SelectOption(value: b.id, label: b.name),
+              for (final b in (batches.data ?? const [])) SelectOption(value: b.id, label: b.name),
             ],
           ),
         if (lead.referralCode != null) AppText('Referral code ${lead.referralCode} will be credited.', variant: TextVariant.caption, tone: TextTone.muted),

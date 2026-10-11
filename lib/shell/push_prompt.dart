@@ -8,12 +8,14 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../auth/auth_provider.dart';
 import '../core/storage.dart';
 import '../hooks/use_online.dart';
+import '../lib/biometrics.dart';
 import '../lib/device_profile.dart';
 import '../lib/permissions.dart';
 import '../lib/push.dart';
 import '../navigation/router.dart' show rootNavigatorKey;
 import '../theme/theme.dart';
 import '../ui/ui.dart';
+import 'prompt_coordinator.dart';
 
 const _kSubscribed = 'svr-push-subscribed';
 const _kDismissedAt = 'svr-push-dismissed-at';
@@ -21,6 +23,7 @@ const _cooldown24h = Duration(hours: 24);
 bool _sessionDismissed = false;
 
 /// Ported PushNotificationProvider soft-ask: 24h + per-session cooldown, silent sync when already granted.
+/// Coordinated with [BiometricGate] via [promptCoordinatorProvider] to avoid stacking prompts.
 class PushPrompt extends HookConsumerWidget {
   const PushPrompt({super.key});
 
@@ -37,7 +40,8 @@ class PushPrompt extends HookConsumerWidget {
     useEffect(() {
       var cancelled = false;
       Timer? timer;
-      () async {
+
+      Future<void> schedulePrompt() async {
         if (!hasSession || !online) {
           show.value = false;
           return;
@@ -53,13 +57,36 @@ class PushPrompt extends HookConsumerWidget {
         final dismissedAt = await Storage.getJSON<num>(_kDismissedAt, 0);
         if (cancelled) return;
         if (DateTime.now().millisecondsSinceEpoch - dismissedAt < _cooldown24h.inMilliseconds) return;
-        timer = Timer(const Duration(seconds: 1), () {
-          if (!cancelled) show.value = true;
+
+        // Coordination: If biometric offer has not been asked yet and is available, give it priority.
+        final askedBio = await wasBiometricPromptShown();
+        final bioEnabled = await isBiometricLockEnabled();
+        final bioInfo = await getBiometricInfo();
+        final bioPending = !askedBio && !bioEnabled && bioInfo.available;
+
+        // Delay: 4.5s if biometric onboarding is pending, otherwise 1.5s
+        final delayMs = bioPending ? 4500 : 1500;
+
+        timer = Timer(Duration(milliseconds: delayMs), () {
+          if (cancelled) return;
+          // Check if another prompt or sheet is currently active
+          if (ref.read(promptCoordinatorProvider) != ActivePrompt.none) {
+            timer = Timer(const Duration(seconds: 3), schedulePrompt);
+            return;
+          }
+          ref.read(promptCoordinatorProvider.notifier).setActive(ActivePrompt.pushPrompt);
+          show.value = true;
         });
-      }();
+      }
+
+      schedulePrompt();
+
       return () {
         cancelled = true;
         timer?.cancel();
+        if (show.value) {
+          ref.read(promptCoordinatorProvider.notifier).clear();
+        }
       };
     }, [hasSession, online]);
 
@@ -68,6 +95,7 @@ class PushPrompt extends HookConsumerWidget {
     Future<void> decline() async {
       _sessionDismissed = true;
       await Storage.setJSON(_kDismissedAt, DateTime.now().millisecondsSinceEpoch);
+      ref.read(promptCoordinatorProvider.notifier).clear();
       show.value = false;
     }
 
@@ -91,6 +119,7 @@ class PushPrompt extends HookConsumerWidget {
         } else {
           toast.error('Failed to enable push notifications.');
         }
+        ref.read(promptCoordinatorProvider.notifier).clear();
         show.value = false;
       } catch (e) {
         toast.error('Failed to enable push notifications.', e is Exception ? e.toString() : null);
@@ -105,54 +134,59 @@ class PushPrompt extends HookConsumerWidget {
       bottom: MediaQuery.paddingOf(context).bottom + 72,
       // Own layer (Positioned must stay the direct Stack child, so the boundary sits inside it).
       child: RepaintBoundary(
-        child: Container(
-          padding: const EdgeInsets.all(Spacing.lg),
-          decoration: BoxDecoration(
-            color: c.card,
-            borderRadius: BorderRadius.circular(Radii.xxl),
-            border: Border.all(color: isDark ? Palette.indigo[700]! : Palette.indigo[200]!),
-            boxShadow: ref.watch(perfProvider.select((p) => p.shadows)) ? Shadows.raised : null,
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            spacing: Spacing.md,
-            children: [
-              Row(
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 480),
+            child: Container(
+              padding: const EdgeInsets.all(Spacing.lg),
+              decoration: BoxDecoration(
+                color: c.card,
+                borderRadius: BorderRadius.circular(Radii.xxl),
+                border: Border.all(color: isDark ? (Palette.indigo[700] ?? const Color(0xFF4338CA)) : (Palette.indigo[200] ?? const Color(0xFFC7D2FE))),
+                boxShadow: ref.watch(perfProvider.select((p) => p.shadows)) ? Shadows.raised : null,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 spacing: Spacing.md,
                 children: [
-                  Container(
-                    width: 44,
-                    height: 44,
-                    decoration: BoxDecoration(color: Palette.indigo[600], borderRadius: BorderRadius.circular(Radii.lg)),
-                    child: const Center(child: Icon(LucideIcons.bellRing, size: 22, color: Palette.white)),
-                  ),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          spacing: 6,
+                  Row(
+                    spacing: Spacing.md,
+                    children: [
+                      Container(
+                        width: 44,
+                        height: 44,
+                        decoration: BoxDecoration(color: Palette.indigo[600], borderRadius: BorderRadius.circular(Radii.lg)),
+                        child: const Center(child: Icon(LucideIcons.bellRing, size: 22, color: Palette.white)),
+                      ),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Icon(LucideIcons.sparkles, size: 14, color: Palette.indigo[500]),
-                            const AppText('Enable Notifications', variant: TextVariant.label),
+                            Row(
+                              spacing: 6,
+                              children: [
+                                Icon(LucideIcons.sparkles, size: 14, color: Palette.indigo[500]),
+                                const AppText('Enable Notifications', variant: TextVariant.label),
+                              ],
+                            ),
+                            const AppText('Get instant alerts for homework, test papers, attendance and fee updates.', variant: TextVariant.small, tone: TextTone.muted),
                           ],
                         ),
-                        const AppText('Get instant alerts for homework, test papers, attendance and fee updates.', variant: TextVariant.small, tone: TextTone.muted),
-                      ],
-                    ),
+                      ),
+                      AppIconButton(label: 'Close', size: 32, onPressed: decline, icon: Icon(LucideIcons.x, size: 16, color: c.mutedForeground)),
+                    ],
                   ),
-                  AppIconButton(label: 'Close', size: 32, onPressed: decline, icon: Icon(LucideIcons.x, size: 16, color: c.mutedForeground)),
+                  Row(
+                    spacing: Spacing.md,
+                    children: [
+                      Expanded(child: AppButton(title: busy.value ? 'Enabling...' : 'Allow', loading: busy.value, onPressed: allow, size: ButtonSize.sm)),
+                      AppButton(title: "Don't Allow", variant: ButtonVariant.secondary, onPressed: decline, size: ButtonSize.sm),
+                    ],
+                  ),
                 ],
               ),
-              Row(
-                spacing: Spacing.md,
-                children: [
-                  Expanded(child: AppButton(title: busy.value ? 'Enabling...' : 'Allow', loading: busy.value, onPressed: allow, size: ButtonSize.sm)),
-                  AppButton(title: "Don't Allow", variant: ButtonVariant.secondary, onPressed: decline, size: ButtonSize.sm),
-                ],
-              ),
-            ],
+            ),
           ),
         ),
       ),
