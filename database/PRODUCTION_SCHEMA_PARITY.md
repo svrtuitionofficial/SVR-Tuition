@@ -28,7 +28,13 @@ The Docker CLI stack started and reached healthy Auth, Storage, Realtime and Pos
 - Four simultaneous student and parent requests through PostgREST returning the same fee ID, and six parallel service-side rate-limit increments returning 1–6.
 - Issuing and redeeming a local recovery token, and direct Auth admin deletion cascading to the profile. This does not run the Next.js deletion handler or verify email delivery.
 
-The independent PostgreSQL and PGlite results and rollback scripts are in [local verification](LOCAL_SUPABASE_TESTING.md). The baseline does not contain all production objects addressed by the other candidates. Do not add placeholder production objects to claim parity. End-to-end Next.js reconciliation, device sign-in against local Supabase, production Auth/Storage policies, load baselines, backups and judicial or statutory retention behavior remain open. Existing Flutter checks are historical.
+The independent PostgreSQL and PGlite results and rollback scripts are in [local verification](LOCAL_SUPABASE_TESTING.md). The final source baseline had 30 public tables, 83 policies across public, Auth and Storage, and two Realtime entries. Production had 100, 236 and 12 respectively. The baseline lacks several objects addressed by the other candidates.
+
+- The Flutter suite passed all 1,064 tests with `flutter test --no-pub --concurrency=2 --reporter expanded`. `flutter analyze --no-pub` reported no issues.
+- The backend focused Vitest run passed 17 tests across the payment attempt and account deletion routes. The full backend run passed 460 tests across 76 files. Tests ran from the backend review checkout with dependencies installed using the lockfile and scripts disabled. The two targeted routes mock Supabase and external services.
+- PGlite verified an InitPlan in the proposed RLS query plan and equivalent fixture results before and after the rewrite. There is no production latency measurement.
+
+End-to-end Next.js reconciliation, device sign-in against local Supabase, production Auth and Storage policy parity, load baselines, backups and retention behavior remain open.
 
 ## Ordered production rollout after approval
 
