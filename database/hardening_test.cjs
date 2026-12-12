@@ -58,6 +58,13 @@ async function run() {
     await verifyLogPolicy()
     await db.exec(migration('access_logs_rls_initplan'))
     await verifyLogPolicy()
+    await db.exec("set role authenticated; set svr.fixture_user = '2';")
+    try {
+      const plan = await db.query('explain (format json) select user_id from public.access_logs')
+      assert.match(JSON.stringify(plan.rows), /InitPlan/)
+    } finally {
+      await db.exec('reset role')
+    }
     await db.exec(migration('access_logs_rls_initplan_rollback'))
     await verifyLogPolicy()
 
