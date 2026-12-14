@@ -1,6 +1,17 @@
 import type { NextConfig } from "next";
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
+const supabaseConnectSources = (() => {
+  if (!supabaseUrl) return ''
+  try {
+    const url = new URL(supabaseUrl)
+    const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
+    if (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback)) return ''
+    return ` ${url.origin} ${url.protocol === 'https:' ? 'wss:' : 'ws:'}//${url.host}`
+  } catch {
+    return ''
+  }
+})()
 const supabaseHost = (() => {
   if (!supabaseUrl) return null
   try {
@@ -120,7 +131,7 @@ const nextConfig: NextConfig = {
               "font-src 'self' data:",
               "img-src 'self' data: blob: https: http:",
               "media-src 'self' https: blob:",
-              "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://*.supabase.in wss://*.supabase.in",
+              `connect-src 'self' https://*.supabase.co wss://*.supabase.co https://*.supabase.in wss://*.supabase.in${supabaseConnectSources}`,
               "frame-src 'self' https://*.google.com https://*.supabase.co https://*.supabase.in",
               "worker-src 'self' blob:",
               "manifest-src 'self'",

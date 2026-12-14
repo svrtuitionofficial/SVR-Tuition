@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useState } from 'react'
+import { usePathname } from 'next/navigation'
 import { Download, Smartphone, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 
@@ -106,12 +107,14 @@ function isAppleMobileBrowser(): boolean {
   if (typeof window === 'undefined') return false
   const ua = window.navigator.userAgent.toLowerCase()
   const isApple = /iphone|ipad|ipod/i.test(ua)
+    || (window.navigator.platform === 'MacIntel' && window.navigator.maxTouchPoints > 1)
   // Only target Mobile Safari (not Chrome on iOS or in-app browser like Instagram / WhatsApp)
   const isSafari = ua.includes('safari') && !ua.includes('crios') && !ua.includes('fxios') && !ua.includes('instagram') && !ua.includes('fbav')
   return isApple && isSafari
 }
 
 export function PwaInstallPrompt() {
+  const pathname = usePathname()
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null)
   const [isAppMode, setIsAppMode] = useState(true) // Default true to prevent any flash
   const [isDismissed, setIsDismissed] = useState(true)
@@ -201,12 +204,12 @@ export function PwaInstallPrompt() {
     setShowHelp(true)
   }
 
-  if (!canRenderInstallCard) {
+  if (!canRenderInstallCard || /^\/(student|parent|tutor|admin)(?:\/|$)/.test(pathname ?? '')) {
     return null
   }
 
   return (
-    <div className="fixed bottom-4 right-4 z-[90] max-w-[calc(100vw-2rem)] sm:max-w-sm">
+    <div className="fixed bottom-[calc(env(safe-area-inset-bottom)+1rem)] right-[calc(env(safe-area-inset-right)+1rem)] z-[90] max-w-[calc(100vw-2rem)] sm:max-w-sm">
       <div className="glass rounded-2xl border border-white/30 p-3 shadow-2xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl">
         <div className="flex items-start justify-between gap-2">
           <div>
@@ -228,7 +231,7 @@ export function PwaInstallPrompt() {
         <div className="mt-3 flex items-center gap-2">
           <Button type="button" size="sm" className="btn-gradient rounded-xl" onClick={handleInstall}>
             <Download className="h-4 w-4 mr-1.5" />
-            Download App
+            {isEligibleIOS && !deferredPrompt ? 'Add to Home Screen' : 'Install app'}
           </Button>
           {!deferredPrompt && (
             <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">

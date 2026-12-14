@@ -37,6 +37,19 @@ const sectionOfArea: Record<string, AdminSection> = {
   activity: 'insights',
   'tutor-activity': 'insights',
   sheets: 'insights',
+  admissions: 'people',
+  'id-cards': 'people',
+  'fee-plans': 'finance',
+  reconcile: 'finance',
+  payroll: 'finance',
+  timetable: 'batches',
+  syllabus: 'academics',
+  'ai-paper': 'academics',
+  messaging: 'academics',
+  rewards: 'academics',
+  ask: 'insights',
+  growth: 'insights',
+  marketing: 'insights',
 }
 
 /** Path part of a route (query string and hash dropped). */
@@ -55,7 +68,7 @@ export function adminSectionOf(path: string): AdminSection | null {
 /** Whether an admin limited to `scope` (null = full admin) may open `path`. Access management is full-admin only. */
 export function adminCanOpen(scope: ReadonlySet<AdminSection> | null | undefined, path: string): boolean {
   if (scope == null) return true
-  if (pathOnly(path).startsWith('/admin/access')) return false
+  if (['access', 'health', 'approvals', 'audit', 'security'].includes(pathOnly(path).split('/')[2])) return false
   const section = adminSectionOf(path)
   return section === null || scope.has(section)
 }

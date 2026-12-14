@@ -2,6 +2,7 @@ import { type NextRequest, NextResponse } from 'next/server'
 import { updateSession } from '@/lib/supabase/middleware'
 import { checkApiRateLimit, getClientIdentifier, ratelimit, tooManyRequests } from '@/lib/rate-limit'
 import { canRoleAccessPath, getDashboardPathForRole } from '@/lib/role-permissions'
+import { adminCanOpen, parseAdminSections, type AdminSection } from '@/lib/admin-scope'
 
 // Routes that need stricter rate limiting
 const strictRateLimitRoutes = [
@@ -261,6 +262,13 @@ export async function proxy(request: NextRequest) {
   if (!canRoleAccessPath(profile.role, pathname)) {
     const redirectUrl = getDashboardPathForRole(profile.role)
     return NextResponse.redirect(new URL(redirectUrl, request.url))
+  }
+  if (profile.role === 'admin' && !adminCanOpen(new Set<AdminSection>(), pathname)) {
+    const { data: scope, error } = await supabase.from('admin_scopes').select('sections').eq('admin_id', user.id).maybeSingle()
+    if (error && !['42P01', 'PGRST205'].includes(error.code ?? '')) return buildUnavailableResponse(request, pathname)
+    if (scope && !adminCanOpen(parseAdminSections(scope.sections) ?? new Set<AdminSection>(), pathname)) {
+      return NextResponse.redirect(new URL('/admin', request.url))
+    }
   }
 
   return supabaseResponse

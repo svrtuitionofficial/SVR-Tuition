@@ -8,6 +8,8 @@ import { Button } from '@/components/ui/button'
 import { DialogBase } from '@/components/ui/DialogBase'
 import { Input } from '@/components/ui/input'
 import { createClient } from '@/lib/supabase/client'
+import { bundleReference, extractUtr, feeReference } from '@/lib/bank-statement'
+import { getISTDateParts, getTodayIST } from '@/lib/date-utils'
 import { cn } from '@/lib/utils'
 import { openWhatsApp } from '@/lib/whatsapp'
 import { uploadPaymentProof } from '@/lib/payment-proof-upload'
@@ -35,6 +37,7 @@ export interface PaymentConfirmationSheetProps {
   month?: number | null
   year?: number | null
   monthsList?: PendingUpiMonth[] | null
+  installmentsAllowed?: boolean
   paymentLabel: string
   dueAmountPaise: number
   studentLabel?: string | null
@@ -47,8 +50,10 @@ type CopyField = 'upi' | 'phone'
 type UpiApp = 'gpay' | 'phonepe' | 'paytm' | 'generic'
 
 const pad = (n: number) => String(n).padStart(2, '0')
-const todayISO = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
-const hhmm = (d: Date) => `${pad(d.getHours())}:${pad(d.getMinutes())}`
+const hhmm = (d: Date) => {
+  const parts = getISTDateParts(d)
+  return `${pad(parts.hour)}:${pad(parts.minute)}`
+}
 
 /** JS `parseFloat`: leading numeric prefix, else null (NaN). */
 function parseFloatPrefix(s: string): number | null {
@@ -90,6 +95,7 @@ function SheetBody({
   month,
   year,
   monthsList,
+  installmentsAllowed,
   paymentLabel,
   dueAmountPaise,
   studentLabel,
@@ -103,7 +109,7 @@ function SheetBody({
   const [activeTab, setActiveTab] = useState<PayTab>('apps')
   const [transactionId, setTransactionId] = useState('')
   const [paidAmount, setPaidAmount] = useState(rupees > 0 ? numStr(rupees) : '')
-  const [paidDate, setPaidDate] = useState(() => todayISO(new Date()))
+  const [paidDate, setPaidDate] = useState(getTodayIST)
   const [paidTime, setPaidTime] = useState(() => hhmm(new Date()))
   const [saving, setSaving] = useState(false)
   const [uploadingProof, setUploadingProof] = useState(false)
@@ -147,6 +153,9 @@ function SheetBody({
   )
 
   const activeAccount = activeAccountIndex < accounts.length ? accounts[activeAccountIndex] : DEFAULT_UPI_ACCOUNTS[0]
+  const months = monthsList?.length ? monthsList : month && year ? [{ month, year, amountPaise: dueAmountPaise }] : []
+  const reference = studentId ? bundleReference(studentId, months) : ''
+  const canEditAmount = !!installmentsAllowed && months.length === 1
 
   function toggleAccount() {
     const next = (activeAccountIndex + 1) % accounts.length
@@ -156,8 +165,8 @@ function SheetBody({
 
   // Generate deep links with the real amount
   const custom = parseFloatPrefix(paidAmount)
-  const payRupees = custom !== null && custom > 0 ? custom : rupees
-  const note = `Fee - ${paymentLabel}`
+  const payRupees = canEditAmount && custom !== null && custom > 0 && custom <= rupees ? custom : rupees
+  const note = reference || `Fee - ${paymentLabel}`
   const opts = { amountRupees: payRupees, transactionNote: note }
   const links: Record<UpiApp, { url: string; name: string }> = {
     gpay: { url: buildGPayDeepLinkFor(opts, activeAccount), name: 'Google Pay' },
@@ -234,23 +243,33 @@ function SheetBody({
   }
 
   async function onConfirmPayment() {
-    const txn = transactionId.trim()
+    const raw = transactionId.trim()
+    const txn = extractUtr(raw) ?? ''
     const enteredRupees = parseFloatPrefix(paidAmount)
     if (enteredRupees === null || enteredRupees <= 0) {
       toast.error('Please enter a valid payment amount.')
       return
     }
+    if ((raw && !txn) || (!txn && !proofUrl)) {
+      toast.error('Enter a valid 12-digit UTR or attach your payment screenshot.')
+      return
+    }
+    const amountPaise = Math.round(enteredRupees * 100)
+    if (amountPaise > dueAmountPaise || (!canEditAmount && amountPaise !== dueAmountPaise)) {
+      toast.error('Enter an amount that matches the selected fees.')
+      return
+    }
 
     setSaving(true)
     try {
-      const paidAt = new Date(`${paidDate}T${paidTime || '12:00'}:00`)
+      const paidAt = new Date(`${paidDate}T${paidTime || '12:00'}:00+05:30`)
       const paidAtIso = (Number.isNaN(paidAt.getTime()) ? new Date() : paidAt).toISOString()
       const notesParts = [`Via UPI to ${activeAccount.label} (${activeAccount.upiId})`, `Amount: INR ${formatIndianNumber(enteredRupees)}`]
       if (txn) notesParts.push(`UTR: ${txn}`)
 
-      const finalTxn = txn ? `${txn}${activeAccountIndex > 0 ? ' (Backup UPI)' : ''}` : `UPI-${activeAccount.id.toUpperCase()}`
-      const amountPaise = Math.round(enteredRupees * 100)
+      const finalTxn = txn || null
       const hasMonthYear = !!month && !!year
+      const paidMonths = months.length === 1 ? [{ ...months[0], amountPaise }] : months
 
       const submitRpc = async (m: number, y: number, amount: number, notes: string) => {
         const { error } = await supabase.rpc('submit_student_payment', {
@@ -266,11 +285,27 @@ function SheetBody({
         if (error) throw new Error(error.message || 'Failed to record fee submission')
       }
 
-      if (monthsList && monthsList.length > 0 && studentId) {
+      let bundled = false
+      if (paidMonths.length && studentId) {
+        const { error } = await supabase.rpc('submit_fee_payment', {
+          p_student_id: studentId,
+          p_items: paidMonths.map(item => ({ month: item.month, year: item.year, amount: item.amountPaise, ref: feeReference(studentId, item.month, item.year) })),
+          p_bundle_ref: paidMonths.length > 1 ? reference : null,
+          p_transaction_id: finalTxn,
+          p_proof_url: proofUrl || null,
+          p_paid_at: paidAtIso,
+          p_notes: `${paymentLabel} • ${notesParts.join(' • ')}`,
+        })
+        if (error && !['42883', 'PGRST202'].includes(error.code ?? '')) throw new Error(error.message)
+        bundled = !error
+      }
+      if (bundled) {
+        // All selected fee months were recorded in the same database transaction.
+      } else if (monthsList && paidMonths.length > 0 && studentId) {
         // Multi-month or bulk dues payment: submit each month with the same transaction & proof
         let submittedAny = false
         const failedMonths: string[] = []
-        for (const item of monthsList) {
+        for (const item of paidMonths) {
           try {
             await submitRpc(item.month, item.year, item.amountPaise, `${paymentLabel} • ${notesParts.join(' • ')}`)
             submittedAny = true
@@ -283,7 +318,7 @@ function SheetBody({
         if (failedMonths.length > 0) {
           // Some months are recorded, some are not: say exactly which, instead of "Payment submitted!" for all.
           throw new Error(
-            `Recorded ${monthsList.length - failedMonths.length} of ${monthsList.length} months. Not recorded: ${failedMonths.join(', ')}. Please submit those months again.`
+            `Recorded ${paidMonths.length - failedMonths.length} of ${paidMonths.length} months. Not recorded: ${failedMonths.join(', ')}. Please submit those months again.`
           )
         }
       } else if (paymentId) {
@@ -293,7 +328,7 @@ function SheetBody({
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               paymentId,
-              transactionId: finalTxn,
+              ...(finalTxn ? { transactionId: finalTxn } : {}),
               amountPaid: amountPaise,
               paidAt: paidAtIso,
               ...(proofUrl ? { proofUrl } : {}),
@@ -496,24 +531,29 @@ function SheetBody({
           </>
         )}
 
+        {canEditAmount && <label className="block space-y-1 text-sm font-medium">Amount paid (₹)
+          <Input type="number" inputMode="decimal" min="0.01" max={rupees} step="0.01" value={paidAmount} onChange={event => setPaidAmount(event.target.value)} disabled={busy} />
+        </label>}
+        {!!reference && <p className="select-all text-xs text-muted-foreground">UPI note: {reference}</p>}
         <Input
           placeholder="12-digit UTR Number"
           value={transactionId}
           onChange={(e) => setTransactionId(e.target.value.toUpperCase())}
           disabled={busy}
           aria-label="UTR number"
+          inputMode="numeric"
           className="uppercase"
         />
 
         <div className="flex gap-2">
-          <Input type="date" value={paidDate} max={todayISO(new Date())} onChange={(e) => setPaidDate(e.target.value)} disabled={saving} aria-label="Paid date" />
-          <Input type="time" value={paidTime} onChange={(e) => setPaidTime(e.target.value)} disabled={saving} aria-label="Paid time" />
+          <Input type="date" value={paidDate} max={getTodayIST()} onChange={(e) => setPaidDate(e.target.value)} disabled={saving} aria-label="Paid date (India time)" />
+          <Input type="time" value={paidTime} onChange={(e) => setPaidTime(e.target.value)} disabled={saving} aria-label="Paid time (India time)" />
         </div>
 
         <div className="space-y-1 pt-1">
           <Button type="button" className="w-full bg-emerald-600 text-white hover:bg-emerald-700" disabled={busy} onClick={onConfirmPayment}>
             <CheckCircle2 className="h-4 w-4" />
-            {saving ? 'Submitting...' : `I've Paid ₹${rupeesLabel}`}
+            {saving ? 'Submitting...' : `I've Paid ₹${formatIndianNumber(payRupees)}`}
           </Button>
           <button type="button" onClick={handleShareWhatsApp} className="mx-auto flex items-center gap-1.5 py-1 text-[11px] font-semibold text-emerald-700">
             <MessageCircle className="h-4 w-4" aria-hidden="true" /> Share receipt on WhatsApp

@@ -17,6 +17,8 @@ import { formatRupees, MONTH_NAMES } from '@/lib/fee-format'
 import { isPaidLikePaymentStatus, isPendingPaymentStatus } from '@/lib/payment-status'
 import { paymentMethodLabel, paymentTitleOf, receiptFor, type PaymentRow } from '@/lib/payments-common'
 import { computeStudentDues, type MonthDueState, type StudentDuesSummary } from '@/lib/tuition-dues'
+import { loadFeeSchedule, type FeeSchedule } from '@/lib/fee-schedule'
+import { getISTDateParts } from '@/lib/date-utils'
 import { clearPendingUpi, getPendingUpi, type PendingUpiTarget } from '@/lib/upi-accounts'
 import { cn } from '@/lib/utils'
 import type { ReceiptData } from '@/lib/receipt'
@@ -81,11 +83,13 @@ export default function ParentPaymentsPage() {
 function ParentPaymentsInner() {
   const supabase = useMemo(() => createClient(), [])
   const searchParams = useSearchParams()
-  const payId = searchParams.get('pay')
+  const payId = searchParams.get('pay') ?? searchParams.get('payId')
 
   const [students, setStudents] = useState<LinkedStudent[]>([])
   const [selectedStudent, setSelectedStudent] = useState<string | null>(null)
   const [payments, setPayments] = useState<PaymentRow[]>([])
+  const [feeSchedule, setFeeSchedule] = useState<{ studentId: string; value: FeeSchedule | null } | null>(null)
+  const paymentsRequest = useRef(0)
   const [loadedFor, setLoadedFor] = useState<string | null>(null)
   const [paymentsFromCache, setPaymentsFromCache] = useState(false)
   const [loading, setLoading] = useState(true)
@@ -95,7 +99,7 @@ function ParentPaymentsInner() {
   const [chooserOpen, setChooserOpen] = useState(false)
   const [payTarget, setPayTarget] = useState<PayTarget | null>(null)
   const [receipt, setReceipt] = useState<ReceiptData | null>(null)
-  const currentYear = new Date().getFullYear()
+  const currentYear = getISTDateParts().year
 
   const loadStudents = useCallback(async () => {
     setStudentsError(null)
@@ -137,28 +141,36 @@ function ParentPaymentsInner() {
 
   const loadPayments = useCallback(async () => {
     if (!selectedStudent) return
+    const request = ++paymentsRequest.current
     setPaymentsError(null)
     const sid = selectedStudent
     const cacheKey = parentId ? `offline:parent-payments:${parentId}:${sid}` : null
     if (cacheKey) {
-      const cached = await readOfflineCache<PaymentRow[]>(cacheKey)
-      if (cached && cached.length > 0) {
-        setPayments(cached)
+      const cached = await readOfflineCache<PaymentRow[] | { payments: PaymentRow[]; schedule: FeeSchedule | null }>(cacheKey)
+      if (request !== paymentsRequest.current) return
+      if (cached) {
+        setPayments(Array.isArray(cached) ? cached : cached.payments)
+        setFeeSchedule({ studentId: sid, value: Array.isArray(cached) ? null : cached.schedule })
         setLoadedFor(sid)
         setPaymentsFromCache(true)
         if (typeof navigator !== 'undefined' && !navigator.onLine) return
       }
     }
-    const { data, error } = await supabase.from('payments').select('*').eq('student_id', sid).order('created_at', { ascending: false })
+    const [{ data, error }, schedule] = await Promise.all([
+      supabase.from('payments').select('*').eq('student_id', sid).order('created_at', { ascending: false }),
+      loadFeeSchedule(supabase, sid),
+    ])
+    if (request !== paymentsRequest.current) return
     if (error) {
       if (loadedFor !== sid) setPaymentsError(error.message || 'Failed to load payments')
       return
     }
     const next = (data as PaymentRow[]) || []
     setPayments(next)
+    setFeeSchedule({ studentId: sid, value: schedule })
     setLoadedFor(sid)
     setPaymentsFromCache(false)
-    if (cacheKey) await writeOfflineCache(cacheKey, next, 20 * 60 * 1000)
+    if (cacheKey) await writeOfflineCache(cacheKey, { payments: next, schedule }, 20 * 60 * 1000)
   }, [parentId, selectedStudent, supabase])
 
   useEffect(() => {
@@ -174,7 +186,8 @@ function ParentPaymentsInner() {
   const loaded = loadedFor === sid && sid !== null
   const selected = students.find((s) => s.id === sid) ?? null
   const rows = useMemo(() => (loaded ? payments : []), [loaded, payments])
-  const dues = useMemo(() => computeStudentDues(selected?.created_at, rows, currentYear), [selected?.created_at, rows, currentYear])
+  const schedule = feeSchedule?.studentId === sid ? feeSchedule.value : null
+  const dues = useMemo(() => computeStudentDues(selected?.created_at, rows, currentYear, undefined, null, schedule), [selected?.created_at, rows, currentYear, schedule])
   const completed = useMemo(() => rows.filter((p) => isPaidLikePaymentStatus(p.status)), [rows])
   // Years of receipts: page them.
   const history = useWindowed(completed)
@@ -204,6 +217,19 @@ function ParentPaymentsInner() {
   const ownerLookup = useRef<string | null>(null)
   useEffect(() => {
     if (!payId || autoPaid.current === payId || !loaded || paymentsFromCache) return
+    const period = /^(\d{4})-(0[1-9]|1[0-2])(?::([\da-f-]{36}))?$/i.exec(payId)
+    if (period) {
+      const [, y, m, linkedId] = period
+      if (linkedId && linkedId !== sid) {
+        if (students.some(student => student.id === linkedId)) setSelectedStudent(linkedId)
+        return
+      }
+      autoPaid.current = payId
+      const year = Number(y), month = Number(m)
+      const state = (year === currentYear ? dues : computeStudentDues(selected?.created_at, payments, year, undefined, null, schedule)).months[month - 1]
+      if (state?.canPay) initiatePayment(monthTarget(state))
+      return
+    }
     const target = payments.find((p) => p.id === payId)
     if (!target) {
       // A reminder for the other child: find its owner, switch the selection to them and let this effect run
@@ -234,7 +260,7 @@ function ParentPaymentsInner() {
     } else {
       toast.success('This fee is already cleared. Thank you!')
     }
-  }, [payId, loaded, paymentsFromCache, payments, sid, students, supabase, initiatePayment])
+  }, [payId, loaded, paymentsFromCache, payments, sid, students, supabase, initiatePayment, currentYear, dues, schedule, selected?.created_at])
 
   const studentName = selected?.full_name || 'Student'
   const showReceipt = (p: PaymentRow) => {
@@ -455,6 +481,7 @@ function ParentPaymentsInner() {
         month={payTarget?.month}
         year={payTarget?.year}
         monthsList={payTarget?.monthsList}
+        installmentsAllowed={schedule?.rules?.installments_allowed}
         paymentLabel={payTarget?.label || 'Tuition Fee'}
         dueAmountPaise={payTarget?.amountPaise ?? 0}
         studentLabel={studentName}

@@ -21,6 +21,14 @@ const navItems: NavItem[] = [
   { href: '/tutor/marks', label: 'Marks Entry', icon: 'Award', section: 'EVALUATIONS' },
   { href: '/tutor/homework', label: 'Homework', icon: 'BookOpen', section: 'EVALUATIONS' },
   { href: '/tutor/report-cards', label: 'Report Cards', icon: 'FileChartColumn', section: 'EVALUATIONS' },
+  { href: '/tutor/live', label: 'Live Classes', icon: 'CalendarDays', section: 'TEACHING TOOLS', prefetch: false },
+  { href: '/tutor/mock-tests', label: 'Mock Tests', icon: 'ListChecks', section: 'TEACHING TOOLS', prefetch: false },
+  { href: '/tutor/ai-paper', label: 'AI Paper Generator', icon: 'FileText', section: 'TEACHING TOOLS', prefetch: false },
+  { href: '/tutor/ai-grading', label: 'AI Grading', icon: 'Award', section: 'TEACHING TOOLS', prefetch: false },
+  { href: '/tutor/syllabus', label: 'Syllabus Tracker', icon: 'ListChecks', section: 'TEACHING TOOLS', prefetch: false },
+  { href: '/tutor/topic-mastery', label: 'Topic Mastery', icon: 'Grid3x3', section: 'TEACHING TOOLS', prefetch: false },
+  { href: '/tutor/messaging', label: 'Messaging Hub', icon: 'Megaphone', section: 'TEACHING TOOLS', prefetch: false },
+  { href: '/tutor/payslips', label: 'My Payslips', icon: 'Wallet', section: 'TEACHING TOOLS', prefetch: false },
 ]
 
 export default async function TutorLayout({

@@ -15,6 +15,8 @@ import { formatRupees, MONTH_NAMES } from '@/lib/fee-format'
 import { formatPaymentStatusLabel, isPaidLikePaymentStatus, isPendingPaymentStatus, normalizePaymentStatus } from '@/lib/payment-status'
 import { historyDate, paymentLabelOf, receiptFor, type PaymentRow } from '@/lib/payments-common'
 import { computeStudentDues, type MonthDueState } from '@/lib/tuition-dues'
+import { loadFeeSchedule, type FeeSchedule } from '@/lib/fee-schedule'
+import { getISTDateParts } from '@/lib/date-utils'
 import { clearPendingUpi, getPendingUpi, type PendingUpiTarget } from '@/lib/upi-accounts'
 import { cn } from '@/lib/utils'
 import type { ReceiptData } from '@/lib/receipt'
@@ -34,6 +36,7 @@ interface StudentInfo {
 interface CachePayload {
   payments: PaymentRow[]
   studentInfo: StudentInfo | null
+  schedule?: FeeSchedule | null
 }
 
 const STATUS_VARIANT: Record<string, 'success' | 'warning' | 'error' | 'neutral'> = { paid: 'success', pending: 'warning', failed: 'error', refunded: 'neutral' }
@@ -50,16 +53,17 @@ function paymentRestriction(p: StudentInfo | null): string | null {
 export default function StudentPaymentsPage() {
   const supabase = useMemo(() => createClient(), [])
   const searchParams = useSearchParams()
-  const payId = searchParams.get('pay')
+  const payId = searchParams.get('pay') ?? searchParams.get('payId')
 
   const [payments, setPayments] = useState<PaymentRow[]>([])
   const [studentInfo, setStudentInfo] = useState<StudentInfo | null>(null)
+  const [schedule, setSchedule] = useState<FeeSchedule | null>(null)
   const [uid, setUid] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [fromCache, setFromCache] = useState(false)
   const [hasData, setHasData] = useState(false)
-  const currentYear = new Date().getFullYear()
+  const currentYear = getISTDateParts().year
   const [yearFilter, setYearFilter] = useState(String(currentYear))
   const [chooserOpen, setChooserOpen] = useState(false)
   const [payTarget, setPayTarget] = useState<PendingUpiTarget | null>(null)
@@ -93,6 +97,7 @@ export default function StudentPaymentsPage() {
       hasCached = true
       setPayments(cached.payments || [])
       setStudentInfo(cached.studentInfo || null)
+      setSchedule(cached.schedule ?? null)
       setFromCache(true)
       setHasData(true)
       setLoading(false)
@@ -107,7 +112,10 @@ export default function StudentPaymentsPage() {
       student = null
     }
 
-    const { data, error } = await supabase.from('payments').select('*').eq('student_id', userId).order('created_at', { ascending: false })
+    const [{ data, error }, nextSchedule] = await Promise.all([
+      supabase.from('payments').select('*').eq('student_id', userId).order('created_at', { ascending: false }),
+      loadFeeSchedule(supabase, userId),
+    ])
     if (error) {
       if (!hasCached) {
         setLoadError('Failed to load payments')
@@ -119,10 +127,11 @@ export default function StudentPaymentsPage() {
 
     const nextPayments = (data as PaymentRow[]) || []
     setPayments(nextPayments)
+    setSchedule(nextSchedule)
     if (student) setStudentInfo(student)
     setFromCache(false)
     setHasData(true)
-    await writeOfflineCache(cacheKey, { payments: nextPayments, studentInfo: student }, 7 * 24 * 60 * 60 * 1000)
+    await writeOfflineCache(cacheKey, { payments: nextPayments, studentInfo: student, schedule: nextSchedule }, 7 * 24 * 60 * 60 * 1000)
     setLoading(false)
   }, [supabase])
 
@@ -134,12 +143,12 @@ export default function StudentPaymentsPage() {
   const createdAt = studentInfo?.created_at ?? null
   // `dues` is always the current year: the hero balance, the three tiles and the pay chooser talk about
   // "this month", so tapping a previous-year pill must not repoint them at last year's months.
-  const dues = useMemo(() => computeStudentDues(createdAt, payments, currentYear), [createdAt, payments, currentYear])
+  const dues = useMemo(() => computeStudentDues(createdAt, payments, currentYear, undefined, null, schedule), [createdAt, payments, currentYear, schedule])
   // The 12-month grid and the history list are the only things the year pill drives.
   const yearDues = useMemo(() => {
     const y = Number.parseInt(yearFilter, 10) || currentYear
-    return y === currentYear ? dues : computeStudentDues(createdAt, payments, y)
-  }, [dues, createdAt, payments, yearFilter, currentYear])
+    return y === currentYear ? dues : computeStudentDues(createdAt, payments, y, undefined, null, schedule)
+  }, [dues, createdAt, payments, yearFilter, currentYear, schedule])
   const filteredHistory = useMemo(() => payments.filter((p) => String(p.year) === yearFilter), [payments, yearFilter])
   const studentLabel = studentInfo?.full_name || 'Student'
 
@@ -152,7 +161,7 @@ export default function StudentPaymentsPage() {
     [dues.monthlyFeePaise]
   )
 
-  const payForMonthState = (m: MonthDueState<PaymentRow>) =>
+  const payForMonthState = useCallback((m: MonthDueState<PaymentRow>) =>
     initiatePayment({
       paymentId: m.paymentRecord?.id ?? null,
       month: m.month,
@@ -160,7 +169,7 @@ export default function StudentPaymentsPage() {
       amountPaise: m.amountPaise,
       label: `Tuition Fee - ${m.monthName} ${m.year}`,
       monthsList: [{ month: m.month, year: m.year, amountPaise: m.amountPaise }],
-    })
+    }), [initiatePayment])
 
   function payTotalOutstanding() {
     if (dues.unpaidMonths.length === 0) return
@@ -210,10 +219,18 @@ export default function StudentPaymentsPage() {
   useEffect(() => {
     if (!payId || autoPaid.current === payId || !hasData || fromCache) return
     autoPaid.current = payId
+    const period = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(payId)
+    if (period) {
+      const year = Number(period[1]), month = Number(period[2])
+      const state = (year === currentYear ? dues : computeStudentDues(createdAt, payments, year, undefined, null, schedule)).months[month - 1]
+      setYearFilter(String(year))
+      if (state?.canPay) payForMonthState(state)
+      return
+    }
     const target = payments.find((p) => p.id === payId)
     if (target && isPendingPaymentStatus(target.status)) payPending(target)
     else if (target) toast.success('This fee is already cleared. Thank you!')
-  }, [payId, hasData, fromCache, payments, payPending])
+  }, [payId, hasData, fromCache, payments, payPending, createdAt, currentYear, dues, payForMonthState, schedule])
 
   const showReceipt = (p: PaymentRow) => setReceipt(receiptFor(p, { studentName: studentLabel }))
   const openChooser = () => setChooserOpen(true)
@@ -399,6 +416,7 @@ export default function StudentPaymentsPage() {
         month={payTarget?.month}
         year={payTarget?.year}
         monthsList={payTarget?.monthsList}
+        installmentsAllowed={schedule?.rules?.installments_allowed}
         paymentLabel={payTarget?.label || 'Tuition Fee'}
         dueAmountPaise={payTarget?.amountPaise ?? 0}
         studentLabel={studentLabel}

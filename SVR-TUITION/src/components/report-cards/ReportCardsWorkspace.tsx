@@ -7,6 +7,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import Link from 'next/link'
 import { CheckCircle2, Download, FileText, Mail, MessageCircle, RefreshCw, RotateCcw, Send, Users } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
@@ -499,10 +500,13 @@ export function ReportCardsWorkspace({ role }: { role: Role }) {
             Monthly report cards for {admin ? 'every student' : 'your students'}: email the PDF to families or send it on WhatsApp with your note.
           </p>
         </div>
-        <Button variant="outline" size="sm" onClick={refreshAll} disabled={running} aria-label="Refresh">
-          <RefreshCw className={cn('size-4', (rosterLoading || batchesLoading) && 'animate-spin')} />
-          Refresh
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button asChild size="sm" variant="outline"><Link href={`/${role}/report-cards/remarks`}>Draft teacher remarks</Link></Button>
+          <Button variant="outline" size="sm" onClick={refreshAll} disabled={running} aria-label="Refresh">
+            <RefreshCw className={cn('size-4', (rosterLoading || batchesLoading) && 'animate-spin')} />
+            Refresh
+          </Button>
+        </div>
       </div>
 
       <Card>

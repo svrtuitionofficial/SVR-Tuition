@@ -105,6 +105,7 @@ export interface NavItem {
   icon: keyof typeof IconMap
   /** Optional menu group heading (mirrors the mobile app's grouped menu sheet). */
   section?: string
+  prefetch?: boolean
 }
 
 interface SidebarNavProps {
@@ -245,6 +246,7 @@ export function SidebarNav({
             )}
             <Link
               href={item.href}
+              prefetch={item.prefetch}
               onClick={() => {
                 lightClick()
                 onItemClick?.()

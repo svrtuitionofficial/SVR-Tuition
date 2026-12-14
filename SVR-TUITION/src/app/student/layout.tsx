@@ -4,6 +4,7 @@ import { AppShell } from '@/components/ui/AppShell'
 import { OfflineBanner } from '@/components/ui/OfflineBanner'
 import { MotionRouteChrome } from '@/components/ui/MotionRouteChrome'
 import { SidebarNav, NavItem } from '@/components/ui/SidebarNav'
+import { DailyActivity } from '@/components/workspaces/DailyActivity'
 
 const navItems: NavItem[] = [
   { href: '/student', label: 'Dashboard', icon: 'LayoutDashboard', section: 'CORE HUB' },
@@ -20,6 +21,11 @@ const navItems: NavItem[] = [
   { href: '/student/exams', label: 'Exam Timetable', icon: 'ClipboardList', section: 'PERFORMANCE & SCHEDULE' },
   { href: '/student/calendar', label: 'Calendar', icon: 'CalendarDays', section: 'PERFORMANCE & SCHEDULE' },
   { href: '/student/payments', label: 'Fee Status', icon: 'CreditCard', section: 'PERFORMANCE & SCHEDULE' },
+  { href: '/student/insights', label: 'Progress Insights', icon: 'BarChart3', section: 'LEARNING & PROGRESS', prefetch: false },
+  { href: '/student/mock-tests', label: 'Mock Tests', icon: 'ListChecks', section: 'LEARNING & PROGRESS', prefetch: false },
+  { href: '/student/ai-feedback', label: 'AI Answer Check', icon: 'BookOpen', section: 'LEARNING & PROGRESS', prefetch: false },
+  { href: '/student/rewards', label: 'Streaks & Rewards', icon: 'Award', section: 'LEARNING & PROGRESS', prefetch: false },
+  { href: '/student/live', label: 'Live Classes', icon: 'CalendarDays', section: 'LEARNING & PROGRESS', prefetch: false },
 ]
 
 export default async function StudentLayout({
@@ -39,6 +45,7 @@ export default async function StudentLayout({
     <MotionRouteChrome>
       <AppShell sidebar={sidebar} role="student" navItems={navItems}>
         <OfflineBanner />
+        {user.role === 'student' && <DailyActivity studentId={user.id} />}
         {children}
       </AppShell>
     </MotionRouteChrome>

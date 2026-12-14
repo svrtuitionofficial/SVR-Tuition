@@ -198,7 +198,7 @@ export function AppShell({
       if (!shouldPrefetch()) return
 
       const uniqueRoutes = Array.from(
-        new Set(navItems.map((item) => item.href).filter((href) => href && href.startsWith('/')))
+        new Set(navItems.filter(item => item.prefetch !== false).map(item => item.href).filter(href => href && href.startsWith('/')))
       )
 
       for (const href of uniqueRoutes) {

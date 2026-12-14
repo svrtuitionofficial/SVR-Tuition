@@ -4,6 +4,8 @@ import { AppShell } from '@/components/ui/AppShell'
 import { MotionRouteChrome } from '@/components/ui/MotionRouteChrome'
 import { SidebarNav, NavItem } from '@/components/ui/SidebarNav'
 import { AdminScopeGuard } from '@/components/admin/AdminScopeGuard'
+import { AdminMfaWall } from '@/components/admin/AdminMfa'
+import { adminNeedsMfa } from '@/lib/admin-mfa'
 
 const navItems: NavItem[] = [
   { href: '/admin', label: 'Dashboard', icon: 'LayoutDashboard', section: 'MANAGEMENT' },
@@ -27,6 +29,23 @@ const navItems: NavItem[] = [
   { href: '/admin/activity', label: 'Activity Log', icon: 'History', section: 'FINANCE & INSIGHTS' },
   { href: '/admin/sheets', label: 'Export Data', icon: 'FileSpreadsheet', section: 'FINANCE & INSIGHTS' },
   { href: '/admin/access', label: 'Admin Access', icon: 'ShieldCheck', section: 'SETTINGS' },
+  { href: '/admin/ai-paper', label: 'AI Paper Generator', icon: 'FileText', section: 'WORKSPACES', prefetch: false },
+  { href: '/admin/syllabus', label: 'Syllabus Tracker', icon: 'ListChecks', section: 'WORKSPACES', prefetch: false },
+  { href: '/admin/ask', label: 'Ask Your Data', icon: 'BarChart3', section: 'WORKSPACES', prefetch: false },
+  { href: '/admin/rewards', label: 'Rewards Store', icon: 'Award', section: 'WORKSPACES', prefetch: false },
+  { href: '/admin/admissions', label: 'Admissions', icon: 'Users', section: 'WORKSPACES', prefetch: false },
+  { href: '/admin/messaging', label: 'Messaging Hub', icon: 'Megaphone', section: 'WORKSPACES', prefetch: false },
+  { href: '/admin/approvals', label: 'Approvals', icon: 'ShieldCheck', section: 'WORKSPACES', prefetch: false },
+  { href: '/admin/audit', label: 'Audit Log', icon: 'History', section: 'WORKSPACES', prefetch: false },
+  { href: '/admin/security', label: 'Security & Backups', icon: 'ShieldCheck', section: 'WORKSPACES', prefetch: false },
+  { href: '/admin/health', label: 'System Health', icon: 'Gauge', section: 'WORKSPACES', prefetch: false },
+  { href: '/admin/growth', label: 'Growth Analytics', icon: 'BarChart3', section: 'WORKSPACES', prefetch: false },
+  { href: '/admin/fee-plans', label: 'Fee Plans', icon: 'CreditCard', section: 'WORKSPACES', prefetch: false },
+  { href: '/admin/reconcile', label: 'Bank Reconciliation', icon: 'Link2', section: 'WORKSPACES', prefetch: false },
+  { href: '/admin/payroll', label: 'Tutor Payroll', icon: 'Wallet', section: 'WORKSPACES', prefetch: false },
+  { href: '/admin/timetable', label: 'Timetable', icon: 'Calendar', section: 'WORKSPACES', prefetch: false },
+  { href: '/admin/marketing', label: 'Marketing Kit', icon: 'Megaphone', section: 'WORKSPACES', prefetch: false },
+  { href: '/admin/id-cards', label: 'ID Cards & Certificates', icon: 'FileText', section: 'WORKSPACES', prefetch: false },
 ]
 
 export default async function AdminLayout({
@@ -39,6 +58,7 @@ export default async function AdminLayout({
   if (!user || user.role !== 'admin') {
     redirect('/login')
   }
+  if (await adminNeedsMfa()) return <AdminMfaWall />
 
   const sidebar = <SidebarNav user={user} items={navItems} role="admin" />
 

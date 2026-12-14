@@ -5,6 +5,8 @@
  */
 import { isPaidLikePaymentStatus, isPendingPaymentStatus } from '@/lib/payment-status'
 import { MONTH_NAMES } from '@/lib/fee-format'
+import { getISTDateParts } from '@/lib/date-utils'
+import { lateFee, priceFee, type FeeBreakdown, type FeeSchedule } from '@/lib/fee-schedule'
 
 /** The columns a payment row must expose for dues maths. Any extra keys are carried through untouched. */
 export type DuesPaymentRow = {
@@ -39,6 +41,7 @@ export interface MonthDueState<P extends DuesPaymentRow = DuesPaymentRow> {
   paymentRecord: P | null
   canPay: boolean
   label: string
+  breakdown?: FeeBreakdown
 }
 
 export interface StudentDuesSummary<P extends DuesPaymentRow = DuesPaymentRow> {
@@ -88,17 +91,20 @@ export function computeStudentDues<P extends DuesPaymentRow>(
   payments: P[],
   targetYear: number,
   customFeePaise?: number,
-  feeStart?: { month: number; year: number } | null
+  feeStart?: { month: number; year: number } | null,
+  schedule?: FeeSchedule | null
 ): StudentDuesSummary<P> {
-  const now = new Date()
-  const currentYear = now.getFullYear()
-  const currentMonth = now.getMonth() + 1 // 1-based
+  const now = getISTDateParts()
+  const currentYear = now.year
+  const currentMonth = now.month
 
   // 1. Determine monthly tuition fee:
   // Use customFeePaise if provided, or find the most recent paid payment amount, or default to ₹1,000.
   const paidPayments = payments.filter((p) => isPaidLikePaymentStatus(p.status) && !isExemptPaymentRecord(p))
   const lastPaidRecord = paidPayments.length > 0 ? paidPayments[0] : null
-  const monthlyFeePaise = customFeePaise ?? (lastPaidRecord && amountOf(lastPaidRecord) !== 0 ? amountOf(lastPaidRecord) : DEFAULT_MONTHLY_FEE_PAISE)
+  const legacyFee = customFeePaise ?? (lastPaidRecord && amountOf(lastPaidRecord) !== 0 ? amountOf(lastPaidRecord) : DEFAULT_MONTHLY_FEE_PAISE)
+  const currentFee = schedule ? priceFee(schedule, currentYear, currentMonth, legacyFee) : null
+  const monthlyFeePaise = currentFee && currentFee.basePaise > 0 ? currentFee.basePaise - currentFee.discountPaise : legacyFee
 
   // 2. Parse join date / fee start
   let joinYear = targetYear
@@ -109,8 +115,9 @@ export function computeStudentDues<P extends DuesPaymentRow>(
   } else if (studentCreatedAt) {
     const d = new Date(studentCreatedAt)
     if (!Number.isNaN(d.getTime())) {
-      joinYear = d.getFullYear()
-      joinMonth = d.getMonth() + 1
+      const join = getISTDateParts(d)
+      joinYear = join.year
+      joinMonth = join.month
     }
   }
 
@@ -133,13 +140,53 @@ export function computeStudentDues<P extends DuesPaymentRow>(
     let amountPaise = monthlyFeePaise
     let canPay = true
     let label = `${monthName} ${targetYear}`
+    let breakdown: FeeBreakdown | undefined
 
     const isBeforeJoin = targetYear < joinYear || (targetYear === joinYear && m < joinMonth)
     const isPastMonth = targetYear < currentYear || (targetYear === currentYear && m < currentMonth)
     const isCurrentMonth = targetYear === currentYear && m === currentMonth
     const isFutureMonth = targetYear > currentYear || (targetYear === currentYear && m > currentMonth)
 
-    if (exemptRecord) {
+    const priced = schedule ? priceFee(schedule, targetYear, m, legacyFee) : null
+    if (schedule && priced && !exemptRecord && !priced.fallbackBase) {
+      const paid = records.filter(record => isPaidLikePaymentStatus(record.status) && !isExemptPaymentRecord(record))
+        .reduce((sum, record) => sum + amountOf(record), 0)
+      const submitted = records.filter(record => isPendingPaymentStatus(record.status) && !isExemptPaymentRecord(record)
+        && (truthy(record.transaction_id) || truthy(record.proof_url)))
+      const pending = submitted.reduce((sum, record) => sum + amountOf(record), 0)
+      const net = priced.basePaise - priced.discountPaise
+      if (net === 0 && paid === 0) {
+        status = priced.free ? 'exempt' : 'not_enrolled'
+        amountPaise = 0
+        canPay = false
+        label = `${monthName} (${priced.free ? 'No Fee' : 'Not Enrolled'})`
+      } else if (paid > 0 && paid >= net) {
+        status = 'paid'
+        amountPaise = paid
+        paymentRecord = paidRecord
+        canPay = false
+        label = `${monthName} (Paid)`
+      } else if (submitted.length > 0 && paid + pending >= net) {
+        status = 'verifying'
+        amountPaise = pending
+        paymentRecord = submitted[0]
+        canPay = false
+        label = `${monthName} (Verifying)`
+      } else if (isBeforeJoin && paid + pending === 0) {
+        status = 'not_enrolled'
+        amountPaise = 0
+        canPay = false
+        label = `${monthName} (Not Enrolled)`
+      } else {
+        status = isPastMonth ? 'overdue' : isCurrentMonth ? 'due' : 'upcoming'
+        const late = isFutureMonth ? 0 : lateFee(schedule, targetYear, m, net, now)
+        amountPaise = Math.max(0, net + late - paid - pending)
+        breakdown = { ...priced, lateFeePaise: late, alreadyPaidPaise: paid + pending }
+        canPay = amountPaise > 0
+        paymentRecord = pendingRecord
+        label = `${monthName} (${paid + pending > 0 ? 'Balance Due' : isPastMonth ? 'Past Due' : isCurrentMonth ? 'This Month' : 'Advance'})`
+      }
+    } else if (exemptRecord) {
       status = 'exempt'
       paymentRecord = exemptRecord
       amountPaise = 0
@@ -179,7 +226,14 @@ export function computeStudentDues<P extends DuesPaymentRow>(
       paymentRecord = pendingRecord
     }
 
-    months.push({ month: m, year: targetYear, monthName, shortMonthName, status, amountPaise, paymentRecord, canPay, label })
+    if (schedule && !breakdown && (status === 'overdue' || status === 'due')) {
+      const base = priced ?? priceFee(schedule, targetYear, m, legacyFee)
+      const net = base.basePaise - base.discountPaise
+      const late = lateFee(schedule, targetYear, m, net, now)
+      breakdown = { ...base, lateFeePaise: late }
+      amountPaise = net + late
+    }
+    months.push({ month: m, year: targetYear, monthName, shortMonthName, status, amountPaise, paymentRecord, canPay, label, ...(breakdown && { breakdown }) })
   }
 
   // 5. Compute aggregates

@@ -11,6 +11,8 @@ const navItems: NavItem[] = [
   { href: '/parent/calendar', label: 'Calendar', icon: 'CalendarDays', section: 'SCHEDULE & ATTENDANCE' },
   { href: '/parent/attendance', label: 'Attendance', icon: 'Calendar', section: 'SCHEDULE & ATTENDANCE' },
   { href: '/parent/payments', label: 'Payments', icon: 'CreditCard', section: 'FEES & PAYMENTS' },
+  { href: '/parent/insights', label: 'Progress Insights', icon: 'BarChart3', section: 'LEARNING & PROGRESS', prefetch: false },
+  { href: '/parent/rewards', label: 'Streaks & Rewards', icon: 'Award', section: 'LEARNING & PROGRESS', prefetch: false },
 ]
 
 export default async function ParentLayout({
