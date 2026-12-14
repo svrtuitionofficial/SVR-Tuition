@@ -74,9 +74,9 @@ class _DeleteAccountBody extends HookConsumerWidget {
                   TextSpan(
                     style: textStyleFor(TextVariant.caption, c, TextTone.destructive),
                     children: [
-                      const TextSpan(text: 'All your academic progress, homework submissions, marks, attendance records, and personal data linked to '),
+                      const TextSpan(text: 'Deleting the account for '),
                       TextSpan(text: userEmail, style: textStyleFor(TextVariant.label, c, TextTone.destructive)),
-                      const TextSpan(text: ' will be permanently erased.'),
+                      const TextSpan(text: ' is permanent. Payment and tax records may be retained.'),
                     ],
                   ),
                 ),

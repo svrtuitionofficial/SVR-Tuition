@@ -61,7 +61,7 @@ class DeleteAccountScreen extends HookConsumerWidget {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 spacing: Spacing.sm,
                 children: [
-                  titleRow(Icon(LucideIcons.trash2, size: 16, color: c.destructive), 'What will be permanently deleted:'),
+                  titleRow(Icon(LucideIcons.trash2, size: 16, color: c.destructive), 'Data covered by your deletion request'),
                   Bullet(icon: check(), child: 'Profile info (name, email, phone numbers, standard, DOB, address).'),
                   Bullet(icon: check(), child: 'Uploaded homework answers, test paper submissions, and avatars.'),
                   Bullet(icon: check(), child: 'In-app chat messages, announcements, and push notification tokens.'),
@@ -75,7 +75,7 @@ class DeleteAccountScreen extends HookConsumerWidget {
                 spacing: Spacing.sm,
                 children: [
                   titleRow(Icon(LucideIcons.triangleAlert, size: 16, color: amber), 'What is retained & Timeline:'),
-                  Bullet(icon: Padding(padding: const EdgeInsets.only(top: 3), child: Icon(LucideIcons.clock, size: 14, color: amber)), child: labelled('Timeline:', 'Account access and personal records are permanently erased upon confirmation.')),
+                  Bullet(icon: Padding(padding: const EdgeInsets.only(top: 3), child: Icon(LucideIcons.clock, size: 14, color: amber)), child: labelled('Timeline:', 'We show confirmation after the server confirms account deletion.')),
                   Bullet(icon: Padding(padding: const EdgeInsets.only(top: 3), child: Icon(LucideIcons.fileText, size: 14, color: amber)), child: labelled('Legal Compliance:', 'Payment receipts and tax records may be retained for statutory audit compliance.')),
                   Bullet(icon: Padding(padding: const EdgeInsets.only(top: 3), child: Icon(LucideIcons.shieldAlert, size: 14, color: c.destructive)), child: labelled('Irreversible:', 'Once deleted, your account and academic progress cannot be restored.')),
                 ],
@@ -98,9 +98,9 @@ class DeleteAccountScreen extends HookConsumerWidget {
                           const AppText('Account Deleted Successfully', variant: TextVariant.title, textAlign: TextAlign.center),
                           Text.rich(
                             TextSpan(children: [
-                              TextSpan(text: 'Your account and all associated personal data for ', style: textStyleFor(TextVariant.caption, c, TextTone.muted)),
+                              TextSpan(text: 'The account for ', style: textStyleFor(TextVariant.caption, c, TextTone.muted)),
                               TextSpan(text: deletedEmail.value, style: textStyleFor(TextVariant.label, c)),
-                              TextSpan(text: ' have been permanently deleted from our records.', style: textStyleFor(TextVariant.caption, c, TextTone.muted)),
+                              TextSpan(text: ' has been deleted. Retention exceptions above may apply.', style: textStyleFor(TextVariant.caption, c, TextTone.muted)),
                             ]),
                             textAlign: TextAlign.center,
                           ),
@@ -128,7 +128,7 @@ class DeleteAccountScreen extends HookConsumerWidget {
                     Text.rich(TextSpan(children: [
                       TextSpan(text: 'You are currently signed in as ', style: textStyleFor(TextVariant.small, c, TextTone.muted)),
                       TextSpan(text: email, style: textStyleFor(TextVariant.small, c)),
-                      TextSpan(text: '. Deleting your account will immediately revoke access and erase your student/parent/tutor profile.', style: textStyleFor(TextVariant.small, c, TextTone.muted)),
+                      TextSpan(text: '. This requests deletion of your account and profile.', style: textStyleFor(TextVariant.small, c, TextTone.muted)),
                     ])),
                     AppInput(label: 'Authenticated Account Email', value: email, enabled: false, keyboardType: TextInputType.emailAddress),
                     AppButton(

@@ -26,18 +26,37 @@ class ToastNotifier extends Notifier<List<ToastItem>> {
   int _counter = 0;
 
   @override
-  List<ToastItem> build() => const [];
+  List<ToastItem> build() {
+    ref.onDispose(_cancelTimers);
+    return const [];
+  }
+
+  final _timers = <int, Timer>{};
+
+  void _cancelTimers() {
+    for (final timer in _timers.values) {
+      timer.cancel();
+    }
+    _timers.clear();
+  }
 
   void show(ToastKind kind, String title, [String? description]) {
     final id = ++_counter;
+    if (state.length > 1) _timers.remove(state.first.id)?.cancel();
     final keep = state.length > 1 ? state.sublist(state.length - 1) : state;
     state = [...keep, ToastItem(id, kind, title, description)];
-    Timer(Duration(milliseconds: kind == ToastKind.error ? 5000 : 3500), () => dismiss(id));
+    _timers[id] = Timer(Duration(milliseconds: kind == ToastKind.error ? 5000 : 3500), () => dismiss(id));
   }
 
-  void dismiss(int id) => state = state.where((t) => t.id != id).toList();
+  void dismiss(int id) {
+    _timers.remove(id)?.cancel();
+    state = state.where((t) => t.id != id).toList();
+  }
 
-  void dismissAll() => state = const [];
+  void dismissAll() {
+    _cancelTimers();
+    state = const [];
+  }
 }
 
 final toastItemsProvider = NotifierProvider<ToastNotifier, List<ToastItem>>(ToastNotifier.new);

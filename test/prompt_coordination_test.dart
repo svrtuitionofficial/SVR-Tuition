@@ -55,6 +55,14 @@ void main() {
   });
 
   group('Toast coordination & dismissAll', () {
+    testWidgets('disposing a toast provider cancels delayed dismissal', (tester) async {
+      final container = ProviderContainer();
+      container.read(toastItemsProvider.notifier).show(ToastKind.info, 'Saved');
+      container.dispose();
+      await tester.pump(const Duration(seconds: 6));
+      expect(tester.takeException(), isNull);
+    });
+
     test('dismissAll empties the active toast items', () {
       final container = ProviderContainer();
       addTearDown(container.dispose);

@@ -67,4 +67,4 @@ Access: `ref.watch(perfProvider)` in widgets (live), `perfBudget` in plain Dart.
 ## 8. Platform floors
 
 - Android: minSdk 24 (Android 7), targets latest; Android Go phones land on `lite`. Predictive back and RTL enabled.
-- iOS: 13.0 (iPhone 6s / SE 1st gen and newer). iPhone 6 / 6 Plus end at iOS 12.5 and cannot run any current Flutter (or RN) build.
+- iOS: 15.0 minimum, as required by the app's Firebase plugins.

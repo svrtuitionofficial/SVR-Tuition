@@ -112,6 +112,18 @@ class AuthNotifier extends Notifier<AuthState> {
       _authSub = supabase.auth.onAuthStateChange.listen((data) async {
         final event = data.event;
         final s = data.session;
+        final previous = state.session?.user.id;
+        if (previous != null && previous != s?.user.id) {
+          clearMemoryCache();
+          invalidateMyBatches();
+          state = state.copyWith(clearProfile: true);
+          _profileLoadedFor = null;
+          await Future.wait([
+            Storage.removeByPrefix(StorageKeys.cachePrefix),
+            DiskCache.clear(),
+          ]);
+          if (!ref.mounted || supabase.auth.currentSession?.user.id != s?.user.id) return;
+        }
         state = state.copyWith(session: s, clearSession: s == null);
         // PKCE recovery exchange emits passwordRecovery instead of signedIn.
         if (event == AuthChangeEvent.signedIn) unawaited(flushErrorReports());
@@ -413,13 +425,19 @@ class AuthNotifier extends Notifier<AuthState> {
     try {
       final r = await api<Map<String, dynamic>?>('/api/account/delete', body: {'email': state.session?.user.email, 'userId': state.session?.user.id, 'reason': 'user_requested'});
       if (r?['error'] != null) return AuthResult(error: r!['error'].toString());
+      if (!deletionConfirmed(r)) {
+        return AuthResult(error: 'Account deletion could not be confirmed. Contact support before retrying.');
+      }
       await signOut();
-      return AuthResult(success: r?['message']?.toString() ?? 'Your account and personal records have been permanently deleted.');
+      return AuthResult(success: 'Account deletion confirmed. Retention exceptions may apply.');
     } catch (e) {
       return AuthResult(error: isNetworkError(e) ? networkMsg : errorMessage(e, 'Failed to delete account.'));
     }
   }
 }
+
+bool deletionConfirmed(Map<String, dynamic>? response) =>
+    response?['success'] == true && response?['error'] == null;
 
 final authProvider = NotifierProvider<AuthNotifier, AuthState>(AuthNotifier.new);
 
