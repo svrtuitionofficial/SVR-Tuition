@@ -2,7 +2,6 @@
 
 import { useState } from 'react'
 import type { ComponentProps } from 'react'
-import { useRouter } from 'next/navigation'
 import { LogOut, Loader2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { createClient } from '@/lib/supabase/client'
@@ -29,6 +28,7 @@ function clearSupabaseBrowserState() {
         localStorage.removeItem(key)
       }
     }
+    localStorage.removeItem('svr-last-route')
   } catch {
     // Storage can be unavailable in strict/private modes.
   }
@@ -41,6 +41,15 @@ function clearSupabaseBrowserState() {
   })
 }
 
+async function clearOfflinePages() {
+  try {
+    const keys = await window.caches.keys()
+    await Promise.all(keys.filter(key => key.startsWith('svr-pages-')).map(key => window.caches.delete(key)))
+  } catch {
+    // Cache Storage can be unavailable in strict/private modes.
+  }
+}
+
 export function SignOutButton({
   className,
   iconClassName,
@@ -50,7 +59,6 @@ export function SignOutButton({
   size = 'sm',
   onBeforeSignOut,
 }: SignOutButtonProps) {
-  const router = useRouter()
   const [signingOut, setSigningOut] = useState(false)
 
   async function handleSignOut() {
@@ -69,8 +77,8 @@ export function SignOutButton({
       // Local cookie cleanup below is the important part for quick UI exit.
     } finally {
       clearSupabaseBrowserState()
-      router.replace('/login')
-      router.refresh()
+      await clearOfflinePages()
+      window.location.replace('/login')
     }
   }
 

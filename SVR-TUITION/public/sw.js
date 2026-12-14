@@ -1,6 +1,6 @@
 /// <reference lib="webworker" />
 
-const SW_VERSION = 'v5';
+const SW_VERSION = 'v6';
 const SHELL_CACHE = `svr-shell-${SW_VERSION}`;
 const RUNTIME_CACHE = `svr-runtime-${SW_VERSION}`;
 const API_CACHE = `svr-api-${SW_VERSION}`;
@@ -8,7 +8,6 @@ const NAVIGATION_CACHE = `svr-pages-${SW_VERSION}`;
 const ALL_CACHES = [SHELL_CACHE, RUNTIME_CACHE, API_CACHE, NAVIGATION_CACHE];
 
 const OFFLINE_FALLBACK_URL = '/offline';
-const LAST_NAVIGATION_URL = '/__svr-last-navigation';
 const API_CACHE_OPT_IN_HEADER = 'x-sw-cache';
 const API_CACHE_OPT_IN_VALUE = 'public-swr';
 
@@ -98,62 +97,21 @@ async function rememberNavigation(cache, request, response) {
 
   const requestUrl = new URL(request.url);
   const responseUrl = new URL(response.url || request.url);
-  if (!isCacheableNavigation(requestUrl) && !isCacheableNavigation(responseUrl)) {
+  if (!isCacheableNavigation(requestUrl) || response.redirected || responseUrl.href !== requestUrl.href) {
     return;
   }
 
   await cache.put(request, response.clone());
   await cache.put(getNavigationCacheKey(requestUrl), response.clone());
-  await cache.put(LAST_NAVIGATION_URL, new Response(getNavigationCacheKey(requestUrl), {
-    headers: { 'Content-Type': 'text/plain' },
-  }));
-}
-
-async function getLastCachedNavigation(cache) {
-  const lastRouteResponse = await cache.match(LAST_NAVIGATION_URL);
-  if (lastRouteResponse) {
-    const lastRouteUrl = await lastRouteResponse.text().catch(() => '');
-    if (lastRouteUrl) {
-      const cached = await cache.match(lastRouteUrl);
-      if (cached) {
-        return cached;
-      }
-    }
-  }
-
-  const requests = await cache.keys();
-  for (let index = requests.length - 1; index >= 0; index -= 1) {
-    const cachedRequest = requests[index];
-    const url = new URL(cachedRequest.url);
-    if (isCacheableNavigation(url)) {
-      const cached = await cache.match(cachedRequest);
-      if (cached) {
-        return cached;
-      }
-    }
-  }
-
-  return null;
 }
 
 async function getOfflineNavigationFallback(request) {
-  const navigationCache = await caches.open(NAVIGATION_CACHE);
-  const cachedResponse =
-    await navigationCache.match(request, { ignoreSearch: true }) ||
-    await navigationCache.match(getNavigationCacheKey(new URL(request.url)));
-
-  if (cachedResponse) {
-    return cachedResponse;
-  }
-
-  const lastCachedNavigation = await getLastCachedNavigation(navigationCache);
-  if (lastCachedNavigation) {
-    return lastCachedNavigation;
-  }
-
-  const shellFallback = await caches.match('/');
-  if (shellFallback) {
-    return shellFallback;
+  const url = new URL(request.url);
+  if (isCacheableNavigation(url)) {
+    const navigationCache = await caches.open(NAVIGATION_CACHE);
+    const cachedResponse = await navigationCache.match(request) ||
+      await navigationCache.match(getNavigationCacheKey(url));
+    if (cachedResponse) return cachedResponse;
   }
 
   const offlineFallback = await caches.match(OFFLINE_FALLBACK_URL);
@@ -270,67 +228,20 @@ async function staleWhileRevalidateApi(event, request) {
   });
 }
 
-async function staleWhileRevalidateNavigation(event, request) {
-  const cache = await caches.open(NAVIGATION_CACHE);
-  const cachedResponse =
-    await cache.match(request, { ignoreSearch: true }) ||
-    await cache.match(getNavigationCacheKey(new URL(request.url)));
-
-  const networkPromise = (async () => {
-    let response = null;
-
-    if (event.preloadResponse) {
-      try {
-        response = await event.preloadResponse;
-      } catch (error) {
-        console.warn('SW: navigation preload failed', error);
-      }
-    }
-
-    if (!response) {
-      response = await fetch(request);
-    }
-
-    await rememberNavigation(cache, request, response);
-
-    return response;
-  })().catch(() => null);
-
-  if (cachedResponse) {
-    event.waitUntil(networkPromise);
-    return cachedResponse;
-  }
-
-  const networkResponse = await networkPromise;
-  if (networkResponse) {
-    return networkResponse;
-  }
-
-  return getOfflineNavigationFallback(request);
-}
-
 async function networkFirstNavigation(event, request) {
+  const cache = isCacheableNavigation(new URL(request.url))
+    ? await caches.open(NAVIGATION_CACHE).catch(() => null)
+    : null;
+  let response;
   try {
-    if (event.preloadResponse) {
-      const preloadResponse = await event.preloadResponse;
-      if (preloadResponse) {
-        if (isCacheableNavigation(new URL(request.url))) {
-          const cache = await caches.open(NAVIGATION_CACHE);
-          await rememberNavigation(cache, request, preloadResponse.clone());
-        }
-        return preloadResponse;
-      }
-    }
-
-    const response = await fetch(request);
-    if (isCacheableNavigation(new URL(request.url))) {
-      const cache = await caches.open(NAVIGATION_CACHE);
-      await rememberNavigation(cache, request, response.clone());
-    }
-    return response;
+    const preloadResponse = await event.preloadResponse?.catch(() => null);
+    response = preloadResponse || await fetch(request);
   } catch (error) {
     return getOfflineNavigationFallback(request);
   }
+
+  if (cache) await rememberNavigation(cache, request, response).catch(() => {});
+  return response;
 }
 
 // Install event - cache static assets
@@ -395,8 +306,8 @@ self.addEventListener('message', (event) => {
             credentials: 'include',
             headers: { Accept: 'text/html' },
           });
-          const response = await fetch(request);
           const cache = await caches.open(NAVIGATION_CACHE);
+          const response = await fetch(request);
           await rememberNavigation(cache, request, response);
         } catch (error) {
           console.warn('SW: failed to cache current route', routeUrl.pathname, error);
@@ -432,11 +343,6 @@ self.addEventListener('fetch', (event) => {
   }
 
   if (request.mode !== 'navigate') {
-    return;
-  }
-
-  if (isCacheableNavigation(url)) {
-    event.respondWith(staleWhileRevalidateNavigation(event, request));
     return;
   }
 

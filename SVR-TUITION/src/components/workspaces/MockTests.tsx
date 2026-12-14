@@ -4,14 +4,14 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { createClient } from '@/lib/supabase/client'
 import type { Paper } from '@/lib/ai/paper'
+import { readMockAnswers } from '@/lib/mock-answers'
 import { parseBankQuestion } from '@/lib/quiz-bank'
 import { batches, dateTime, Field, fieldClass, formClass, Panel, Picker, read, ResourceStatus, roster, rowClass, Status, useAction, useResource, userId, Workspace } from './shared'
 
 type Question = { prompt: string; options: string[]; correctIndex?: number; explanation?: string; points?: number; chapter_id?: string }
-type Answers = Record<string, number>
 type Test = { id: string; batch_id: string; batch_name: string; title: string; description: string | null; duration_minutes: number; question_count: number; opens_at: string | null; closes_at: string | null; started_at?: string; submitted_at?: string; score?: number; max_score: number; assigned?: number; submitted?: number }
-type Attempt = { title: string; deadline_at: string; server_now: string; started_at: string; submitted_at: string | null; answers: Answers; questions: Question[]; order: number[] }
-type Result = { title: string; student_name: string; score: number; max_score: number; correct: number; wrong: number; unattempted: number; key_visible: boolean; answers: Answers; order: number[]; questions: Question[]; scores: number[] }
+type Attempt = { title: string; deadline_at: string; server_now: string; started_at: string; submitted_at: string | null; answers: unknown; questions: Question[]; order: number[] }
+type Result = { title: string; student_name: string; score: number; max_score: number; correct: number; wrong: number; unattempted: number; key_visible: boolean; answers: unknown; order: number[]; questions: Question[]; scores: number[] }
 type Section = { title: string; count: number }
 type Edit = Test & { questions: Question[]; sections: Section[] | null; negative_marking: number; shuffle: boolean; locked: boolean; student_ids: string[] | null }
 
@@ -80,8 +80,8 @@ export function MockTests({ role }: { role: 'student' | 'tutor' }) {
 
 function TimedAttempt({ attempt, onDone }: { attempt: { key: string; id: string; data: Attempt }; onDone: () => void }) {
   const { data, id, key } = attempt
-  const [answers, setAnswers] = useState<Answers>(() => {
-    try { return JSON.parse(localStorage.getItem(key) || 'null') ?? data.answers ?? {} } catch { return data.answers ?? {} }
+  const [answers, setAnswers] = useState(() => {
+    try { return readMockAnswers(JSON.parse(localStorage.getItem(key) || 'null') ?? data.answers) } catch { return readMockAnswers(data.answers) }
   })
   const [index, setIndex] = useState(0)
   const [offset] = useState(() => Date.parse(data.server_now) - Date.now())
@@ -148,9 +148,7 @@ function TimedAttempt({ attempt, onDone }: { attempt: { key: string; id: string;
   const questionIndex = data.order[index]
   const question = data.questions[questionIndex]
   function choose(option?: number) {
-    const next = { ...answers }
-    if (option === undefined) delete next[questionIndex]
-    else next[questionIndex] = option
+    const next = { ...answers, [questionIndex]: { ...answers[questionIndex], choice: option ?? null } }
     try { localStorage.setItem(key, JSON.stringify(next)) } catch { /* storage unavailable */ }
     setAnswers(next)
   }
@@ -158,19 +156,19 @@ function TimedAttempt({ attempt, onDone }: { attempt: { key: string; id: string;
   return <Panel title={data.title}>
     <div className="flex flex-wrap items-center justify-between gap-2">
       <p className="tabular-nums" aria-label="Time remaining">{Math.floor(remaining / 60)}:{String(remaining % 60).padStart(2, '0')} remaining</p>
-      <p>{Object.keys(answers).length} of {data.order.length} answered</p>
+      <p>{data.order.filter(questionId => answers[questionId]?.choice != null).length} of {data.order.length} answered</p>
     </div>
     <Status message={action.message || (syncError ? 'Answers could not sync. The app will retry when connectivity returns.' : '')} error={action.failed || syncError} />
     {question && <fieldset disabled={remaining === 0 || action.busy} className="space-y-2">
       <legend className="mb-2 whitespace-pre-wrap font-semibold">{index + 1}. {question.prompt}</legend>
       {question.options.map((option, position) => <label className={`${rowClass} rounded-xl border p-3`} key={position}>
-        <input type="radio" name="answer" checked={answers[questionIndex] === position} onChange={() => choose(position)} /> {option}
+        <input type="radio" name="answer" checked={answers[questionIndex]?.choice === position} onChange={() => choose(position)} /> {option}
       </label>)}
       <Button type="button" variant="ghost" onClick={() => choose()}>Clear answer</Button>
     </fieldset>}
     <div className={rowClass}>{data.order.map((questionId, position) => <Button key={questionId} size="sm"
       aria-label={`Question ${position + 1}`} aria-current={position === index}
-      variant={position === index ? 'default' : answers[questionId] === undefined ? 'outline' : 'secondary'}
+      variant={position === index ? 'default' : answers[questionId]?.choice == null ? 'outline' : 'secondary'}
       onClick={() => setIndex(position)}>{position + 1}</Button>)}</div>
     <div className={rowClass}>
       <Button variant="outline" disabled={!index} onClick={() => setIndex(index - 1)}>Previous</Button>
@@ -184,6 +182,7 @@ function MockResult({ id, student }: { id: string; student?: string }) {
   const resource = useResource(useCallback(() => read<Result>(db().rpc('mock_result', { p_quiz_id: id, p_student_id: student ?? null })), [id, student]))
   const result = resource.value
   if (!result) return <ResourceStatus resource={resource} />
+  const answers = readMockAnswers(result.answers)
   return <>
     <Panel title={result.title}>
       <p>{result.student_name} · <strong>{result.score}/{result.max_score}</strong></p>
@@ -194,9 +193,9 @@ function MockResult({ id, student }: { id: string; student?: string }) {
     {result.order.map((questionIndex, position) => {
       const question = result.questions[questionIndex]
       if (!question) return null
-      const chosen = result.answers[questionIndex]
+      const chosen = answers[questionIndex]?.choice
       return <Panel key={questionIndex} title={`${position + 1}. ${question.prompt}`}>
-        <p>Your answer: {question.options[chosen] ?? 'Unanswered'}</p>
+        <p>Your answer: {chosen != null ? question.options[chosen] ?? 'Unanswered' : 'Unanswered'}</p>
         {result.key_visible && question.correctIndex !== undefined && <p>Correct answer: {question.options[question.correctIndex]}</p>}
         {result.key_visible && question.explanation && <p>{question.explanation}</p>}
       </Panel>
