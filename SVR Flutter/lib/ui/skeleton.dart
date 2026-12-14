@@ -27,18 +27,23 @@ class Skeleton extends HookConsumerWidget {
     }, [controller, static]);
     final curved = useMemoized(() => CurvedAnimation(parent: controller, curve: Curves.easeInOut), [controller]);
     useEffect(() => curved.dispose, [curved]);
-    final block = Container(
-      width: width ?? (widthFactor == null ? double.infinity : null),
-      height: height,
-      decoration: BoxDecoration(color: c.muted, borderRadius: BorderRadius.circular(radius)),
-    );
-    // AnimatedBuilder + child: a SkeletonList(6 × 3 lines) is 18 tickers; only the Opacity rebuilds per tick,
-    // not 18 Containers and their theme lookups.
-    final box = static
-        ? Opacity(opacity: 0.45, child: block)
-        : AnimatedBuilder(animation: curved, child: block, builder: (_, child) => Opacity(opacity: 0.45 + 0.45 * curved.value, child: child));
+    // A solid block: fading its colour's alpha looks the same as an Opacity wrapper without the offscreen
+    // saveLayer per block per frame (SkeletonAttendance has ~25 blocks pulsing at once).
+    Widget block(double alpha) => Container(
+          width: width ?? (widthFactor == null ? double.infinity : null),
+          height: height,
+          decoration: BoxDecoration(color: c.muted.withValues(alpha: c.muted.a * alpha), borderRadius: BorderRadius.circular(radius)),
+        );
+    final box = static ? block(0.45) : AnimatedBuilder(animation: curved, builder: (_, _) => block(0.45 + 0.45 * curved.value));
     if (widthFactor == null) return box;
-    return Align(alignment: Alignment.centerLeft, child: FractionallySizedBox(widthFactor: widthFactor, child: box));
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (!constraints.hasBoundedWidth) {
+          return Align(alignment: Alignment.centerLeft, child: SizedBox(width: 140, child: box));
+        }
+        return Align(alignment: Alignment.centerLeft, child: FractionallySizedBox(widthFactor: widthFactor, child: box));
+      },
+    );
   }
 }
 
@@ -217,7 +222,7 @@ class SkeletonPayments extends StatelessWidget {
                 children: [
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [Skeleton(widthFactor: 0.45, height: 18), Skeleton(width: 70, height: 22, radius: Radii.full)],
+                    children: [Expanded(child: Skeleton(widthFactor: 0.45, height: 18)), SizedBox(width: Spacing.sm), Skeleton(width: 70, height: 22, radius: Radii.full)],
                   ),
                   Skeleton(widthFactor: 0.35, height: 14),
                   Skeleton(widthFactor: 0.6, height: 14),

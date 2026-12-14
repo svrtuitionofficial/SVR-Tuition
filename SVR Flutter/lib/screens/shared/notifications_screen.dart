@@ -246,7 +246,7 @@ class NotificationsScreen extends HookConsumerWidget {
       haptics.successPattern();
       try {
         await Future.wait([
-          supabase.from('notifications').update({'read': true}).eq('user_id', uid).eq('read', false),
+          supabase.from('notifications').update({'read': true, 'is_read': true}).eq('user_id', uid),
           supabase.from('messages').update({'is_read': true}).eq('receiver_id', uid).eq('is_read', false),
         ]);
         toast.success('All notifications marked as read');
@@ -262,7 +262,7 @@ class NotificationsScreen extends HookConsumerWidget {
       final write = switch (item.source) {
         // Un-reading a chat message would revoke the sender's blue tick, so messages only go one way.
         NotificationSource.message when read => supabase.from('messages').update({'is_read': true}).eq('id', item.rowId).eq('receiver_id', uid),
-        NotificationSource.stored => supabase.from('notifications').update({'read': read}).eq('id', item.rowId).eq('user_id', uid),
+        NotificationSource.stored => supabase.from('notifications').update({'read': read, 'is_read': read}).eq('id', item.rowId).eq('user_id', uid),
         _ => null,
       };
       if (write == null) return;
@@ -299,19 +299,22 @@ class NotificationsScreen extends HookConsumerWidget {
     }
 
     // The undo snackbar belongs to this screen: leaving it must not strand an Undo that targets disposed state.
+    final messenger = ScaffoldMessenger.maybeOf(context);
     useEffect(() {
-      final messenger = ScaffoldMessenger.maybeOf(context);
       return () => messenger?.hideCurrentSnackBar();
-    }, const []);
+    }, [messenger]);
 
     void open(NotificationItem item) {
       haptics.lightClick();
       if (item.isUnread) setRead(item, true);
-      if (roleTarget(item.link, role) != null) {
-        openWebPath(ref, item.link);
-      } else {
-        showDetail(context, item, toggleFor(item), () => dismiss(item));
+      final link = item.link;
+      if (link != null && link.isNotEmpty && roleTarget(link, role) != null) {
+        try {
+          openWebPath(ref, link);
+          return;
+        } catch (_) {}
       }
+      showDetail(context, item, toggleFor(item), () => dismiss(item));
     }
 
     final hpad = math.max(layout.gutter, (layout.width - (layout.contentMaxWidth ?? layout.width)) / 2);

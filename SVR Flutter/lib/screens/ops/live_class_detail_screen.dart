@@ -219,7 +219,7 @@ class LiveClassDetailScreen extends HookConsumerWidget {
                     left: Icon(LucideIcons.image, size: 18, color: c.primary),
                     onTap: () async {
                       try {
-                        await openFile(await resolveStoredFileUrl('${m['file_url']}'));
+                        await openFile('${m['file_url']}');
                       } catch (e) {
                         toast.error('Could not open', errorMessage(e));
                       }

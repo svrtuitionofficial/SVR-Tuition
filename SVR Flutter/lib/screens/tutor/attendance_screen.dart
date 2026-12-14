@@ -688,13 +688,13 @@ class TutorAttendanceScreen extends HookConsumerWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: Spacing.md,
         children: [
-          if (holiday.data != null)
+          if (holiday.data case final h?)
             AppCard(
               color: isDark ? c.card : Palette.amber[50],
               borderColor: Palette.amber[300],
               child: Row(spacing: Spacing.md, children: [
                 Icon(LucideIcons.partyPopper, size: 22, color: Palette.amber[700]),
-                Expanded(child: AppText('Holiday: ${holiday.data!.name}. No class is expected today.', variant: TextVariant.label)),
+                Expanded(child: AppText('Holiday: ${h.name}. No class is expected today.', variant: TextVariant.label)),
               ]),
             ),
           // Decorative intro; on a ~280 dp landscape body it would fill the screen before any control shows.

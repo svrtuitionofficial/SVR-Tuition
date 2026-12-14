@@ -420,7 +420,12 @@ class _PracticeSheet extends HookConsumerWidget {
     final safeTitle = title.length > 90 ? '${title.substring(0, 87)}…' : title;
 
     Future<void> send() async {
-      final picked = (List.of(snap.data!)..shuffle(Random())).take(n).toList();
+      final poolData = snap.data;
+      if (poolData == null || poolData.isEmpty) {
+        toast.error('No practice questions available');
+        return;
+      }
+      final picked = (List.of(poolData)..shuffle(Random())).take(n).toList();
       final ok = await confirm(
         context,
         'Send a $n-question practice quiz ($minutes min) to ${students.length} student${students.length == 1 ? '' : 's'}? They get a notification now.',

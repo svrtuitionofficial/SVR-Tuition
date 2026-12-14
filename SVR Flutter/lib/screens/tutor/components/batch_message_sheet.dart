@@ -107,7 +107,7 @@ class _BatchMessageBody extends HookConsumerWidget {
           return;
         }
         haptics.successPattern();
-        final details = data?['details'] is Map ? data!['details'] as Map : const {};
+        final details = (data?['details'] as Map?) ?? const {};
         final messaged = (data?['messages'] as num?) ?? (details['active'] as num?);
         final pushed = (data?['pushed'] as num?) ?? (details['sent'] as num?);
         if (context.mounted) {

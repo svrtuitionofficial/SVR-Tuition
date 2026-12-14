@@ -2,6 +2,8 @@
 /// granted → true · askable → system prompt · blocked ("Don't ask again") → alert with "Open Settings".
 library;
 
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
 
@@ -22,6 +24,8 @@ const _copy = <PermissionKind, ({String title, String body})>{
 bool _granted(PermissionStatus s) => s.isGranted || s.isLimited || s.isProvisional;
 
 Future<bool> ensurePermission(BuildContext context, PermissionKind kind) async {
+  // On Android, the system photo picker needs no runtime permissions
+  if (Platform.isAndroid && kind == PermissionKind.photos) return true;
   final permission = _permission[kind]!;
   var p = await permission.status;
   if (_granted(p)) return true;

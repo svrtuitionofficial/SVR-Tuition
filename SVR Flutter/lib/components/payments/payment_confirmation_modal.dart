@@ -316,6 +316,7 @@ class PaymentConfirmationModal extends HookConsumerWidget {
     }
 
     Future<void> onConfirmPayment() async {
+      if (saving.value || uploadingProof.value || submitted.value != null) return;
       final txn = transactionId.text.replaceAll(RegExp(r'\s'), '');
       final hasProof = proofUrl.value?.isNotEmpty == true;
       if (txn.isNotEmpty && !isValidUtr(txn)) {

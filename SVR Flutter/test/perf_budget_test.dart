@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:svr_tuition/lib/device_profile.dart';
@@ -56,19 +57,45 @@ void main() {
         child: MaterialApp(home: child),
       );
 
-  Finder opacityAbove(String text) => find.ancestor(of: find.text(text), matching: find.byType(Opacity));
+  // MaterialApp/route chrome has OpacityLayers of its own: count Reveal's relative to a bare child.
+  late int baseLayers;
+  int opacityLayers(WidgetTester tester) => tester.layers.whereType<OpacityLayer>().length - baseLayers;
+  Future<void> measureBase(WidgetTester tester, DeviceProfile p) async {
+    await tester.pumpWidget(host(p, const Text('hi')));
+    baseLayers = tester.layers.whereType<OpacityLayer>().length;
+    await tester.pumpWidget(const SizedBox()); // unmount: MaterialApp would keep the old home route
+  }
 
   testWidgets('Reveal renders its child immediately when motionScale == 0', (tester) async {
-    await tester.pumpWidget(host(_profile(DeviceTier.high, reduce: true), const Reveal(child: Text('hi'))));
+    final p = _profile(DeviceTier.high, reduce: true);
+    await measureBase(tester, p);
+    await tester.pumpWidget(host(p, const Reveal(child: Text('hi'))));
     // First frame, no time advanced: the child is already at its end state with no fade layer.
     expect(find.text('hi'), findsOneWidget);
-    expect(opacityAbove('hi'), findsNothing);
+    expect(opacityLayers(tester), 0);
   });
 
-  testWidgets('Reveal fades in when motion is on', (tester) async {
-    await tester.pumpWidget(host(_profile(DeviceTier.high), const Reveal(child: Text('hi'))));
-    expect(tester.widget<Opacity>(opacityAbove('hi')).opacity, 0);
+  testWidgets('Reveal fades in, then drops its layer without rebuilding the child', (tester) async {
+    await measureBase(tester, _profile(DeviceTier.high));
+    var builds = 0;
+    await tester.pumpWidget(host(
+      _profile(DeviceTier.high),
+      Reveal(
+        child: Builder(builder: (context) {
+          MediaQuery.sizeOf(context); // an inherited dependency, like every Text/theme reader
+          builds++;
+          return const Text('hi');
+        }),
+      ),
+    ));
+    // Delay timer fires, then the ticker's first frame is t=0 (alpha 0 paints nothing): step into the fade.
+    for (var i = 0; i < 4; i++) {
+      await tester.pump(const Duration(milliseconds: 30));
+    }
+    expect(opacityLayers(tester), 1);
     await tester.pumpAndSettle();
-    expect(opacityAbove('hi'), findsNothing);
+    expect(opacityLayers(tester), 0);
+    // A GlobalKey re-parent at the end re-ran didChangeDependencies down the whole subtree.
+    expect(builds, 1);
   });
 }

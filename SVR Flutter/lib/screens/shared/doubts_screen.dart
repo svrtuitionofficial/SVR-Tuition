@@ -138,7 +138,7 @@ class DoubtsScreen extends HookConsumerWidget {
         context,
         title: 'Ask a Doubt',
         subtitle: 'Your tutor gets notified instantly',
-        builder: (_) => _AskDoubtSheet(uid: uid, profile: profile, myBatches: data!.myBatches, first: first, faqs: faqState.data ?? const [], onSent: state.refetch),
+        builder: (_) => _AskDoubtSheet(uid: uid, profile: profile, myBatches: data?.myBatches ?? const [], first: first, faqs: faqState.data ?? const [], onSent: state.refetch),
       );
     }
 
@@ -168,7 +168,8 @@ class DoubtsScreen extends HookConsumerWidget {
               () {
                 final st = doubtStatus(d);
                 final who = !isStudent ? ' · ${data?.names[d.studentId] ?? 'Student'}' : '';
-                final batch = data?.batches[d.batchId] != null ? ' · ${data!.batches[d.batchId]}' : '';
+                final batchName = data?.batches[d.batchId];
+                final batch = batchName != null ? ' · $batchName' : '';
                 return RepaintBoundary(
                   key: ValueKey(d.id),
                   child: Tap(
@@ -324,7 +325,7 @@ class _AskDoubtSheet extends HookConsumerWidget {
       }
       saving.value = true;
       try {
-        final upload = file.value != null ? await uploadFile(file.value!, UploadEntityType.chatAttachment, subPath: 'doubts/$uid') : null;
+        final upload = file.value != null ? await uploadFile(file.value!, UploadEntityType.doubtAttachment, subPath: 'doubts/$uid') : null;
         await supabase.from('doubts').insert({
           'student_id': uid,
           'batch_id': batchId.value,

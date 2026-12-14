@@ -339,7 +339,7 @@ class MenuSheet extends HookConsumerWidget {
                         children: [
                           Flexible(
                             child: AppText(
-                              _capitalize(profile?.fullName?.trim().isNotEmpty == true ? profile!.fullName! : 'Account'),
+                              _capitalize((profile?.fullName?.trim().isNotEmpty == true ? profile?.fullName?.trim() : null) ?? 'Account'),
                               variant: TextVariant.subheading,
                               fontWeight: FontWeight.w700,
                               maxLines: 1,
@@ -352,7 +352,7 @@ class MenuSheet extends HookConsumerWidget {
                           ),
                         ],
                       ),
-                      AppText(profile?.email.isNotEmpty == true ? profile!.email : 'Logged in user', variant: TextVariant.caption, tone: TextTone.muted, maxLines: 1),
+                      AppText((profile?.email.isNotEmpty == true ? profile?.email : null) ?? 'Logged in user', variant: TextVariant.caption, tone: TextTone.muted, maxLines: 1),
                     ],
                   ),
                 ),

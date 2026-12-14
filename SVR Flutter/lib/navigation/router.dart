@@ -389,7 +389,7 @@ void openWebPath(WidgetRef ref, String? path) {
     final ctx = rootNavigatorKey.currentContext;
     if (ctx == null) return;
     // Tab paths switch the shell branch (RN `navigate(RoleTabs, {screen})`); everything else stacks on top.
-    final isTab = roleTabs[role]!.any((t) => t.path == Uri.parse(target).path);
+    final isTab = (roleTabs[role] ?? const []).any((t) => t.path == Uri.parse(target).path);
     isTab ? ctx.go(target) : ctx.push(target);
   } else {
     ref.read(pendingPathProvider.notifier).set(p);

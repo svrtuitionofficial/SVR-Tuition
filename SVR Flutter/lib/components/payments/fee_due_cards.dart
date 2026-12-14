@@ -45,114 +45,149 @@ class FeeDueCards extends ConsumerWidget {
     final total = unpaid.fold<int>(0, (s, m) => s + m.amountPaise);
     final hairline = 1 / MediaQuery.devicePixelRatioOf(context);
 
-    Widget money(String text, {Color? color, double size = 13, FontWeight weight = FontWeight.w600}) =>
+    Widget money(String text, {Color? color, double size = 14, FontWeight weight = FontWeight.w700}) =>
         Text(text, maxLines: 1, style: TextStyle(fontSize: size, fontWeight: weight, color: color ?? c.foreground, fontFeatures: const [FontFeature.tabularFigures()]));
 
-    Widget line(String label, String amount, {Color? color}) => Row(
-          spacing: Spacing.sm,
-          children: [
-            Expanded(child: AppText(label, variant: TextVariant.small, tone: TextTone.muted, maxLines: 2)),
-            money(amount, color: color),
-          ],
-        );
-
-    Widget monthCard(MonthDueState m) {
-      final b = m.breakdown;
-      final overdue = m.status == MonthStatus.overdue;
-      final tone = overdue ? Palette.rose[600]! : Palette.indigo[600]!;
-      final part = (b?.alreadyPaidPaise ?? 0) > 0;
-      return AppCard(
-        key: ValueKey('due-${m.year}-${m.month}'),
-        borderColor: tone.withValues(alpha: isDark ? 0.4 : 0.25),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          spacing: Spacing.sm,
-          children: [
-            Wrap(
-              alignment: WrapAlignment.spaceBetween,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              spacing: Spacing.sm,
-              runSpacing: Spacing.xs,
-              children: [
-                AppText('${m.monthName} ${m.year}', variant: TextVariant.subheading, fontWeight: FontWeight.w800, maxLines: 1),
-                AppBadge(
-                  label: part ? 'Balance due' : (overdue ? 'Overdue' : 'Due this month'),
-                  tone: overdue ? BadgeTone.destructive : BadgeTone.info,
-                ),
-              ],
-            ),
-            if (b != null && b.hasDetail) ...[
-              line('Monthly fee', formatRupees(b.basePaise)),
-              if (b.discountPaise > 0) line(b.discountLabel ?? 'Discount', '− ${formatRupees(b.discountPaise)}', color: Palette.emerald[600]),
-              if (b.lateFeePaise > 0) line('Late fee', '+ ${formatRupees(b.lateFeePaise)}', color: Palette.rose[600]),
-              if (b.alreadyPaidPaise > 0) line('Already paid', '− ${formatRupees(b.alreadyPaidPaise)}', color: Palette.emerald[600]),
-              Container(height: hairline, color: c.border),
-            ],
-            Row(
-              spacing: Spacing.sm,
-              children: [
-                const Expanded(child: AppText('To pay', variant: TextVariant.label, fontWeight: FontWeight.w700)),
-                money(formatRupees(m.amountPaise), size: 18, weight: FontWeight.w900, color: tone),
-              ],
-            ),
-            AppButton(
-              title: 'Pay ${formatRupees(m.amountPaise)} via UPI',
-              onPressed: () => onPayMonth(m),
-              fullWidth: true,
-              color: tone,
-              borderRadius: BorderRadius.circular(Radii.full),
-              icon: const Icon(LucideIcons.zap, size: 15, color: Palette.white),
-            ),
-          ],
-        ),
-      );
-    }
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: Spacing.sm,
-      children: [
-        SectionHeader(title: 'Fees due', subtitle: unpaid.length == 1 ? '1 month to pay' : '${unpaid.length} months to pay'),
-        if (unpaid.length > 1)
-          AppCard(
-            color: isDark ? const Color.fromRGBO(16, 185, 129, 0.08) : Palette.emerald[50],
-            borderColor: isDark ? const Color.fromRGBO(16, 185, 129, 0.35) : Palette.emerald[200],
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: Spacing.sm,
-              children: [
-                Row(
-                  spacing: Spacing.sm,
-                  children: [
-                    Icon(LucideIcons.layers, size: 18, color: Palette.emerald[700]),
-                    const Expanded(child: AppText('Pay all dues in one go', variant: TextVariant.label, fontWeight: FontWeight.w800, maxLines: 2)),
-                    money(formatRupees(total), size: 18, weight: FontWeight.w900, color: Palette.emerald[700]),
-                  ],
-                ),
-                AppText(dueDetail(unpaid) ?? '', variant: TextVariant.small, tone: TextTone.muted, maxLines: 3),
-                AppButton(
-                  title: 'Pay ${formatRupees(total)} via UPI',
-                  onPressed: onPayAll,
-                  fullWidth: true,
-                  color: Palette.emerald[600],
-                  borderRadius: BorderRadius.circular(Radii.full),
-                  icon: const Icon(LucideIcons.zap, size: 15, color: Palette.white),
-                ),
-              ],
-            ),
-          ),
-        for (final m in unpaid.take(_maxCards)) monthCard(m),
-        if (unpaid.length > _maxCards)
-          AppText('+ ${unpaid.length - _maxCards} more months. Use "Pay all dues" to clear them together.', variant: TextVariant.caption, tone: TextTone.muted),
-        if (rulesText != null)
+    return AppCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
           Row(
-            spacing: 6,
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              Icon(LucideIcons.info, size: 13, color: c.mutedForeground),
-              Expanded(child: AppText(rulesText!, variant: TextVariant.caption, tone: TextTone.muted, maxLines: 3)),
+              const Expanded(
+                child: AppText('Pending Dues', variant: TextVariant.subheading, fontWeight: FontWeight.w800, maxLines: 1),
+              ),
+              const SizedBox(width: Spacing.sm),
+              AppBadge(
+                label: '${unpaid.length} ${unpaid.length == 1 ? 'Month' : 'Months'}',
+                tone: BadgeTone.neutral,
+              ),
             ],
           ),
-      ],
+          const SizedBox(height: Spacing.md),
+
+          // "Pay all dues in one go" settlement banner
+          if (unpaid.length > 1) ...[
+            Container(
+              padding: const EdgeInsets.all(Spacing.md),
+              decoration: BoxDecoration(
+                color: isDark ? const Color(0xff141c2b) : Palette.slate[50],
+                borderRadius: BorderRadius.circular(Radii.lg),
+                border: Border.all(color: c.border.withValues(alpha: 0.6)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const AppText('Pay all dues in one go', variant: TextVariant.label, fontWeight: FontWeight.w800, maxLines: 1),
+                            AppText('${unpaid.length} months combined · Single UPI reference', variant: TextVariant.caption, tone: TextTone.muted, maxLines: 1),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: Spacing.sm),
+                      money(formatRupees(total), size: 17, weight: FontWeight.w900, color: c.foreground),
+                    ],
+                  ),
+                  const SizedBox(height: Spacing.sm),
+                  AppButton(
+                    title: 'Pay via UPI',
+                    onPressed: onPayAll,
+                    fullWidth: true,
+                    size: ButtonSize.sm,
+                    color: isDark ? Palette.slate[100] : Palette.slate[900],
+                    borderRadius: BorderRadius.circular(Radii.full),
+                    icon: Icon(LucideIcons.zap, size: 14, color: isDark ? Palette.slate[900] : Palette.white),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: Spacing.md),
+          ],
+
+          // Itemized list of months
+          for (final (index, m) in unpaid.take(_maxCards).indexed) ...[
+            if (index > 0) Container(height: hairline, color: c.border.withValues(alpha: 0.6), margin: const EdgeInsets.symmetric(vertical: Spacing.xs)),
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: Spacing.xs),
+              child: Row(
+                children: [
+                  Container(
+                    width: 7,
+                    height: 7,
+                    decoration: BoxDecoration(
+                      color: m.status == MonthStatus.overdue ? Palette.rose[500] : Palette.indigo[500],
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                  const SizedBox(width: Spacing.sm),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        AppText('${m.monthName} ${m.year}', variant: TextVariant.body, fontWeight: FontWeight.w700, maxLines: 1),
+                        AppText(
+                          m.status == MonthStatus.overdue ? 'Overdue' : 'Due this month',
+                          variant: TextVariant.caption,
+                          tone: m.status == MonthStatus.overdue ? TextTone.destructive : TextTone.muted,
+                          maxLines: 1,
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: Spacing.sm),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      money(formatRupees(m.amountPaise), size: 14, weight: FontWeight.w800),
+                      const SizedBox(height: 2),
+                      AppButton(
+                        title: 'Pay via UPI',
+                        size: ButtonSize.sm,
+                        variant: ButtonVariant.outline,
+                        onPressed: () => onPayMonth(m),
+                        borderRadius: BorderRadius.circular(Radii.full),
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+
+          if (unpaid.length > _maxCards) ...[
+            const SizedBox(height: Spacing.sm),
+            AppText('+ ${unpaid.length - _maxCards} more months. Use "Pay all dues" to clear them together.', variant: TextVariant.caption, tone: TextTone.muted),
+          ],
+
+          if (rulesText != null) ...[
+            const SizedBox(height: Spacing.sm),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: c.muted.withValues(alpha: 0.4),
+                borderRadius: BorderRadius.circular(Radii.sm),
+              ),
+              child: Row(
+                spacing: 6,
+                children: [
+                  Icon(LucideIcons.info, size: 12, color: c.mutedForeground),
+                  Expanded(child: AppText(rulesText!, variant: TextVariant.caption, tone: TextTone.muted, maxLines: 2)),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
     );
   }
 }

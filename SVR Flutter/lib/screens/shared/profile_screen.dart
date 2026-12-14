@@ -52,11 +52,13 @@ class ProfileScreen extends HookConsumerWidget {
     }
 
     Future<void> savePrivacy(String key, bool value) async {
+      final pid = profile?.id;
+      if (pid == null) return;
       final prev = privacy.value;
       privacy.value = key == 'show_read_receipts' ? (readReceipts: value, onlineStatus: prev.onlineStatus) : (readReceipts: prev.readReceipts, onlineStatus: value);
       privacyBusy.value = true;
       try {
-        await supabase.from('profiles').update({key: value, 'updated_at': DateTime.now().toUtc().toIso8601String()}).eq('id', profile!.id);
+        await supabase.from('profiles').update({key: value, 'updated_at': DateTime.now().toUtc().toIso8601String()}).eq('id', pid);
       } catch (e) {
         if (!context.mounted) return;
         privacyBusy.value = false;
@@ -124,14 +126,14 @@ class ProfileScreen extends HookConsumerWidget {
       }
       uploading.value = true;
       try {
-        final userFolder = profile?.id != null ? 'user_${profile!.id}' : 'avatar';
+        final userFolder = profile?.id != null ? 'user_${profile?.id}' : 'avatar';
         final result = await uploadFile(file, UploadEntityType.avatar, subPath: userFolder, options: const UploadFileOptions(silent: true));
         if (!context.mounted) return;
         avatarUrl.value = result.url;
 
         // Auto-save the avatar URL to the profile immediately
         if (profile?.id != null) {
-          await supabase.from('profiles').update({'avatar_url': result.url, 'updated_at': DateTime.now().toUtc().toIso8601String()}).eq('id', profile!.id);
+          await supabase.from('profiles').update({'avatar_url': result.url, 'updated_at': DateTime.now().toUtc().toIso8601String()}).eq('id', profile?.id ?? '');
           await refreshProfile();
           toast.success('Profile photo updated successfully!');
         } else {
@@ -148,7 +150,7 @@ class ProfileScreen extends HookConsumerWidget {
       avatarUrl.value = null;
       if (profile?.id != null) {
         try {
-          await supabase.from('profiles').update({'avatar_url': null, 'updated_at': DateTime.now().toUtc().toIso8601String()}).eq('id', profile!.id);
+          await supabase.from('profiles').update({'avatar_url': null, 'updated_at': DateTime.now().toUtc().toIso8601String()}).eq('id', profile?.id ?? '');
           await refreshProfile();
         } catch (_) {}
       }
@@ -158,7 +160,7 @@ class ProfileScreen extends HookConsumerWidget {
     Future<void> setGender(CharacterGender nextG) async {
       gender.value = nextG;
       if (profile?.id != null) {
-        await Storage.setJSON(userGenderKey(profile!.id), nextG.name);
+        await Storage.setJSON(userGenderKey(profile?.id ?? ''), nextG.name);
         try {
           await supabase.auth.updateUser(UserAttributes(data: {'gender': nextG.name}));
         } catch (_) {}

@@ -241,7 +241,7 @@ class ReportCardsScreen extends HookConsumerWidget {
       decode: (j) => [for (final r in j as List) Map<String, dynamic>.from(r as Map)],
     );
 
-    final r = useMemoized(() => roster.data == null ? null : RcRoster.fromJson(roster.data!), [roster.data]);
+    final r = useMemoized<RcRoster?>(() => switch (roster.data) { final d? => RcRoster.fromJson(d), _ => null }, [roster.data]);
     final statuses = useMemoized(
       () => r == null ? const <String, RcStatus>{} : buildRcStatuses(r, sends.data ?? const [], sentHere: sentHere.value),
       [r, sends.data, sentHere.value],

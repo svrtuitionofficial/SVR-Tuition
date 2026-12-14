@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
@@ -873,7 +874,8 @@ class AdminPaymentsScreen extends HookConsumerWidget {
               Column(crossAxisAlignment: CrossAxisAlignment.stretch, spacing: Spacing.sm, children: tiles)
             else
               for (var i = 0; i < tiles.length; i += 2)
-                IntrinsicHeight(
+                SizedBox(
+                  height: math.max(118.0, MediaQuery.textScalerOf(context).scale(86.0) + 32.0),
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     spacing: Spacing.sm,

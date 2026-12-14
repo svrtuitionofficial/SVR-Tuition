@@ -69,7 +69,7 @@ class PayrollScreen extends HookConsumerWidget {
           final ok = await confirm(
             context,
             status == 'approved'
-                ? 'Approve the $label payroll (${formatRupees(data.data!.totalNet)})? Amounts lock and tutors can see their payslips.'
+                ? 'Approve the $label payroll (${formatRupees(data.data?.totalNet ?? 0)})? Amounts lock and tutors can see their payslips.'
                 : 'Reopen the $label payroll for changes? Tutors stop seeing it until you approve again.',
             title: status == 'approved' ? 'Approve payroll' : 'Reopen payroll',
             confirmLabel: status == 'approved' ? 'Approve' : 'Reopen',
@@ -92,7 +92,7 @@ class PayrollScreen extends HookConsumerWidget {
     Future<void> notify() => run('notify', () async {
           final r = data.data?.run;
           if (r == null) return;
-          final n = data.data!.lines.length;
+          final n = data.data?.lines.length ?? 0;
           if (!await confirm(context, 'Tell $n tutor${n == 1 ? '' : 's'} their $label payslip is ready (app notification)?', title: 'Notify tutors', confirmLabel: 'Notify')) return;
           final res = await api<Map<String, dynamic>>('/api/admin/payroll/notify', method: 'POST', body: {'runId': r.id}, timeout: const Duration(seconds: 75));
           toast.success('Tutors notified', '${res['notified'] ?? n} tutor${n == 1 ? '' : 's'} told their payslip is ready.');

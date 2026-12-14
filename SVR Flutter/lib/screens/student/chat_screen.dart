@@ -36,18 +36,18 @@ class StudentChatScreen extends HookConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final profile = ref.watch(profileProvider);
-    final me = profile!.id;
+    final me = profile?.id ?? '';
     final toast = ref.read(toastProvider);
     final sending = useState(false);
 
     // Privacy (WhatsApp rules): blue ticks / online only when both sides allow it.
     final peerPrivacy = useChatPrivacy(tutorId);
-    final myReceipts = profile.showReadReceipts;
-    final myOnline = profile.showOnlineStatus;
+    final myReceipts = profile?.showReadReceipts ?? true;
+    final myOnline = profile?.showOnlineStatus ?? true;
     // Lite phones listen for the tutor's presence but skip their own heartbeat.
     final broadcast = ref.watch(perfProvider.select((p) => p.presenceBroadcast));
     // Single-peer presence: the thread rebuilds only when this tutor comes online or leaves.
-    final tutorOnline = usePeerOnline(me, tutorId, myOnline && broadcast);
+    final tutorOnline = usePeerOnline(me, tutorId, myOnline && broadcast && me.isNotEmpty);
     final peerOnline = myOnline && peerPrivacy.onlineStatus ? tutorOnline : null;
 
     // Delivered (double grey tick) is stamped safely if column exists

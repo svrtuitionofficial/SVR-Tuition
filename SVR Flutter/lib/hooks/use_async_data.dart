@@ -30,6 +30,22 @@ void _memSet(String key, _Entry entry) {
 /// Sign-out: the next account must not paint the previous account's screens.
 void clearMemoryCache() => _mem.clear();
 
+/// Warms the in-memory LRU cache from DiskCache in the background.
+/// Calling this on parent screens (e.g. Dashboard) ensures that when the user
+/// navigates to a child screen (e.g. Payments), the screen paints instantly
+/// on frame 1 from memory with zero disk read and zero skeleton flash.
+Future<void> warmMemoryCache(String cacheKey) async {
+  final mk = _memKey(cacheKey);
+  if (_mem.containsKey(mk)) return;
+  try {
+    final raw = await DiskCache.get(mk);
+    if (raw is Map) {
+      final entry = _Entry((raw['at'] as num?)?.toInt() ?? 0, raw['value']);
+      _memSet(mk, entry);
+    }
+  } catch (_) {}
+}
+
 // One network call per cacheKey at a time: five parent tabs mounting `useLinkedStudents` share one request
 // instead of five; a resume storm across live tabs collapses the same way.
 final _inflight = <String, Future<Object?>>{};
@@ -93,7 +109,9 @@ AsyncData<T> useAsyncData<T>(
     }
   }
 
-  final data = useState<T?>(initial != null ? dec(initial.value) : null);
+  // Decode the cached copy once: useState ignores its argument after the first build, and fromJson on a
+  // large cached payload every rebuild (keystroke, presence tick) was pure UI-thread waste.
+  final data = useState<T?>(useMemoized(() => initial != null ? dec(initial.value) : null));
   final loading = useState<bool>(enabled && initial == null);
   final refreshing = useState<bool>(false);
   final error = useState<Object?>(null);
@@ -201,17 +219,19 @@ AsyncData<T> useAsyncData<T>(
 
   // Tab bodies stay mounted in the shell's IndexedStack, so without this every hook on every visited tab
   // refetched on each foreground (≈28 requests per resume for a student), not just the visible one.
-  final ownPath = useMemoized(() {
+  final ownPath = useRef<String?>(null);
+  useEffect(() {
     try {
-      return GoRouter.of(ctx).routerDelegate.currentConfiguration.uri.path;
-    } catch (_) {
-      return null; // not under a GoRouter (tests / previews): always "visible"
-    }
-  });
+      ownPath.value = GoRouter.of(ctx).routerDelegate.currentConfiguration.uri.path;
+    } catch (_) {}
+    return null;
+  }, const []);
+
   bool visible() {
-    if (ownPath == null) return true;
+    final path = ownPath.value;
+    if (path == null) return true;
     try {
-      return GoRouter.of(ctx).routerDelegate.currentConfiguration.uri.path == ownPath;
+      return GoRouter.of(ctx).routerDelegate.currentConfiguration.uri.path == path;
     } catch (_) {
       return true;
     }

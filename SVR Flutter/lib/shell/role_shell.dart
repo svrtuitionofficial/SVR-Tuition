@@ -28,8 +28,8 @@ class RoleShell extends ConsumerWidget {
   Widget _shell(BuildContext context, WidgetRef ref) {
     final c = ref.watch(colorsProvider);
     final isDark = ref.watch(isDarkProvider);
-    final theme = roleTheme[role]!;
-    final allTabs = roleTabs[role]!;
+    final theme = roleTheme[role] ?? roleTheme[UserRole.student]!;
+    final allTabs = roleTabs[role] ?? roleTabs[UserRole.student]!;
     // Sub-admins (admin_scopes) only get the tabs of their workspace areas; branch indices stay the router's.
     final scope = role == UserRole.admin ? ref.watch(adminScopeProvider) : null;
     final branches = [for (var i = 0; i < allTabs.length; i++) if (adminCanOpen(scope, allTabs[i].path)) i];

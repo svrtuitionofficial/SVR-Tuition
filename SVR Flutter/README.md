@@ -28,6 +28,8 @@ flutter run --dart-define-from-file=env.json
 
 ## Build
 
+For iPhone and Mac builds and the Safari install option, see the [Apple distribution guide](docs/APPLE_DISTRIBUTION.md).
+
 ```bash
 flutter build apk --release --dart-define-from-file=env.json
 flutter build appbundle --release --dart-define-from-file=env.json
@@ -42,7 +44,7 @@ keyAlias=…
 keyPassword=…
 ```
 
-Without it the release build signs with the debug key. `android/key.properties` and `android/upload.keystore` are present locally (from `SVR/app.env` + the upload keystore) and git-ignored by the SVR root `.gitignore`.
+Release builds require the existing upload keystore and all four signing properties. Production builds require explicit API and Supabase URLs and the project’s legacy anon JWT. Debug builds remain available for staging.
 
 ## Tests
 

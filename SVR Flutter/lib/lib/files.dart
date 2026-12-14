@@ -11,11 +11,11 @@ import 'package:open_filex/open_filex.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-import '../core/api.dart';
 import '../hooks/use_online.dart';
 import 'downloads.dart';
 import 'file_validation.dart';
 import 'safe_url.dart';
+import 'upload.dart' show resolveStoredFileUrl;
 
 Future<void> _shareLocal(File file, [String? name]) async {
   final n = name ?? file.uri.pathSegments.last;
@@ -33,7 +33,8 @@ Future<void> openFile(String pathOrUrl) async {
   final local = await cachedFile(pathOrUrl);
   if (local != null && !(await isOnlineNow())) return _shareLocal(local);
   // Stored URLs come from chat/homework rows: never hand intent:/file:/javascript: links to the OS.
-  final url = safeWebUrl(await resolveFileUrl(pathOrUrl));
+  // Storage buckets are private now: stored public/signed object URLs 404 ("Bucket not found") unless re-signed.
+  final url = safeWebUrl(await resolveStoredFileUrl(pathOrUrl));
   if (url == null) throw Exception('This link is invalid or unsupported.');
   final uri = Uri.parse(url);
   if (!await launchUrl(uri, mode: LaunchMode.inAppBrowserView)) {

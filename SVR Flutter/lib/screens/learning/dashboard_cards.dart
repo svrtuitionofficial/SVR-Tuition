@@ -3,6 +3,7 @@
 //   SyllabusBehindCard()    → tutor dashboard "Syllabus behind" (opens /tutor/syllabus; renders nothing when on schedule)
 // Both render nothing until the migration is applied or on error, so they never put an error on a dashboard.
 import 'package:flutter/material.dart';
+import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart' hide AsyncData;
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -38,12 +39,16 @@ class StudentProgressCard extends HookConsumerWidget {
     final data = useStudentInsights(uid);
     final raw = data.data;
     if (raw == null || raw['student_id'] != uid) return const SizedBox.shrink();
-    final d = buildInsights(raw, todayIST());
-    if (d.exams.isEmpty && d.mastery.isEmpty) return const SizedBox.shrink();
+    final d = useMemoized(
+      () => raw['student_id'] != uid ? null : buildInsights(raw, todayIST()),
+      [raw, uid],
+    );
+    if (d == null || (d.exams.isEmpty && d.mastery.isEmpty)) return const SizedBox.shrink();
     final p = d.prediction;
     final up = p != null && p.samples >= 2 && p.slope >= 1, down = p != null && p.samples >= 2 && p.slope <= -1;
-    return AppCard(
-      onTap: () => context.push('/student/insights'),
+    return RepaintBoundary(
+      child: AppCard(
+        onTap: () => context.push('/student/insights'),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: Spacing.sm,
@@ -74,6 +79,7 @@ class StudentProgressCard extends HookConsumerWidget {
           ),
           if (d.tips.isNotEmpty) AppText(d.tips.first, variant: TextVariant.small, tone: TextTone.muted, maxLines: 2, overflow: TextOverflow.ellipsis),
         ],
+      ),
       ),
     );
   }

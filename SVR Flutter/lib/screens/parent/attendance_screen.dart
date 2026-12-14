@@ -56,14 +56,15 @@ class ParentAttendanceScreen extends HookConsumerWidget {
     final sid = ls.selectedId;
     final key = '$sid:${_monthKeyOf(month.value)}';
     final q = useAsyncData<_MonthData>(
-      () => _loadMonth(sid!, month.value),
+      () => _loadMonth(sid ?? '', month.value),
       cacheKey: 'parent-attendance:${ls.uid}:$key',
       keys: [key],
       enabled: sid != null,
       encode: (v) => v.toJson(),
       decode: (j) => _MonthData.fromJson((j as Map).cast<String, dynamic>()),
     );
-    final rows = q.data?.key == key ? q.data!.rows : null;
+    final d = q.data;
+    final rows = (d != null && d.key == key) ? d.rows : null;
     Future<void> refresh() async {
       await Future.wait([ls.refresh(), q.refresh()]);
     }

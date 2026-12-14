@@ -1,0 +1,73 @@
+name: Apple native builds
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'apple-build-*'
+
+permissions:
+  contents: read
+
+jobs:
+  apple:
+    runs-on: macos-15
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [ios, macos]
+    env:
+      SUPABASE_URL: ${{ vars.APPLE_SUPABASE_URL }}
+      SUPABASE_ANON_KEY: ${{ vars.APPLE_SUPABASE_ANON_KEY }}
+      API_URL: ${{ vars.APPLE_API_URL }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Xcode 26
+        run: |
+          sudo xcode-select --switch /Applications/Xcode_26.3.app/Contents/Developer
+          xcodebuild -version
+          xcodebuild -showsdks
+      - name: Install Flutter
+        run: |
+          git clone --depth 1 --branch 3.47.6 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - name: Validate public client configuration
+        run: |
+          ruby -rbase64 -rjson -ruri -e '
+            urls = %w[SUPABASE_URL API_URL].map do |name|
+              url = URI.parse(ENV.fetch(name))
+              abort "#{name} must be an HTTPS origin" unless url.is_a?(URI::HTTPS) &&
+                url.host && ["", "/"].include?(url.path) && !url.userinfo && !url.query && !url.fragment
+              url
+            end
+            key = ENV.fetch("SUPABASE_ANON_KEY")
+            segments = key.split(".")
+            claims = JSON.parse(Base64.urlsafe_decode64(segments.fetch(1)))
+            abort "Use the Supabase public anon key for the configured project" unless
+              segments.length == 3 && claims["role"] == "anon" &&
+              urls.first.host == "#{claims["ref"]}.supabase.co" &&
+              claims["exp"].is_a?(Numeric) && claims["exp"] > Time.now.to_i
+            config = %w[SUPABASE_URL SUPABASE_ANON_KEY API_URL].to_h { |name| [name, ENV.fetch(name)] }
+            File.write(File.join(ENV.fetch("RUNNER_TEMP"), "svr-apple-config.json"), JSON.generate(config))
+          '
+      - name: Resolve dependencies
+        run: flutter pub get --enforce-lockfile
+      - name: Compile iPhone app without signing
+        if: matrix.platform == 'ios'
+        run: |
+          flutter build ios --release --no-codesign --dart-define-from-file="$RUNNER_TEMP/svr-apple-config.json"
+          lipo -archs build/ios/iphoneos/Runner.app/Runner
+          ditto -c -k --keepParent build/ios/iphoneos/Runner.app "$RUNNER_TEMP/SVR-Tuition-iOS-unsigned.zip"
+      - name: Compile Mac app
+        if: matrix.platform == 'macos'
+        run: |
+          flutter build macos --release --dart-define-from-file="$RUNNER_TEMP/svr-apple-config.json"
+          lipo -archs "build/macos/Build/Products/Release/SVR Tuition.app/Contents/MacOS/SVR Tuition"
+          ditto -c -k --keepParent "build/macos/Build/Products/Release/SVR Tuition.app" "$RUNNER_TEMP/SVR-Tuition-macOS-development.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SVR-Tuition-${{ matrix.platform }}
+          path: ${{ runner.temp }}/SVR-Tuition-*.zip
+          if-no-files-found: error
+          retention-days: 7

@@ -111,7 +111,7 @@ class TutorTestPaperSubmissionsScreen extends HookConsumerWidget {
         await supabase.from('test_submissions').update({
           'grade': normalized.isEmpty ? null : normalized,
           'feedback': feedbackInput.value.isEmpty ? null : feedbackInput.value,
-          'graded_by': profile!.id,
+          'graded_by': profile?.id ?? '',
           'graded_at': DateTime.now().toUtc().toIso8601String(),
         }).eq('id', submissionId);
         toast.success('Submission graded successfully!');

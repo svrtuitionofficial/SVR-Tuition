@@ -334,6 +334,13 @@ class StudentProfileScreen extends HookConsumerWidget {
       ProfileSection(
         title: 'Fees',
         icon: LucideIcons.wallet,
+        action: AppButton(
+          title: 'Payments',
+          size: ButtonSize.sm,
+          variant: ButtonVariant.ghost,
+          icon: Icon(LucideIcons.arrowUpRight, size: 15, color: c.primary),
+          onPressed: () => context.push('/admin/payments'),
+        ),
         child: SectionLoader<List<_Row>>(
           fetch: loadPayments,
           builder: (rows, _) {
@@ -353,25 +360,40 @@ class StudentProfileScreen extends HookConsumerWidget {
                   AppText('Unpaid: ${dues.unpaidMonths.map((m) => m.shortMonthName).join(', ')}', variant: TextVariant.small, tone: TextTone.destructive),
                 if (rows.isEmpty) const AppText('No payments recorded yet.', variant: TextVariant.caption, tone: TextTone.muted),
                 for (final p in rows.take(8))
-                  SectionLine(
-                    key: ValueKey(p['id']),
-                    title: (p['month'] is num && p['year'] is num) ? '${monthNames[(p['month'] as num).toInt().clamp(1, 12) - 1]} ${p['year']}' : (p['description'] as String? ?? 'Payment'),
-                    subtitle: p['paid_at'] != null ? 'Paid ${formatDisplayDateIST(p['paid_at'])}' : (p['due_date'] != null ? 'Due ${_date(p['due_date'] as String)}' : null),
-                    trailing: Column(
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        AppText(formatRupees(p['amount'] as num?), variant: TextVariant.label),
-                        AppBadge(
-                          label: formatPaymentStatusLabel(p['status']),
-                          tone: isPaidLikePaymentStatus(p['status'])
-                              ? BadgeTone.success
-                              : isPendingPaymentStatus(p['status'])
-                              ? BadgeTone.warning
-                              : BadgeTone.neutral,
-                        ),
-                      ],
-                    ),
-                  ),
+                  () {
+                    final exempt = isExemptPaymentRecord(p);
+                    final isPaid = isPaidLikePaymentStatus(p['status']);
+                    final isPending = isPendingPaymentStatus(p['status']);
+                    final desc = p['description'] as String? ?? '';
+                    final subtitle = exempt
+                        ? (desc.isNotEmpty ? desc : (p['waived_at'] != null ? 'Exempted ${formatDisplayDateIST(p['waived_at'])}' : 'Fee waived / exempt'))
+                        : (p['paid_at'] != null ? 'Paid ${formatDisplayDateIST(p['paid_at'])}' : (p['due_date'] != null ? 'Due ${_date(p['due_date'] as String)}' : null));
+                    return SectionLine(
+                      key: ValueKey(p['id']),
+                      title: (p['month'] is num && p['year'] is num) ? '${monthNames[(p['month'] as num).toInt().clamp(1, 12) - 1]} ${p['year']}' : (desc.isNotEmpty ? desc : 'Payment'),
+                      subtitle: subtitle,
+                      trailing: Column(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          AppText(
+                            exempt ? 'Exempt' : formatRupees(p['amount'] as num?),
+                            variant: TextVariant.label,
+                            tone: exempt ? TextTone.muted : TextTone.defaultTone,
+                          ),
+                          AppBadge(
+                            label: exempt ? 'Exempt' : formatPaymentStatusLabel(p['status']),
+                            tone: exempt
+                                ? BadgeTone.neutral
+                                : isPaid
+                                ? BadgeTone.success
+                                : isPending
+                                ? BadgeTone.warning
+                                : BadgeTone.neutral,
+                          ),
+                        ],
+                      ),
+                    );
+                  }(),
                 if (rows.length > 8) AppText('+${rows.length - 8} older payments (see Payments)', variant: TextVariant.small, tone: TextTone.muted),
               ],
             );

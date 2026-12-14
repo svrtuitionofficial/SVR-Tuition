@@ -41,8 +41,13 @@ class _ScanResult {
   const _ScanResult(this.issues, this.errors, this.errorsReady, this.checks, this.at);
 }
 
-const _missingTable = ['42P01', 'PGRST205', 'PGRST202', '42883'];
-bool _isMissing(Object e) => _missingTable.any((c) => e.toString().contains(c)) || e.toString().contains('does not exist');
+const _missingTable = ['42P01', '42501', 'PGRST205', 'PGRST202', '42883', 'PGRST301'];
+bool _isMissing(Object e) {
+  final s = e.toString().toLowerCase();
+  return _missingTable.any((c) => s.contains(c.toLowerCase())) ||
+      s.contains('does not exist') ||
+      s.contains('permission denied');
+}
 
 Future<List<Map<String, dynamic>>> _safeAll(String table, String cols, {Object? Function(dynamic q)? where}) async {
   try {
@@ -477,52 +482,58 @@ class AdminHealthScreen extends HookConsumerWidget {
       final busy = fixing.value == i.code;
       return AppCard(
         padding: EdgeInsets.zero,
-        child: IntrinsicHeight(
-          child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            Container(width: 4, decoration: BoxDecoration(color: color, borderRadius: const BorderRadius.horizontal(left: Radius.circular(Radii.lg)))),
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.all(Spacing.md),
-                child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, spacing: Spacing.sm, children: [
-                  Row(crossAxisAlignment: CrossAxisAlignment.start, spacing: Spacing.sm, children: [
-                    Expanded(child: AppText(i.title, variant: TextVariant.label)),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                      decoration: BoxDecoration(color: color.withValues(alpha: 0.14), borderRadius: BorderRadius.circular(Radii.full)),
-                      child: AppText('${i.count}', variant: TextVariant.small, color: color),
-                    ),
-                  ]),
-                  AppText('${i.category} · ${i.description}', variant: TextVariant.caption, tone: TextTone.muted),
-                  if (i.items.isNotEmpty)
-                    AppText(
-                      i.items.take(3).map((x) => x.label).join(', ') + (i.items.length > 3 ? ' +${i.items.length - 3} more' : ''),
-                      variant: TextVariant.small,
-                      maxLines: 2,
-                    ),
-                  Wrap(spacing: Spacing.sm, runSpacing: Spacing.sm, children: [
-                    if (i.fix != null)
-                      AppButton(
-                        title: i.fix!.label,
-                        size: ButtonSize.sm,
-                        icon: const Icon(LucideIcons.wrench, size: 16),
-                        loading: busy,
-                        disabled: fixing.value != null && !busy,
-                        onPressed: () => runFixes([i]),
-                      ),
-                    if (i.items.isNotEmpty) AppButton(title: 'View all', size: ButtonSize.sm, variant: ButtonVariant.outline, onPressed: () => showItems(i)),
-                    if (i.route != null)
-                      AppButton(
-                        title: i.routeLabel ?? 'Open',
-                        size: ButtonSize.sm,
-                        variant: ButtonVariant.ghost,
-                        rightIcon: const Icon(LucideIcons.arrowRight, size: 16),
-                        onPressed: () => context.push(i.route!),
-                      ),
-                  ]),
+        child: Stack(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(Spacing.md + 4, Spacing.md, Spacing.md, Spacing.md),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, spacing: Spacing.sm, children: [
+                Row(crossAxisAlignment: CrossAxisAlignment.start, spacing: Spacing.sm, children: [
+                  Expanded(child: AppText(i.title, variant: TextVariant.label)),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    decoration: BoxDecoration(color: color.withValues(alpha: 0.14), borderRadius: BorderRadius.circular(Radii.full)),
+                    child: AppText('${i.count}', variant: TextVariant.small, color: color),
+                  ),
                 ]),
+                AppText('${i.category} · ${i.description}', variant: TextVariant.caption, tone: TextTone.muted),
+                if (i.items.isNotEmpty)
+                  AppText(
+                    i.items.take(3).map((x) => x.label).join(', ') + (i.items.length > 3 ? ' +${i.items.length - 3} more' : ''),
+                    variant: TextVariant.small,
+                    maxLines: 2,
+                  ),
+                Wrap(spacing: Spacing.sm, runSpacing: Spacing.sm, children: [
+                  if (i.fix != null)
+                    AppButton(
+                      title: i.fix!.label,
+                      size: ButtonSize.sm,
+                      icon: const Icon(LucideIcons.wrench, size: 16),
+                      loading: busy,
+                      disabled: fixing.value != null && !busy,
+                      onPressed: () => runFixes([i]),
+                    ),
+                  if (i.items.isNotEmpty) AppButton(title: 'View all', size: ButtonSize.sm, variant: ButtonVariant.outline, onPressed: () => showItems(i)),
+                  if (i.route != null)
+                    AppButton(
+                      title: i.routeLabel ?? 'Open',
+                      size: ButtonSize.sm,
+                      variant: ButtonVariant.ghost,
+                      rightIcon: const Icon(LucideIcons.arrowRight, size: 16),
+                      onPressed: () => context.push(i.route!),
+                    ),
+                ]),
+              ]),
+            ),
+            Positioned(
+              left: 0,
+              top: 0,
+              bottom: 0,
+              width: 4,
+              child: Container(
+                decoration: BoxDecoration(color: color, borderRadius: const BorderRadius.horizontal(left: Radius.circular(Radii.lg))),
               ),
             ),
-          ]),
+          ],
         ),
       );
     }

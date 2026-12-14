@@ -59,14 +59,15 @@ class ParentResultsScreen extends HookConsumerWidget {
     final ls = useLinkedStudents(ref);
     final sid = ls.selectedId;
     final q = useAsyncData<_MarksData>(
-      () => _loadMarks(sid!),
+      () => _loadMarks(sid ?? ''),
       cacheKey: 'parent-results:${ls.uid}:$sid',
       keys: [sid],
       enabled: sid != null,
       encode: (v) => v.toJson(),
       decode: (j) => _MarksData.fromJson((j as Map).cast<String, dynamic>()),
     );
-    final marks = q.data?.key == sid ? q.data!.marks : null;
+    final d = q.data;
+    final marks = (d != null && d.key == sid) ? d.marks : null;
     final expanded = useState<String?>(null);
     Future<void> refresh() async {
       await Future.wait([ls.refresh(), q.refresh()]);

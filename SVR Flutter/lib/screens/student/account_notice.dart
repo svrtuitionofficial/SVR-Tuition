@@ -21,7 +21,7 @@ String? paymentRestriction(Profile? profile) {
 }
 
 /// Null when the account is unrestricted, so a screen can drop it in with `?accountNotice(reason)`.
-Widget? accountNotice(String? reason) => reason == null ? null : Reveal(child: AccountNotice(reason: reason));
+Widget? accountNotice(String? reason) => reason == null ? null : RepaintBoundary(child: AccountNotice(reason: reason));
 
 class AccountNotice extends ConsumerWidget {
   final String reason;

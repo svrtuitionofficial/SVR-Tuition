@@ -113,9 +113,8 @@ class TutorMaterialsScreen extends HookConsumerWidget {
 
     Future<void> open(BatchMaterial m) async {
       try {
-        // Storage fallbacks are stored as 7-day signed URLs, so a file older than a week stops opening.
-        // Mint a fresh short-lived link with the viewer's session instead.
-        await openFile(await resolveStoredFileUrl(m.fileUrl));
+        // openFile re-signs stored Storage URLs (7-day signed links expire) with the viewer's session.
+        await openFile(m.fileUrl);
       } catch (err) {
         toast.error(errorMessage(err, 'Could not open file'));
       }

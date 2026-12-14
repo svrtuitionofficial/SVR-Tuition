@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:go_router/go_router.dart';
@@ -305,10 +306,10 @@ class StudentDashboardScreen extends HookConsumerWidget {
     final isDark = ref.watch(isDarkProvider);
     final perf = ref.watch(perfProvider);
     final profile = ref.watch(profileProvider);
-    final uid = profile!.id;
+    final uid = profile?.id ?? '';
     final data = useAsyncData<_DashboardData>(
-      () => _loadDashboard(uid),
-      cacheKey: 'student-dashboard:$uid',
+      () => uid.isEmpty ? Completer<_DashboardData>().future : _loadDashboard(uid),
+      cacheKey: uid.isEmpty ? null : 'student-dashboard:$uid',
       keys: [uid],
       decode: (j) => _DashboardData.fromJson(Map<String, dynamic>.from(j as Map)),
       encode: (v) => v.toJson(),
@@ -317,9 +318,22 @@ class StudentDashboardScreen extends HookConsumerWidget {
     final derived = useMemoized(() => d == null ? null : _derive(d), [d]);
     final layout = useLayout();
 
+    // Prewarm key student destinations in background so navigating to Progress Insights,
+    // AI Answer Check, or Payments opens instantly on frame 1 without disk reads or skeleton flashes.
+    useEffect(() {
+      if (uid.isEmpty) return null;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        warmMemoryCache('student-payments:$uid');
+        warmMemoryCache('learning-insights:$uid');
+        warmMemoryCache('ai-answer-checks:$uid');
+      });
+      return null;
+    }, [uid]);
+
     final hour = getISTDateParts(DateTime.now()).hour;
     final greeting = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
-    final firstName = ((profile.fullName?.isNotEmpty == true ? profile.fullName! : 'Student')).split(' ')[0];
+    final name = profile?.fullName?.trim();
+    final firstName = (name != null && name.isNotEmpty ? name : 'Student').split(' ')[0];
 
     final indigoSoft = isDark ? const Color.fromRGBO(99, 102, 241, 0.2) : Palette.indigo[50]!;
     final timingPill = () {
@@ -329,7 +343,7 @@ class StudentDashboardScreen extends HookConsumerWidget {
         return (
           label: 'Holiday Today',
           badge: 'No Class',
-          text: t.holidayReason?.isNotEmpty == true ? t.holidayReason! : 'Tuition Closed',
+          text: (t.holidayReason?.trim().isNotEmpty == true ? t.holidayReason : null) ?? 'Tuition Closed',
           icon: LucideIcons.treePalm,
           color: Palette.rose[500]!,
           soft: isDark ? const Color.fromRGBO(244, 63, 94, 0.2) : Palette.rose[50]!,
@@ -387,7 +401,8 @@ class StudentDashboardScreen extends HookConsumerWidget {
         children: [
           // Hero card with ambient lighting and refined typography
           Reveal(
-            child: AppCard(
+            child: RepaintBoundary(
+              child: AppCard(
               padded: false,
               radius: BorderRadius.circular(Radii.xxl),
               child: Stack(
@@ -494,7 +509,7 @@ class StudentDashboardScreen extends HookConsumerWidget {
                                     child: Stack(
                                       clipBehavior: Clip.none,
                                       children: [
-                                        Avatar(name: profile.fullName, email: profile.email, url: profile.avatarUrl, size: 56),
+                                        Avatar(name: profile?.fullName, email: profile?.email ?? '', url: profile?.avatarUrl, size: 56),
                                         Positioned(
                                           right: -1,
                                           bottom: -1,
@@ -569,7 +584,7 @@ class StudentDashboardScreen extends HookConsumerWidget {
                                 text: taskPill.text,
                               ),
                             ];
-                            return layout.isSmall
+                            return (layout.isSmall || layout.width < 460)
                                 ? Column(crossAxisAlignment: CrossAxisAlignment.stretch, spacing: Spacing.sm, children: pills)
                                 : Row(spacing: Spacing.sm, children: [for (final p in pills) Expanded(child: p)]);
                           }),
@@ -581,6 +596,7 @@ class StudentDashboardScreen extends HookConsumerWidget {
               ),
             ),
           ),
+        ),
 
           if (data.loading && d == null)
             const SkeletonList(count: 4)
@@ -590,57 +606,61 @@ class StudentDashboardScreen extends HookConsumerWidget {
             // Stat tiles: 4-card grid with responsive metric cards
             Reveal(
               delay: 60,
-              child: StatGrid(
-                children: [
-                  _Tile(
-                    title: 'Enrolled Batches',
-                    value: d.enrolledCount,
-                    trend: '+${d.enrolledCount} active batches',
-                    color: Palette.blue[500]!,
-                    icon: LucideIcons.users,
-                    badge: 'Active',
-                    badgeTone: BadgeTone.primary,
-                  ),
-                  _Tile(
-                    title: 'Attendance Rate',
-                    value: rate,
-                    suffix: '%',
-                    trend: '${d.present}/${d.attendanceTotal} sessions attended',
-                    color: rate >= 75 ? Palette.emerald[500]! : Palette.amber[500]!,
-                    icon: LucideIcons.clipboardCheck,
-                    badge: rate >= 75 ? 'Target Met' : 'Needs Focus',
-                    badgeTone: rate >= 75 ? BadgeTone.success : BadgeTone.warning,
-                    onTap: () => context.push('/student/attendance'),
-                  ),
-                  _Tile(
-                    title: 'Pending Homework',
-                    value: d.pendingHomeworkCount,
-                    trend: d.pendingHomeworkCount > 0 ? 'Submit soon!' : 'All caught up! 🎉',
-                    color: d.pendingHomeworkCount > 0 ? Palette.amber[500]! : Palette.emerald[500]!,
-                    icon: LucideIcons.bookOpen,
-                    badge: d.pendingHomeworkCount > 0 ? '${d.pendingHomeworkCount} Due' : 'Cleared',
-                    badgeTone: d.pendingHomeworkCount > 0 ? BadgeTone.warning : BadgeTone.success,
-                    onTap: () => context.go('/student/homework'),
-                  ),
-                  _Tile(
-                    title: 'Average Score',
-                    value: avg,
-                    suffix: '%',
-                    trend: d.marksCount > 0 ? '${d.marksCount} tests evaluated' : 'No tests yet',
-                    color: avg >= 75 ? Palette.emerald[500]! : avg >= 60 ? Palette.blue[500]! : Palette.rose[500]!,
-                    icon: LucideIcons.trophy,
-                    badge: avg >= 85 ? 'Grade A+' : avg >= 70 ? 'Grade A' : avg >= 55 ? 'Grade B' : 'Review',
-                    badgeTone: avg >= 70 ? BadgeTone.indigo : BadgeTone.warning,
-                    onTap: () => context.go('/student/results'),
-                  ),
-                ],
+              child: RepaintBoundary(
+                child: StatGrid(
+                  children: [
+                    _Tile(
+                      title: 'Enrolled Batches',
+                      value: d.enrolledCount,
+                      trend: '+${d.enrolledCount} active batches',
+                      color: Palette.blue[500]!,
+                      icon: LucideIcons.users,
+                      badge: 'Active',
+                      badgeTone: BadgeTone.primary,
+                    ),
+                    _Tile(
+                      title: 'Attendance Rate',
+                      value: rate,
+                      suffix: '%',
+                      trend: '${d.present}/${d.attendanceTotal} sessions attended',
+                      color: rate >= 75 ? Palette.emerald[500]! : Palette.amber[500]!,
+                      icon: LucideIcons.clipboardCheck,
+                      badge: rate >= 75 ? 'Target Met' : 'Needs Focus',
+                      badgeTone: rate >= 75 ? BadgeTone.success : BadgeTone.warning,
+                      onTap: () => context.push('/student/attendance'),
+                    ),
+                    _Tile(
+                      title: 'Pending Homework',
+                      value: d.pendingHomeworkCount,
+                      trend: d.pendingHomeworkCount > 0 ? 'Submit soon!' : 'All caught up! 🎉',
+                      color: d.pendingHomeworkCount > 0 ? Palette.amber[500]! : Palette.emerald[500]!,
+                      icon: LucideIcons.bookOpen,
+                      badge: d.pendingHomeworkCount > 0 ? '${d.pendingHomeworkCount} Due' : 'Cleared',
+                      badgeTone: d.pendingHomeworkCount > 0 ? BadgeTone.warning : BadgeTone.success,
+                      onTap: () => context.go('/student/homework'),
+                    ),
+                    _Tile(
+                      title: 'Average Score',
+                      value: avg,
+                      suffix: '%',
+                      trend: d.marksCount > 0 ? '${d.marksCount} tests evaluated' : 'No tests yet',
+                      color: avg >= 75 ? Palette.emerald[500]! : avg >= 60 ? Palette.blue[500]! : Palette.rose[500]!,
+                      icon: LucideIcons.trophy,
+                      badge: avg >= 85 ? 'Grade A+' : avg >= 70 ? 'Grade A' : avg >= 55 ? 'Grade B' : 'Review',
+                      badgeTone: avg >= 70 ? BadgeTone.indigo : BadgeTone.warning,
+                      onTap: () => context.go('/student/results'),
+                    ),
+                  ],
+                ),
               ),
             ),
 
             // Today's tuition schedule widget
             Reveal(
               delay: 120,
-              child: TodayTuitionScheduleWidget(timing: d.timing, role: UserRole.student, onManage: () => context.push('/student/calendar')),
+              child: RepaintBoundary(
+                child: TodayTuitionScheduleWidget(timing: d.timing, role: UserRole.student, onManage: () => context.push('/student/calendar')),
+              ),
             ),
             const StudentProgressCard(),
             FeatureShortcuts(title: 'Study smarter', items: [
@@ -992,36 +1012,38 @@ class _SectionCard extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final c = ref.watch(colorsProvider);
-    return AppCard(
-      padded: false,
-      radius: BorderRadius.circular(Radii.xxl),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Container(
-            padding: const EdgeInsets.all(Spacing.lg),
-            decoration: BoxDecoration(border: Border(bottom: BorderSide(color: c.border, width: 1 / MediaQuery.devicePixelRatioOf(context)))),
-            // Badge drops under the title when both cannot share the line (320 dp / large text).
-            child: Wrap(
-              alignment: WrapAlignment.spaceBetween,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              spacing: Spacing.md,
-              runSpacing: Spacing.xs,
-              children: [
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  spacing: Spacing.md,
-                  children: [
-                    Container(width: 5, height: 22, decoration: BoxDecoration(color: accent, borderRadius: BorderRadius.circular(3))),
-                    Flexible(child: AppText(title, variant: TextVariant.heading, fontWeight: FontWeight.w800, maxLines: 1, style: const TextStyle(letterSpacing: -0.2))),
-                  ],
-                ),
-                ?right,
-              ],
+    return RepaintBoundary(
+      child: AppCard(
+        padded: false,
+        radius: BorderRadius.circular(Radii.xxl),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Container(
+              padding: const EdgeInsets.all(Spacing.lg),
+              decoration: BoxDecoration(border: Border(bottom: BorderSide(color: c.border, width: 1 / MediaQuery.devicePixelRatioOf(context)))),
+              // Badge drops under the title when both cannot share the line (320 dp / large text).
+              child: Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: Spacing.md,
+                runSpacing: Spacing.xs,
+                children: [
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    spacing: Spacing.md,
+                    children: [
+                      Container(width: 5, height: 22, decoration: BoxDecoration(color: accent, borderRadius: BorderRadius.circular(3))),
+                      Flexible(child: AppText(title, variant: TextVariant.heading, fontWeight: FontWeight.w800, maxLines: 1, style: const TextStyle(letterSpacing: -0.2))),
+                    ],
+                  ),
+                  ?right,
+                ],
+              ),
             ),
-          ),
-          Padding(padding: const EdgeInsets.all(Spacing.lg), child: child),
-        ],
+            Padding(padding: const EdgeInsets.all(Spacing.lg), child: child),
+          ],
+        ),
       ),
     );
   }
@@ -1081,20 +1103,21 @@ class _HeroPill extends ConsumerWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   spacing: 2,
                   children: [
-                    Wrap(
-                      spacing: 4,
-                      runSpacing: 2,
-                      crossAxisAlignment: WrapCrossAlignment.center,
+                    Row(
                       children: [
-                        AppText(
-                          label.toUpperCase(),
-                          variant: TextVariant.small,
-                          tone: TextTone.muted,
-                          maxLines: 1,
-                          fontSize: 10,
-                          fontWeight: FontWeight.w700,
-                          style: const TextStyle(letterSpacing: 0.5),
+                        Flexible(
+                          child: AppText(
+                            label.toUpperCase(),
+                            variant: TextVariant.small,
+                            tone: TextTone.muted,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            fontSize: 10,
+                            fontWeight: FontWeight.w700,
+                            style: const TextStyle(letterSpacing: 0.5),
+                          ),
                         ),
+                        const SizedBox(width: 6),
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                           decoration: BoxDecoration(color: b.bg, borderRadius: BorderRadius.circular(Radii.full)),
@@ -1102,7 +1125,14 @@ class _HeroPill extends ConsumerWidget {
                         ),
                       ],
                     ),
-                    AppText(text, variant: TextVariant.label, maxLines: 1, fontWeight: FontWeight.w800, fontSize: 13),
+                    AppText(
+                      text,
+                      variant: TextVariant.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      fontWeight: FontWeight.w800,
+                      fontSize: 13,
+                    ),
                   ],
                 ),
               ),

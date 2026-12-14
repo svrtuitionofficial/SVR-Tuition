@@ -95,7 +95,7 @@ class DoubtThreadScreen extends HookConsumerWidget {
       }
       sending.value = true;
       try {
-        final upload = file.value != null ? await uploadFile(file.value!, UploadEntityType.chatAttachment, subPath: 'doubts/${doubt.studentId}') : null;
+        final upload = file.value != null ? await uploadFile(file.value!, UploadEntityType.doubtAttachment, subPath: 'doubts/${doubt.studentId}') : null;
         final row = await supabase.from('doubt_replies').insert({
           'doubt_id': doubt.id,
           'sender_id': uid,
@@ -248,7 +248,7 @@ class DoubtThreadScreen extends HookConsumerWidget {
                 ],
               ),
             ),
-            if (data!.replies.isEmpty)
+            if (data == null || data.replies.isEmpty)
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: Spacing.md),
                 child: AppText(isStaff ? 'No replies yet. Explain with text or attach a photo of the worked solution.' : 'Your tutor has been notified. Replies appear here.', variant: TextVariant.caption, tone: TextTone.muted, textAlign: TextAlign.center),

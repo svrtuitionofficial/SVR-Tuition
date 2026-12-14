@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:collection/collection.dart' show mergeSort;
 import 'package:flutter/material.dart';
@@ -415,7 +416,8 @@ class TutorDashboardScreen extends HookConsumerWidget {
             else
               _TodayTimeline(batches: todayBatches, pendingReviews: pendingReviews, openDoubts: openDoubts),
             // Bento: the two numbers a tutor acts on first get the large tiles; the rest stay in the grid.
-            IntrinsicHeight(
+            SizedBox(
+              height: math.max(136.0, MediaQuery.textScalerOf(context).scale(104.0) + 32.0),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 spacing: Spacing.md,

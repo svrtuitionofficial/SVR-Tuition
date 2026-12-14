@@ -249,7 +249,7 @@ class ComposeMessageScreen extends HookConsumerWidget {
 
     Widget content() {
       if (scope.hasError) return isMissingSchema(scope.error) ? const SetupNeededState(migration: opsMigration, feature: 'Messaging') : ErrorState(error: scope.error);
-      if (!scope.hasData) return const SkeletonList(count: 4);
+      if (!scope.hasData || scope.data == null) return const SkeletonList(count: 4);
       final s = scope.data!;
       if (!admin && s.batches.isEmpty) return const EmptyState(title: 'No batches assigned', description: 'You can message the batches you teach once an admin links you to one.');
       final tpl = templates.data ?? const <Map<String, dynamic>>[];

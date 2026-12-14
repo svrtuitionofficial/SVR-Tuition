@@ -13,7 +13,7 @@ import '../../theme/theme.dart';
 import '../../ui/ui.dart';
 import 'contact_screen.dart';
 
-const _lastUpdated = 'August 10, 2026';
+const _lastUpdated = 'December 12, 2026';
 
 /// Web: /privacy (static). Registered in the auth stack and every role stack.
 class PrivacyScreen extends HookConsumerWidget {
@@ -50,17 +50,17 @@ class PrivacyScreen extends HookConsumerWidget {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 spacing: Spacing.md,
                 children: [
-                  Pill(icon: Icon(LucideIcons.shieldCheck, size: 14, color: c.primary), label: 'Official Legal Document'),
+                  Pill(icon: Icon(LucideIcons.shieldCheck, size: 14, color: c.primary), label: 'Privacy information'),
                   const AppText('Privacy Policy', variant: TextVariant.display),
                   const AppText('SVR Tuition ("we", "our", or "us") is committed to protecting the privacy, confidentiality, and security of students, parents, tutors, and administrators utilizing our educational platform.', tone: TextTone.muted),
                   const AppDivider(margin: EdgeInsets.zero),
                   Meta(icon: Icon(LucideIcons.calendar, size: 14, color: c.mutedForeground), text: 'Last Updated: $_lastUpdated'),
                   Meta(icon: Icon(LucideIcons.building2, size: 14, color: c.mutedForeground), text: 'Entity: SVR Tuition'),
-                  Meta(icon: Icon(LucideIcons.circleCheck, size: 14, color: emerald), text: 'Compliant with DPDPA 2023 & Google Play Families Policy'),
+                  Meta(icon: Icon(LucideIcons.circleCheck, size: 14, color: emerald), text: 'For students, guardians and staff'),
                 ],
               ),
             ),
-            Summary(icon: Icon(LucideIcons.lock, size: 20, color: blue), color: blue, title: 'End-to-End Protection', body: 'All communications, grades, and attendance data are protected by strict Row-Level Security and encryption in transit.'),
+            Summary(icon: Icon(LucideIcons.lock, size: 20, color: blue), color: blue, title: 'Data protection', body: 'The Android app uses HTTPS and keeps local copies of records for offline access.'),
             Summary(icon: Icon(LucideIcons.userCheck, size: 20, color: emerald), color: emerald, title: 'Zero Data Selling', body: 'We never sell student, tutor, or parent personal information or engage in targeted behavioral advertising.'),
             Summary(icon: Icon(LucideIcons.trash2, size: 20, color: amber), color: amber, title: 'Complete Data Control', body: 'Users can request account deletion, data correction, or export of their educational records at any time.'),
             AppCard(
@@ -69,7 +69,7 @@ class PrivacyScreen extends HookConsumerWidget {
                 spacing: Spacing.xxl,
                 children: [
                   NumberedSection(n: 1, title: 'Introduction & Scope', children: [
-                    caption('This Privacy Policy applies to the SVR Tuition web platform, Progressive Web Application (PWA), and Android Application (distributed via Google Play and Trusted Web Activity). It describes our policies on the collection, storage, use, processing, and disclosure of your personal data when accessing our educational management services.'),
+                    caption('This Privacy Policy applies to the SVR Tuition web platform, Progressive Web Application (PWA), and native Flutter Android app. It describes our policies on the collection, storage, use, processing, and disclosure of your personal data when accessing our educational management services.'),
                   ]),
                   NumberedSection(n: 2, title: 'Data Controller Information', children: [
                     caption('The data controller responsible for the processing of your personal data is:'),
@@ -85,7 +85,7 @@ class PrivacyScreen extends HookConsumerWidget {
                     SubCard(icon: Icon(LucideIcons.users, size: 16, color: c.primary), title: 'A. Account & Profile Information', body: 'Full name, email address, phone number, account role (Student, Parent, Tutor, Admin), assigned tuition batch, academic grade/standard, and optional profile pictures.'),
                     SubCard(icon: Icon(LucideIcons.fileText, size: 16, color: c.primary), title: 'B. Academic & Performance Records', body: 'Daily attendance logs, homework assignment submissions, test paper answer files, marks and grading assessments, tutor evaluations, and academic feedback.'),
                     SubCard(icon: Icon(LucideIcons.database, size: 16, color: c.primary), title: 'C. Financial & Fee Management Records', body: 'Tuition fee payment statuses, UPI transaction reference IDs, payment month/year, generated electronic receipts, and transaction timestamps. We do not collect or store raw debit/credit card numbers or banking passwords.'),
-                    SubCard(icon: Icon(LucideIcons.bell, size: 16, color: c.primary), title: 'D. Technical, Device & Push Notification Data', body: 'Browser type, device operating system, PWA installation metrics, service worker caching state for offline access, and Web Push Notification subscription tokens (VAPID endpoint URLs).'),
+                    SubCard(icon: Icon(LucideIcons.bell, size: 16, color: c.primary), title: 'D. Technical, Device & Push Notification Data', body: 'Device and OS details, notification tokens, diagnostic reports and offline activity.'),
                   ]),
                   const NumberedSection(n: 4, title: 'How We Use Your Information', children: [
                     Bullet(child: 'To manage student enrollment, batch scheduling, and classroom operations.'),
@@ -93,7 +93,7 @@ class PrivacyScreen extends HookConsumerWidget {
                     Bullet(child: 'To allow tutors to provide feedback and facilitate academic messaging between tutors and students.'),
                     Bullet(child: "To provide parents with direct visibility into their child's academic progress and fee payment records."),
                     Bullet(child: 'To deliver real-time push notifications regarding assignments, test announcements, and payment reminders.'),
-                    Bullet(child: 'To enable offline access through Progressive Web App local storage and background synchronization.'),
+                    Bullet(child: 'To enable offline access through device storage and background synchronization.'),
                   ]),
                   NumberedSection(n: 5, title: 'Children & Student Data Protection', children: [
                     InsetBox(borderColor: c.primary.withValues(alpha: 0.33), color: c.primary.withValues(alpha: 0.05), children: [
@@ -103,9 +103,13 @@ class PrivacyScreen extends HookConsumerWidget {
                     ]),
                   ]),
                   NumberedSection(n: 6, title: 'Third-Party Sub-Processors', children: [
-                    caption('We partner only with vetted cloud infrastructure providers subject to strict data protection standards:'),
+                    caption('Services used depend on which features you use.'),
                     const SubCard(title: 'Supabase Inc.', body: 'PostgreSQL database, Row-Level Security, and cloud storage.'),
                     const SubCard(title: 'Vercel Inc.', body: 'Application hosting, CDN edge delivery, and TLS encryption.'),
+                    const SubCard(title: 'Firebase and Expo', body: 'Device tokens and notification delivery.'),
+                    const SubCard(title: 'Google Drive and Sheets', body: 'Uploaded files and record exports where enabled.'),
+                    const SubCard(title: 'AI assistance', body: 'Questions, prompts and submitted answer images may be sent through our server to Google Gemini for feedback or grading.'),
+                    const SubCard(title: 'Diagnostics', body: 'Error reports go to our system health service and, when enabled, Sentry with an account identifier.'),
                     const SubCard(title: 'Google Identity Services', body: 'Secure OAuth 2.0 single sign-on authentication.'),
                     const SubCard(title: 'Web Push (VAPID)', body: 'Push notification delivery to supported browsers and mobile devices.'),
                   ]),
@@ -113,10 +117,10 @@ class PrivacyScreen extends HookConsumerWidget {
                     caption("We retain educational records for the duration of a student's enrollment and for up to 3 years following course completion for academic transcript and tax/receipt auditing compliance."),
                     InsetBox(children: [
                       Row(spacing: 6, children: [Icon(LucideIcons.trash2, size: 16, color: c.destructive), const AppText('How to Request Account & Data Deletion:', variant: TextVariant.label)]),
-                      const AppText('In compliance with Google Play Store data safety requirements and privacy regulations, users may request complete deletion of their account and associated personal data at any time either via our dedicated online portal or by emailing our privacy team.', variant: TextVariant.small, tone: TextTone.muted),
+                      const AppText('Users may request complete deletion of their account and associated personal data at any time either via our dedicated online portal or by emailing our privacy team.', variant: TextVariant.small, tone: TextTone.muted),
                       _OutlineButton(title: 'Account Deletion Request Portal', onPressed: openDeletePortal, icon: Icon(LucideIcons.trash2, size: 14, color: c.destructive), borderColor: c.destructive.withValues(alpha: 0.4)),
                       _OutlineButton(title: supportEmail, onPressed: () => mailto('Account and Data Deletion Request'), icon: Icon(LucideIcons.mail, size: 14, color: c.mutedForeground)),
-                      const AppText('All requests are verified and permanently fulfilled within 30 days.', variant: TextVariant.small, tone: TextTone.muted),
+                      const AppText('Payment and tax records may be retained for statutory obligations. Contact us for deletion status.', variant: TextVariant.small, tone: TextTone.muted),
                     ]),
                   ]),
                   NumberedSection(n: 8, title: 'User Rights (DPDPA 2023 & GDPR)', children: [

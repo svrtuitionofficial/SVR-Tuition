@@ -1,17 +1,16 @@
 /// Port of RN `screens/student/PaymentsScreen.tsx` (route `/student/payments?pay=<id>`, header "Fee Status").
 library;
 
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
-import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 
 import '../../auth/auth_provider.dart';
 import '../../components/payments/fee_data.dart';
 import '../../components/payments/fee_due_cards.dart';
-import '../../components/payments/fee_status_timeline.dart';
 import '../../components/payments/payment_confirmation_modal.dart';
 import '../../components/payments/receipt_sheet.dart';
 import '../../core/supabase.dart';
@@ -49,21 +48,20 @@ class StudentPaymentsData {
   }
 }
 
-Future<StudentPaymentsData> loadStudentPayments(String uid) async {
+Future<StudentPaymentsData> loadStudentPayments(String uid, {Map<String, dynamic>? studentInfo}) async {
   final feeConfig = loadFeeConfig(uid); // in parallel; never throws
-  Map<String, dynamic>? student;
-  try {
-    student = await supabase.from('profiles').select('id, full_name, created_at').eq('id', uid).maybeSingle();
-  } on PostgrestException {
-    student = null;
-  }
-  List<Map<String, dynamic>> data;
-  try {
-    data = await supabase.from('payments').select('*').eq('student_id', uid).order('created_at', ascending: false);
-  } on PostgrestException {
-    throw Exception('Failed to load payments');
-  }
-  return StudentPaymentsData(payments: data, studentInfo: student, feeConfig: await feeConfig);
+  final studentFuture = studentInfo != null
+      ? Future<Map<String, dynamic>?>.value(studentInfo)
+      : supabase.from('profiles').select('id, full_name, created_at').eq('id', uid).maybeSingle().catchError((_) => null);
+  final paymentsFuture = supabase.from('payments').select('*').eq('student_id', uid).order('created_at', ascending: false).catchError((_) => <Map<String, dynamic>>[]);
+
+  final results = await Future.wait([studentFuture, paymentsFuture, feeConfig]);
+  final payments = (results[1] as List).cast<Map<String, dynamic>>();
+  return StudentPaymentsData(
+    payments: payments,
+    studentInfo: results[0] as Map<String, dynamic>?,
+    feeConfig: results[2] as Map<String, dynamic>?,
+  );
 }
 
 int? _int(Object? v) => v is num ? v.toInt() : null;
@@ -91,11 +89,16 @@ class StudentPaymentsScreen extends HookConsumerWidget {
     final toast = ref.read(toastProvider);
     final shadows = ref.watch(perfProvider.select((p) => p.shadows));
     final profile = ref.watch(profileProvider);
-    final uid = profile!.id;
+    final uid = profile?.id ?? '';
+    final cachedProfile = useMemoized(() => {
+      'id': profile?.id,
+      'full_name': profile?.fullName,
+      'created_at': profile?.createdAt,
+    }, [profile?.id, profile?.fullName, profile?.createdAt]);
 
     final d = useAsyncData<StudentPaymentsData>(
-      () => loadStudentPayments(uid),
-      cacheKey: 'student-payments:$uid',
+      () => uid.isEmpty ? Completer<StudentPaymentsData>().future : loadStudentPayments(uid, studentInfo: cachedProfile),
+      cacheKey: uid.isEmpty ? null : 'student-payments:$uid',
       keys: [uid],
       decode: StudentPaymentsData.fromJson,
       encode: (v) => v.toJson(),
@@ -117,9 +120,8 @@ class StudentPaymentsScreen extends HookConsumerWidget {
       final y = int.tryParse(yearFilter.value) ?? currentYear;
       return y == currentYear ? dues : computeStudentDues(createdAt, payments, y, schedule: schedule);
     }, [dues, createdAt, payments, yearFilter.value, currentYear, schedule]);
-    final submissions = useMemoized(() => recentSubmissions(payments), [payments]);
     final filteredHistory = useMemoized(() => payments.where((p) => '${p['year']}' == yearFilter.value).toList(), [payments, yearFilter.value]);
-    final studentLabel = _str(data?.studentInfo?['full_name']) ?? _str(profile.fullName) ?? 'Student';
+    final studentLabel = _str(data?.studentInfo?['full_name']) ?? _str(profile?.fullName) ?? 'Student';
 
     // Open direct payment modal
     Future<void> initiatePayment(PendingUpiTarget target, {String? detail}) async {
@@ -196,8 +198,11 @@ class StudentPaymentsScreen extends HookConsumerWidget {
     // Reopen a UPI payment interrupted by Android killing the app while the UPI app was in front.
     useEffect(() {
       var active = true;
-      getPendingUpi(uid).then((p) {
-        if (active && p != null) initiatePayment(p.target);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!active) return;
+        getPendingUpi(uid).then((p) {
+          if (active && p != null) initiatePayment(p.target);
+        });
       });
       return () => active = false;
     }, [uid]);
@@ -266,89 +271,358 @@ class StudentPaymentsScreen extends HookConsumerWidget {
 
     Widget heroBanner() {
       final hasDue = dues.totalDuePaise > 0;
+      final count = dues.unpaidMonths.length;
       return Container(
-        padding: const EdgeInsets.all(Spacing.md),
+        padding: const EdgeInsets.symmetric(horizontal: Spacing.lg, vertical: Spacing.lg),
         decoration: BoxDecoration(
-          color: hasDue ? (isDark ? const Color.fromRGBO(244, 63, 94, 0.08) : const Color(0xfffff1f2)) : (isDark ? const Color.fromRGBO(16, 185, 129, 0.08) : const Color(0xfff0fdf4)),
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: isDark
+                ? const [Color(0xff090d16), Color(0xff0f172a)]
+                : const [Color(0xff0f172a), Color(0xff1e293b)],
+          ),
           borderRadius: BorderRadius.circular(Radii.xl),
-          border: Border.all(color: hasDue ? (isDark ? const Color.fromRGBO(244, 63, 94, 0.3) : const Color(0xfffecdd3)) : (isDark ? const Color.fromRGBO(16, 185, 129, 0.3) : Palette.emerald[200]!)),
-          boxShadow: shadows ? Shadows.card : null,
+          border: Border.all(
+            color: isDark ? const Color(0xff1e293b) : const Color(0xff334155),
+            width: 1,
+          ),
+          boxShadow: shadows
+              ? [
+                  BoxShadow(
+                    color: const Color(0xff0f172a).withValues(alpha: 0.25),
+                    blurRadius: 18,
+                    offset: const Offset(0, 8),
+                  ),
+                ]
+              : null,
         ),
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          spacing: Spacing.xs,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              decoration: BoxDecoration(
-                color: hasDue ? (isDark ? const Color.fromRGBO(244, 63, 94, 0.2) : const Color(0xffffe4e6)) : (isDark ? const Color.fromRGBO(16, 185, 129, 0.2) : Palette.emerald[100]),
-                borderRadius: BorderRadius.circular(Radii.full),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                spacing: 6,
-                children: [
-                  if (hasDue) Container(width: 6, height: 6, decoration: BoxDecoration(color: Palette.rose[600], shape: BoxShape.circle)) else Icon(LucideIcons.circleCheck, size: 13, color: Palette.emerald[600]),
-                  Flexible(
-                    child: Text(
-                      hasDue ? '${dues.unpaidMonths.length} ${dues.unpaidMonths.length == 1 ? 'Month' : 'Months'} Pending' : 'All Fees Cleared',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontWeight: FontWeight.w700,
-                        fontSize: 11,
-                        letterSpacing: 0.3,
-                        color: hasDue ? (isDark ? const Color(0xfffda4af) : Palette.rose[700]) : (isDark ? Palette.emerald[300] : Palette.emerald[700]),
-                      ),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4.5),
+                  decoration: BoxDecoration(
+                    color: hasDue
+                        ? const Color(0xff2d1519)
+                        : const Color(0xff062319),
+                    borderRadius: BorderRadius.circular(Radii.full),
+                    border: Border.all(
+                      color: hasDue
+                          ? const Color(0xff4c1d24)
+                          : const Color(0xff064e3b),
+                      width: 1,
                     ),
                   ),
-                ],
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.only(top: 2),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (hasDue)
+                        Container(
+                          width: 6.5,
+                          height: 6.5,
+                          decoration: const BoxDecoration(
+                            color: Color(0xfff43f5e),
+                            shape: BoxShape.circle,
+                          ),
+                        )
+                      else
+                        const Icon(LucideIcons.circleCheck, size: 12, color: Color(0xff34d399)),
+                      const SizedBox(width: 6),
+                      Text(
+                        hasDue
+                            ? '$count ${count == 1 ? 'Month' : 'Months'} Pending'
+                            : 'All Fees Cleared',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w600,
+                          fontSize: 11.5,
+                          letterSpacing: 0.2,
+                          color: hasDue ? const Color(0xfffda4af) : const Color(0xff6ee7b7),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Flexible(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: 0.07),
+                      borderRadius: BorderRadius.circular(Radii.full),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
                       children: [
-                        AppText(hasDue ? 'TOTAL OUTSTANDING' : 'BALANCE DUE', variant: TextVariant.caption, tone: TextTone.muted, fontWeight: FontWeight.w700, fontSize: 10, maxLines: 1, style: const TextStyle(letterSpacing: 0.8)),
-                        // Money never truncates: shrink the figure to the space left beside the button.
-                        FittedBox(
-                          fit: BoxFit.scaleDown,
-                          alignment: Alignment.centerLeft,
+                        const Icon(LucideIcons.graduationCap, size: 12, color: Color(0xff94a3b8)),
+                        const SizedBox(width: 5),
+                        Flexible(
                           child: Text(
-                            hasDue ? formatRupees(dues.totalDuePaise) : '₹0',
+                            studentLabel,
                             maxLines: 1,
-                            style: TextStyle(fontSize: 26, fontWeight: FontWeight.w900, letterSpacing: -0.5, color: hasDue ? (isDark ? const Color(0xfffda4af) : Palette.rose[700]) : (isDark ? Palette.emerald[300] : Palette.emerald[700])),
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w500,
+                              color: Color(0xffcbd5e1),
+                            ),
                           ),
                         ),
                       ],
                     ),
                   ),
-                  if (hasDue)
-                    AppButton(
-                      borderRadius: BorderRadius.circular(Radii.full),
-                      title: 'Pay Fees',
-                      size: ButtonSize.sm,
-                      onPressed: openChooser,
-                      icon: const Icon(LucideIcons.arrowRight, size: 14, color: Palette.white),
-                      color: Palette.rose[600],
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
-                    )
-                  else
-                    AppButton(borderRadius: BorderRadius.circular(Radii.full), title: 'Pay Advance', size: ButtonSize.sm, variant: ButtonVariant.outline, onPressed: openChooser, padding: const EdgeInsets.symmetric(horizontal: 16)),
-                ],
-              ),
+                ),
+              ],
             ),
+            const SizedBox(height: Spacing.lg),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        hasDue ? 'TOTAL OUTSTANDING' : 'CURRENT BALANCE',
+                        style: const TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 1.1,
+                          color: Color(0xff94a3b8),
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          hasDue ? formatRupees(dues.totalDuePaise) : '₹0',
+                          style: const TextStyle(
+                            fontSize: 34,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: -0.8,
+                            color: Color(0xfff8fafc),
+                            fontFeatures: [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                AppButton(
+                  borderRadius: BorderRadius.circular(Radii.full),
+                  title: hasDue ? 'Pay Fees' : 'Pay Advance',
+                  size: ButtonSize.sm,
+                  variant: hasDue ? ButtonVariant.primary : ButtonVariant.outline,
+                  onPressed: openChooser,
+                  icon: Icon(
+                    hasDue ? LucideIcons.arrowRight : LucideIcons.wallet,
+                    size: 14,
+                    color: Colors.white,
+                  ),
+                  color: hasDue ? const Color(0xffe11d48) : null,
+                  padding: const EdgeInsets.symmetric(horizontal: 18),
+                ),
+              ],
+            ),
+            if (hasDue && dues.oldestUnpaidMonth != null) ...[
+              const SizedBox(height: Spacing.md),
+              Container(
+                padding: const EdgeInsets.only(top: Spacing.sm),
+                decoration: const BoxDecoration(
+                  border: Border(top: BorderSide(color: Color(0xff1e293b), width: 1)),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(LucideIcons.calendarClock, size: 12, color: Color(0xff64748b)),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        'Oldest due from ${dues.oldestUnpaidMonth!.monthName} ${dues.oldestUnpaidMonth!.year} · Monthly fee ${formatRupees(dues.monthlyFeePaise)}',
+                        style: const TextStyle(
+                          fontSize: 11,
+                          color: Color(0xff94a3b8),
+                          fontWeight: FontWeight.w400,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ],
         ),
       );
     }
 
+    void showHistorySheet() {
+      showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        backgroundColor: c.card,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(Radii.xl)),
+        ),
+        builder: (ctx) {
+          final isDarkTheme = Theme.of(ctx).brightness == Brightness.dark;
+          return SafeArea(
+            child: Container(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.sizeOf(ctx).height * 0.75,
+              ),
+              padding: const EdgeInsets.all(Spacing.lg),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const AppText('Payment Records', variant: TextVariant.subheading, fontWeight: FontWeight.w800),
+                      AppBadge(label: '${filteredHistory.length} records'),
+                    ],
+                  ),
+                  const SizedBox(height: Spacing.xs),
+                  Text(
+                    'Archived payment transactions and receipts for ${yearFilter.value}',
+                    style: TextStyle(fontSize: 12, color: c.mutedForeground),
+                  ),
+                  const SizedBox(height: Spacing.md),
+                  if (filteredHistory.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: Spacing.xl),
+                      child: EmptyState(
+                        title: 'No payment records for ${yearFilter.value}',
+                        icon: Icon(LucideIcons.history, size: 26, color: c.mutedForeground),
+                      ),
+                    )
+                  else
+                    Flexible(
+                      child: ListView.separated(
+                        shrinkWrap: true,
+                        itemCount: filteredHistory.length,
+                        separatorBuilder: (_, _) => Divider(height: 1, color: c.border.withValues(alpha: 0.6)),
+                        itemBuilder: (_, i) {
+                          final p = filteredHistory[i];
+                          return InkWell(
+                            onTap: isPaidLikePaymentStatus(p['status'])
+                                ? () {
+                                    Navigator.of(ctx).pop();
+                                    showReceipt(p);
+                                  }
+                                : null,
+                            borderRadius: BorderRadius.circular(Radii.md),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(vertical: Spacing.md),
+                              child: Row(
+                                spacing: Spacing.md,
+                                children: [
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        AppText(paymentLabelOf(p), variant: TextVariant.label, fontWeight: FontWeight.w700, maxLines: 2),
+                                        AppText(_historyDate(p['created_at']), variant: TextVariant.small, tone: TextTone.muted, maxLines: 1),
+                                        if (!isPaidLikePaymentStatus(p['status']))
+                                          Padding(
+                                            padding: const EdgeInsets.only(top: 4),
+                                            child: AppBadge(
+                                              label: formatPaymentStatusLabel(p['status']),
+                                              tone: _statusTone[normalizePaymentStatus(p['status']) ?? 'unknown'] ?? BadgeTone.neutral,
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                  ),
+                                  if (isPaidLikePaymentStatus(p['status']))
+                                    Column(
+                                      crossAxisAlignment: CrossAxisAlignment.end,
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        AppText(
+                                          formatRupees(_int(p['amount'])),
+                                          variant: TextVariant.body,
+                                          fontWeight: FontWeight.w700,
+                                          color: isDarkTheme ? Palette.emerald[300] : Palette.emerald[700],
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Icon(LucideIcons.circleCheck, size: 11, color: Palette.emerald[600]),
+                                            const SizedBox(width: 3),
+                                            AppText(
+                                              'Cleared',
+                                              variant: TextVariant.caption,
+                                              fontWeight: FontWeight.w600,
+                                              color: Palette.emerald[600],
+                                              fontSize: 11,
+                                            ),
+                                          ],
+                                        ),
+                                      ],
+                                    )
+                                  else
+                                    AppButton(
+                                      borderRadius: BorderRadius.circular(Radii.full),
+                                      title: 'Pay',
+                                      size: ButtonSize.sm,
+                                      onPressed: () {
+                                        Navigator.of(ctx).pop();
+                                        payPending(p);
+                                      },
+                                      color: Palette.amber[600],
+                                    ),
+                                ],
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          );
+        },
+      );
+    }
+
     return Scaffold(
-      appBar: stackAppBar(context, ref, 'Fee Status'),
+      appBar: stackAppBar(
+        context,
+        ref,
+        'Fee Status',
+        actions: [
+          PopupMenuButton<String>(
+            icon: Icon(LucideIcons.ellipsisVertical, size: 20, color: c.mutedForeground),
+            tooltip: 'Options',
+            color: c.card,
+            elevation: 4,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(Radii.md), side: BorderSide(color: c.border, width: hairline)),
+            onSelected: (val) {
+              if (val == 'history') showHistorySheet();
+            },
+            itemBuilder: (_) => [
+              PopupMenuItem<String>(
+                value: 'history',
+                child: Row(
+                  spacing: Spacing.sm,
+                  children: [
+                    Icon(LucideIcons.history, size: 16, color: c.foreground),
+                    AppText('Payment Records', variant: TextVariant.body, color: c.foreground),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
       body: AppScreen(
         onRefresh: d.refresh,
         refreshing: d.refreshing,
@@ -359,35 +633,17 @@ class StudentPaymentsScreen extends HookConsumerWidget {
             // Say why chat/downloads are locked; the Pay buttons below are the way out.
             ?accountNotice(paymentRestriction(profile)),
 
-            // Sleek Top Header (button drops below the title on narrow phones / large text)
-            Reveal(
-              child: Wrap(
-                alignment: WrapAlignment.spaceBetween,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                spacing: Spacing.md,
-                runSpacing: Spacing.sm,
-                children: [
-                  const AppText('Fee Status', variant: TextVariant.title, fontWeight: FontWeight.w800, fontSize: 22),
-                  if (dues.totalDuePaise > 0)
-                    AppButton(borderRadius: BorderRadius.circular(Radii.full), title: 'Pay Fees', size: ButtonSize.sm, onPressed: openChooser, icon: const Icon(LucideIcons.creditCard, size: 14, color: Palette.white), padding: const EdgeInsets.symmetric(horizontal: 14))
-                  else
-                    AppButton(borderRadius: BorderRadius.circular(Radii.full), title: 'Pay Advance', size: ButtonSize.sm, variant: ButtonVariant.outline, onPressed: openChooser, icon: Icon(LucideIcons.wallet, size: 14, color: c.foreground), padding: const EdgeInsets.symmetric(horizontal: 14)),
-                ],
-              ),
-            ),
-
             if (d.loading && data == null)
               const SkeletonPayments()
             else if (d.error != null && data == null)
               ErrorState(error: d.error, onRetry: d.refetch)
             else ...[
               // Outstanding Balance Hero Card
-              Reveal(delay: 40, child: heroBanner()),
+              RepaintBoundary(child: heroBanner()),
 
               // One card per unpaid month (breakdown + one-tap UPI), and "pay all dues" in one payment.
               if (dues.unpaidMonths.isNotEmpty)
-                Reveal(
-                  delay: 80,
+                RepaintBoundary(
                   child: FeeDueCards(
                     dues: dues,
                     onPayMonth: payForMonthState,
@@ -396,73 +652,14 @@ class StudentPaymentsScreen extends HookConsumerWidget {
                   ),
                 ),
 
-              // Paid → Verifying → Verified for what the family submitted recently, with receipts.
-              if (submissions.isNotEmpty) Reveal(delay: 100, child: FeeSubmissionsCard(submissions: submissions, onReceipt: showReceipt)),
-
               // 12-Month Interactive Grid with Integrated Year Switcher
-              Reveal(
-                delay: 120,
+              RepaintBoundary(
                 child: FeeTrackerCard(
                   dues: yearDues,
                   yearFilter: yearFilter.value,
                   onYearChanged: (y) => yearFilter.value = y,
                   onShowReceipt: showReceipt,
                   onPayMonth: payForMonthState,
-                ),
-              ),
-
-              // Payment History
-              Reveal(
-                delay: 160,
-                child: AppCard(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      CardHeader(title: 'Payment History & Receipts', right: AppBadge(label: '${filteredHistory.length} records')),
-                      if (filteredHistory.isEmpty)
-                        EmptyState(title: 'No payment records for ${yearFilter.value}', icon: Icon(LucideIcons.receipt, size: 26, color: c.mutedForeground))
-                      else
-                        for (final (i, p) in filteredHistory.indexed)
-                          Container(
-                            padding: const EdgeInsets.symmetric(vertical: Spacing.md),
-                            decoration: i < filteredHistory.length - 1 ? BoxDecoration(border: Border(bottom: BorderSide(width: hairline, color: c.border))) : null,
-                            child: Row(
-                              spacing: Spacing.md,
-                              children: [
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      AppText(paymentLabelOf(p), variant: TextVariant.label, fontWeight: FontWeight.w700, maxLines: 2),
-                                      AppText(_historyDate(p['created_at']), variant: TextVariant.small, tone: TextTone.muted, maxLines: 1),
-                                      Padding(
-                                        padding: const EdgeInsets.only(top: 4),
-                                        child: Wrap(
-                                          spacing: Spacing.sm,
-                                          runSpacing: Spacing.xs,
-                                          crossAxisAlignment: WrapCrossAlignment.center,
-                                          children: [
-                                            if (isPaidLikePaymentStatus(p['status']))
-                                              AppBadge(label: 'Fee Cleared ✓', tone: BadgeTone.success, icon: Icon(LucideIcons.circleCheck, size: 12, color: Palette.emerald[600]))
-                                            else ...[
-                                              AppText(formatRupees(_int(p['amount'])), variant: TextVariant.subheading, fontWeight: FontWeight.w800, color: Palette.rose[600]),
-                                              AppBadge(label: formatPaymentStatusLabel(p['status']), tone: _statusTone[normalizePaymentStatus(p['status']) ?? 'unknown'] ?? BadgeTone.neutral),
-                                            ],
-                                          ],
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                if (isPaidLikePaymentStatus(p['status']))
-                                  AppButton(borderRadius: BorderRadius.circular(Radii.full), title: 'Receipt', size: ButtonSize.sm, variant: ButtonVariant.outline, onPressed: () => showReceipt(p), icon: Icon(LucideIcons.receipt, size: 14, color: c.foreground))
-                                else
-                                  AppButton(borderRadius: BorderRadius.circular(Radii.full), title: 'Pay', size: ButtonSize.sm, onPressed: () => payPending(p), color: Palette.amber[600]),
-                              ],
-                            ),
-                          ),
-                    ],
-                  ),
                 ),
               ),
             ],

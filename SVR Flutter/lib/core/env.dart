@@ -11,6 +11,9 @@ class Env {
   /// Deployed Next.js backend (API routes are reused, not duplicated). No trailing slash.
   static String get apiUrl => _apiUrlRaw.endsWith('/') ? _apiUrlRaw.substring(0, _apiUrlRaw.length - 1) : _apiUrlRaw;
 
+  /// Google Drive Doubts folder ID
+  static const doubtsFolderId = String.fromEnvironment('GOOGLE_DRIVE_DOUBTS_FOLDER_ID', defaultValue: '1kfOgEapbsY_c3jg8tViyGOrnkUL0rKgO');
+
   static bool get isSupabaseConfigured =>
       supabaseUrl.startsWith('http') && supabaseAnonKey.length > 20 && supabaseAnonKey != 'your_anon_key_here';
 }
