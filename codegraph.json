@@ -1,0 +1,29 @@
+{
+  "exclude": [
+    "node_modules/",
+    "**/node_modules/",
+    ".next/",
+    "**/.next/",
+    "out/",
+    "**/out/",
+    "dist/",
+    "**/dist/",
+    "build/",
+    "**/build/",
+    ".dart_tool/",
+    "**/.dart_tool/",
+    ".codegraph/",
+    "**/.codegraph/",
+    "graphify-out/",
+    "**/graphify-out/",
+    ".git/",
+    "**/.git/",
+    "**/android/build/",
+    "**/android/app/build/",
+    "**/android/.gradle/",
+    "**/ios/build/",
+    "**/ios/Pods/",
+    "**/playwright-report/",
+    "**/test-results/"
+  ]
+}

@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useCallback } from 'react'
 import { usePathname } from 'next/navigation'
+import { toast } from 'sonner'
 import { BellRing, Sparkles, X } from 'lucide-react'
 import {
   isPushSupported,
@@ -31,15 +32,13 @@ function isOffline() {
  * - If already allowed: silently syncs in the background with zero popups.
  */
 export function PushNotificationProvider({ userId: _userId }: { userId?: string }) {
+  const [needsInstall, setNeedsInstall] = useState(false)
   const [showPrompt, setShowPrompt] = useState(false)
   const [isSubscribing, setIsSubscribing] = useState(false)
   const pathname = usePathname()
 
   const checkAndPrompt = useCallback(async () => {
-    // Push not supported
-    if (!isPushSupported()) return
-
-    // Do not show on login/signup pages
+    // Do not show on login/signup pages or when offline
     if (pathname === '/login' || pathname === '/signup') {
       setShowPrompt(false)
       return
@@ -49,6 +48,29 @@ export function PushNotificationProvider({ userId: _userId }: { userId?: string 
       setShowPrompt(false)
       return
     }
+
+    // Check session & 24h cooldown helper
+    const isDismissed = () => {
+      if (typeof window === 'undefined') return false
+      if (sessionStorage.getItem(PUSH_SESSION_DISMISSED_KEY) === 'true') return true
+      const dismissedAt = localStorage.getItem(PUSH_DISMISSED_AT_KEY)
+      if (dismissedAt) {
+        const elapsed = Date.now() - parseInt(dismissedAt, 10)
+        if (elapsed < COOLDOWN_24H_MS) return true
+      }
+      return false
+    }
+
+    // iOS Safari requires Add to Home Screen (standalone) for Web Push (iOS 16.4+)
+    const ios = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+    const standalone = window.matchMedia('(display-mode: standalone)').matches || (navigator as Navigator & { standalone?: boolean }).standalone
+    if (ios && !standalone) {
+      setNeedsInstall(true)
+      setShowPrompt(!isDismissed())
+      return
+    }
+    setNeedsInstall(false)
+    if (!isPushSupported()) return
 
     const permission = getPermissionStatus()
 
@@ -73,26 +95,13 @@ export function PushNotificationProvider({ userId: _userId }: { userId?: string 
       return
     }
 
-    // 2. Check if user already dismissed in this current session
-    const isSessionDismissed =
-      typeof window !== 'undefined' ? sessionStorage.getItem(PUSH_SESSION_DISMISSED_KEY) : null
-    if (isSessionDismissed === 'true') {
+    // 2. Respect dismissal cooldown
+    if (isDismissed()) {
       setShowPrompt(false)
       return
     }
 
-    // 3. Check if user dismissed within the last 24 hours
-    const dismissedAt =
-      typeof window !== 'undefined' ? localStorage.getItem(PUSH_DISMISSED_AT_KEY) : null
-    if (dismissedAt) {
-      const elapsed = Date.now() - parseInt(dismissedAt, 10)
-      if (elapsed < COOLDOWN_24H_MS) {
-        setShowPrompt(false)
-        return
-      }
-    }
-
-    // 4. User hasn't allowed notifications yet -> show prompt
+    // 3. User hasn't allowed notifications yet -> show prompt
     setTimeout(() => {
       setShowPrompt(true)
     }, 1000)
@@ -190,22 +199,22 @@ export function PushNotificationProvider({ userId: _userId }: { userId?: string 
             <div className="flex items-center gap-1.5">
               <Sparkles className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
               <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                Enable Notifications
+                {needsInstall ? 'Install for notifications' : 'Enable Notifications'}
               </h3>
             </div>
 
             <p className="mt-1.5 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-              Get instant updates for homework assignments, exam schedules, attendance, and important announcements.
+              {needsInstall ? 'On iPhone or iPad (iOS 16.4+), use Share → Add to Home Screen. Open the installed app, then tap Allow to receive quiz and homework alerts.' : 'Get updates for quizzes, homework, attendance, and announcements, even when the app is closed.'}
             </p>
 
             <div className="mt-4 flex items-center gap-2.5">
               <button
                 type="button"
                 onClick={handleAllow}
-                disabled={isSubscribing}
+                disabled={isSubscribing || needsInstall}
                 className="flex-1 rounded-xl bg-gradient-to-r from-indigo-600 to-purple-600 px-4 py-2.5 text-xs font-bold text-white shadow-md shadow-indigo-500/20 transition-all hover:opacity-95 active:scale-95 disabled:opacity-50"
               >
-                {isSubscribing ? 'Enabling...' : 'Allow'}
+                {needsInstall ? 'Install first' : isSubscribing ? 'Enabling...' : 'Allow'}
               </button>
 
               <button

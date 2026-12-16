@@ -173,7 +173,7 @@ class ParentDashboardScreen extends HookConsumerWidget {
         children: [
           ChildHeaderCard(student: student, avatarColor: accent.primary),
 
-          TodayTuitionScheduleWidget(timing: dash.data?.timing, role: UserRole.parent, onManage: () => context.go('/parent/calendar')),
+          TodayTuitionScheduleWidget(timing: dash.data?.timing, role: UserRole.parent, studentId: student.id, onManage: () => context.go('/parent/calendar')),
 
           FeatureShortcuts(title: "Your child's growth", items: [
             (label: 'Progress Insights', sub: 'Strengths, weak chapters, rank', icon: LucideIcons.chartLine, color: Palette.indigo[600]!, path: '/parent/insights'),

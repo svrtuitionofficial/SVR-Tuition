@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { getClientIdentifier, getRetryAfterSeconds, ratelimit, rateLimitHeaders } from '@/lib/rate-limit';
-import { sanitizeInput, sanitizeDescription, sanitizeUrl } from '@/lib/sanitize';
+import { sanitizeInput, sanitizeDescription, sanitizeUrl, sanitizeUUID } from '@/lib/sanitize';
 import { logPaymentTransactionEvent } from '@/lib/google-events';
 import { runSync } from '@/lib/sheets-sync';
 import { isGoogleConfigured } from '@/lib/google-auth';
@@ -638,9 +638,10 @@ export async function DELETE(request: NextRequest) {
       return NextResponse.json({ error: 'Only admin can delete payment records. Edit the entry instead.' }, { status: 403 });
     }
 
-    const paymentId = new URL(request.url).searchParams.get('paymentId');
+    const rawPaymentId = new URL(request.url).searchParams.get('paymentId');
+    const paymentId = rawPaymentId ? sanitizeUUID(rawPaymentId) : null;
     if (!paymentId) {
-      return NextResponse.json({ error: 'paymentId is required' }, { status: 400 });
+      return NextResponse.json({ error: 'Valid paymentId is required' }, { status: 400 });
     }
 
     const { data: deleted, error } = await supabase
@@ -652,7 +653,7 @@ export async function DELETE(request: NextRequest) {
 
     if (error) {
       console.error('Error deleting payment:', error);
-      return NextResponse.json({ error: 'Failed to delete payment' }, { status: 500 });
+      return NextResponse.json({ error: error.message || 'Failed to delete payment' }, { status: 500 });
     }
     if (!deleted) {
       return NextResponse.json({ error: 'Payment not found' }, { status: 404 });

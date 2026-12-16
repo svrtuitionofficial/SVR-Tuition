@@ -7,10 +7,12 @@ class TuitionTiming {
   final String? morningStartTime;
   final String? morningEndTime;
   final bool morningActive;
+  final String? morningSubject;
   final String? morningNotes;
   final String? eveningStartTime;
   final String? eveningEndTime;
   final bool eveningActive;
+  final String? eveningSubject;
   final String? eveningNotes;
   final bool isHoliday;
   final String? holidayReason;
@@ -27,10 +29,12 @@ class TuitionTiming {
     this.morningStartTime,
     this.morningEndTime,
     this.morningActive = false,
+    this.morningSubject,
     this.morningNotes,
     this.eveningStartTime,
     this.eveningEndTime,
     this.eveningActive = false,
+    this.eveningSubject,
     this.eveningNotes,
     this.isHoliday = false,
     this.holidayReason,
@@ -48,10 +52,12 @@ class TuitionTiming {
         morningStartTime: j['morning_start_time'] as String?,
         morningEndTime: j['morning_end_time'] as String?,
         morningActive: (j['morning_active'] as bool?) ?? false,
+        morningSubject: j['morning_subject'] as String?,
         morningNotes: j['morning_notes'] as String?,
         eveningStartTime: j['evening_start_time'] as String?,
         eveningEndTime: j['evening_end_time'] as String?,
         eveningActive: (j['evening_active'] as bool?) ?? false,
+        eveningSubject: j['evening_subject'] as String?,
         eveningNotes: j['evening_notes'] as String?,
         isHoliday: (j['is_holiday'] as bool?) ?? false,
         holidayReason: j['holiday_reason'] as String?,
@@ -69,10 +75,12 @@ class TuitionTiming {
         'morning_start_time': morningStartTime,
         'morning_end_time': morningEndTime,
         'morning_active': morningActive,
+        'morning_subject': morningSubject,
         'morning_notes': morningNotes,
         'evening_start_time': eveningStartTime,
         'evening_end_time': eveningEndTime,
         'evening_active': eveningActive,
+        'evening_subject': eveningSubject,
         'evening_notes': eveningNotes,
         'is_holiday': isHoliday,
         'holiday_reason': holidayReason,

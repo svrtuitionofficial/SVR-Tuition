@@ -3,11 +3,14 @@
 /// A user who turns off "online status" never tracks presence, so nobody can see them online.
 library;
 
+import 'dart:async';
+
 import 'package:flutter/foundation.dart' show setEquals;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../data/repositories/portal_workflows_repository.dart';
 import '../core/supabase.dart';
 import 'device_profile.dart';
 
@@ -102,6 +105,31 @@ class ChatPrivacy {
   final bool readReceipts;
   final bool onlineStatus;
   const ChatPrivacy({required this.readReceipts, required this.onlineStatus});
+}
+
+String? useLastSeen(String peerId) {
+  final value = useState<String?>(null);
+  useEffect(() {
+    var alive = true;
+    value.value = null;
+    const repo = PortalWorkflowsRepository();
+    Future<void> load() async {
+      if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
+      try {
+        final formatted = await repo.getFormattedPeerLastSeen(peerId);
+        if (alive) value.value = formatted;
+      } catch (_) {}
+    }
+    load();
+    final timer = Timer.periodic(const Duration(minutes: 1), (_) => load());
+    final lifecycle = AppLifecycleListener(onResume: load);
+    return () {
+      alive = false;
+      timer.cancel();
+      lifecycle.dispose();
+    };
+  }, [peerId]);
+  return value.value;
 }
 
 /// Peer's privacy flags; defaults to "on" until loaded or if the columns are missing.

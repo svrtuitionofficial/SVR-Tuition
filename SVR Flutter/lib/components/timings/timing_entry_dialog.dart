@@ -82,10 +82,12 @@ class _TimingEntrySheet extends HookConsumerWidget {
     final morningActive = useState(existing != null ? existing.morningActive : !isSunday);
     final morningStart = useState(existing?.morningStartTime ?? '06:00');
     final morningEnd = useState(existing?.morningEndTime ?? '08:00');
+    final morningSubject = useState(existing?.morningSubject ?? '');
     final morningNotes = useState(existing?.morningNotes ?? '');
     final eveningActive = useState(existing != null ? existing.eveningActive : !isSunday);
     final eveningStart = useState(existing?.eveningStartTime ?? '17:30');
     final eveningEnd = useState(existing?.eveningEndTime ?? '20:30');
+    final eveningSubject = useState(existing?.eveningSubject ?? '');
     final eveningNotes = useState(existing?.eveningNotes ?? '');
     final bulkMode = useState(BulkOption.single);
     final isSaving = useState(false);
@@ -107,10 +109,12 @@ class _TimingEntrySheet extends HookConsumerWidget {
           'morning_active': m,
           'morning_start_time': m ? morningStart.value : null,
           'morning_end_time': m ? morningEnd.value : null,
+          'morning_subject': morningSubject.value.trim().isEmpty ? null : morningSubject.value.trim(),
           'morning_notes': m ? (morningNotes.value.trim().isEmpty ? null : morningNotes.value.trim()) : null,
           'evening_active': e,
           'evening_start_time': e ? eveningStart.value : null,
           'evening_end_time': e ? eveningEnd.value : null,
+          'evening_subject': eveningSubject.value.trim().isEmpty ? null : eveningSubject.value.trim(),
           'evening_notes': e ? (eveningNotes.value.trim().isEmpty ? null : eveningNotes.value.trim()) : null,
         };
         await onSave(payload, bulkMode.value);
@@ -257,6 +261,8 @@ class _TimingEntrySheet extends HookConsumerWidget {
             setStart: (v) => morningStart.value = v,
             end: morningEnd.value,
             setEnd: (v) => morningEnd.value = v,
+            subject: morningSubject.value,
+            setSubject: (v) => morningSubject.value = v,
             notes: morningNotes.value,
             setNotes: (v) => morningNotes.value = v,
             presets: morningPresets,
@@ -274,6 +280,8 @@ class _TimingEntrySheet extends HookConsumerWidget {
             setStart: (v) => eveningStart.value = v,
             end: eveningEnd.value,
             setEnd: (v) => eveningEnd.value = v,
+            subject: eveningSubject.value,
+            setSubject: (v) => eveningSubject.value = v,
             notes: eveningNotes.value,
             setNotes: (v) => eveningNotes.value = v,
             presets: eveningPresets,
@@ -349,8 +357,8 @@ class _SessionCard extends ConsumerWidget {
   final Color accent;
   final bool active;
   final ValueChanged<bool> setActive;
-  final String start, end, notes;
-  final ValueChanged<String> setStart, setEnd, setNotes;
+  final String start, end, notes, subject;
+  final ValueChanged<String> setStart, setEnd, setNotes, setSubject;
   final List<TimingPreset> presets;
   final String presetLabel, notesPlaceholder, offLabel;
   const _SessionCard({
@@ -363,6 +371,8 @@ class _SessionCard extends ConsumerWidget {
     required this.setStart,
     required this.end,
     required this.setEnd,
+    required this.subject,
+    required this.setSubject,
     required this.notes,
     required this.setNotes,
     required this.presets,
@@ -455,6 +465,7 @@ class _SessionCard extends ConsumerWidget {
                 ),
               ],
             ),
+            AppInput(label: 'Subject', value: subject, onChanged: setSubject, placeholder: 'e.g. Mathematics'),
             AppInput(label: '${title == 'Morning Tuition' ? 'Morning' : 'Evening'} Session Topic / Notes (Optional)', placeholder: notesPlaceholder, value: notes, onChanged: setNotes),
           ],
         ],

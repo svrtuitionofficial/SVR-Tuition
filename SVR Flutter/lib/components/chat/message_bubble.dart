@@ -1,10 +1,13 @@
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:intl/intl.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../core/api.dart';
+import '../../data/repositories/portal_workflows_repository.dart';
 import '../../lib/confirm.dart';
 import '../../lib/device_profile.dart';
 import '../../lib/files.dart';
@@ -68,6 +71,7 @@ class MessageBubble extends ConsumerWidget {
 
   /// When set (tutor chat), long-pressing any message offers "Delete for everyone".
   final void Function(ChatMessage)? onDeleteForEveryone;
+  final VoidCallback? onEdited;
 
   const MessageBubble({
     super.key,
@@ -81,6 +85,7 @@ class MessageBubble extends ConsumerWidget {
     required this.onRetry,
     required this.onDiscard,
     this.onDeleteForEveryone,
+    this.onEdited,
   });
 
   @override
@@ -113,6 +118,96 @@ class MessageBubble extends ConsumerWidget {
       if (ok) onDeleteForEveryone?.call(m);
     }
 
+    String fmtTimestamp(String? iso, String fallback) {
+      if (iso == null || iso.isEmpty) return fallback;
+      final d = DateTime.tryParse(iso)?.toLocal();
+      return d == null ? fallback : DateFormat('d MMM y, h:mm a').format(d);
+    }
+
+    Future<void> actions() async {
+      final hasCopyText = !deleted && (m.text ?? '').trim().isNotEmpty;
+      final canEdit = mine && hasCopyText && !m.isPending && !m.isFailed;
+      await showAppSheet<void>(
+        context,
+        title: 'Message actions',
+        builder: (ctx) => Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (hasCopyText)
+              ListTile(
+                leading: const Icon(LucideIcons.copy, size: 18),
+                title: const Text('Copy text'),
+                onTap: () async {
+                  Navigator.of(ctx).pop();
+                  await Clipboard.setData(ClipboardData(text: m.text ?? ''));
+                  ref.read(toastProvider).success('Message copied');
+                },
+              ),
+            ListTile(
+              leading: const Icon(LucideIcons.info, size: 18),
+              title: const Text('Message info'),
+              onTap: () {
+                Navigator.of(ctx).pop();
+                showAppSheet<void>(
+                  context,
+                  title: 'Message info',
+                  subtitle: 'Delivery & read details',
+                  builder: (_) => Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    spacing: Spacing.sm,
+                    children: [
+                      AppCard(
+                        padding: const EdgeInsets.all(Spacing.md),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          spacing: Spacing.xs,
+                          children: [
+                            AppText('Sent: ${fmtTimestamp(m.createdAt, '—')}', variant: TextVariant.small),
+                            AppText('Delivered: ${fmtTimestamp(m.deliveredAt, 'Not confirmed')}', variant: TextVariant.small),
+                            AppText('Read: ${readReceipts ? (m.isRead ? 'Yes' : 'Not yet') : 'Receipts disabled'}', variant: TextVariant.small),
+                            if (m.editedAt != null) AppText('Edited: ${fmtTimestamp(m.editedAt, '—')}', variant: TextVariant.small),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+            if (canEdit)
+              ListTile(
+                leading: const Icon(LucideIcons.pencil, size: 18),
+                title: const Text('Edit message'),
+                onTap: () async {
+                  Navigator.of(ctx).pop();
+                  final text = await showDialog<String>(
+                    context: context,
+                    builder: (_) => _EditMessageDialog(initialText: m.text ?? ''),
+                  );
+                  if (text == null || text.trim().isEmpty) return;
+                  try {
+                    await const PortalWorkflowsRepository().editMessage(messageId: m.id, text: text);
+                    onEdited?.call();
+                    ref.read(toastProvider).success('Message updated');
+                  } catch (e) {
+                    ref.read(toastProvider).error(errorMessage(e));
+                  }
+                },
+              ),
+            if (canDelete)
+              ListTile(
+                leading: Icon(LucideIcons.trash2, size: 18, color: Palette.rose[600]),
+                title: Text('Delete for everyone', style: TextStyle(color: Palette.rose[600])),
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  askDelete();
+                },
+              ),
+          ],
+        ),
+      );
+    }
+
     final bubbleText = TextStyle(fontSize: 13.5, height: 19 / 13.5, fontWeight: FontWeight.w400, color: mine ? Palette.white : c.foreground);
 
     final hasText = (m.text ?? '').trim().isNotEmpty;
@@ -124,7 +219,7 @@ class MessageBubble extends ConsumerWidget {
         spacing: 4,
         children: [
           Text(
-            chatTime(m.createdAt),
+            '${m.editedAt != null ? 'Edited · ' : ''}${chatTime(m.createdAt)}',
             style: TextStyle(fontSize: 10, fontWeight: FontWeight.w500, color: mine ? _white75 : c.mutedForeground),
           ),
           if (mine && !deleted)
@@ -143,16 +238,16 @@ class MessageBubble extends ConsumerWidget {
     Widget withMeta(Widget content) => Wrap(alignment: WrapAlignment.end, crossAxisAlignment: WrapCrossAlignment.end, spacing: 8, runSpacing: 2, children: [content, meta]);
 
     final bubble = Semantics(
-      hint: canDelete ? 'Long press to delete for everyone' : null,
+      hint: 'Long press for message actions',
       child: RawGestureDetector(
         // RN `delayLongPress={350}`.
-        gestures: canDelete
+        gestures: !m.isPending && !m.isFailed
             ? {
                 LongPressGestureRecognizer: GestureRecognizerFactoryWithHandlers<LongPressGestureRecognizer>(
                   () => LongPressGestureRecognizer(duration: const Duration(milliseconds: 350)),
                   (r) => r.onLongPress = () {
                     haptics.mediumClick();
-                    askDelete();
+                    actions();
                   },
                 ),
               }
@@ -444,4 +539,32 @@ class MessageBubble extends ConsumerWidget {
       ),
     );
   }
+}
+
+class _EditMessageDialog extends StatefulWidget {
+  final String initialText;
+  const _EditMessageDialog({required this.initialText});
+
+  @override
+  State<_EditMessageDialog> createState() => _EditMessageDialogState();
+}
+
+class _EditMessageDialogState extends State<_EditMessageDialog> {
+  late final TextEditingController _controller = TextEditingController(text: widget.initialText);
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+        title: const Text('Edit message'),
+        content: TextField(controller: _controller, maxLength: 4000, maxLines: 4, autofocus: true),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.pop(context, _controller.text), child: const Text('Save')),
+        ],
+      );
 }

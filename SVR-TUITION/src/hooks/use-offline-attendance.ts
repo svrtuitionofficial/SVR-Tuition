@@ -106,10 +106,10 @@ export function useOfflineAttendance(options: UseOfflineAttendanceOptions = {}) 
 
     setUserId(user.id)
 
-    const { data: batchTutors, error: batchTutorError } = await supabase
-      .from('batch_tutors')
-      .select('batch_id')
-      .eq('tutor_id', user.id)
+    const { data: staffProfile } = await supabase.from('profiles').select('role').eq('id', user.id).single()
+    const { data: batchTutors, error: batchTutorError } = staffProfile?.role === 'admin'
+      ? await supabase.from('batches').select('batch_id:id').eq('is_active', true)
+      : await supabase.from('batch_tutors').select('batch_id').eq('tutor_id', user.id)
 
     if (batchTutorError) {
       toast.error('Unable to load your batch links')

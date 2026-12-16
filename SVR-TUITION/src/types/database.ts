@@ -1063,10 +1063,12 @@ export type Database = {
           morning_start_time: string | null
           morning_end_time: string | null
           morning_active: boolean
+          morning_subject?: string | null
           morning_notes: string | null
           evening_start_time: string | null
           evening_end_time: string | null
           evening_active: boolean
+          evening_subject?: string | null
           evening_notes: string | null
           is_holiday: boolean
           holiday_reason: string | null
@@ -1082,10 +1084,12 @@ export type Database = {
           morning_start_time?: string | null
           morning_end_time?: string | null
           morning_active?: boolean
+          morning_subject?: string | null
           morning_notes?: string | null
           evening_start_time?: string | null
           evening_end_time?: string | null
           evening_active?: boolean
+          evening_subject?: string | null
           evening_notes?: string | null
           is_holiday?: boolean
           holiday_reason?: string | null
@@ -1101,10 +1105,12 @@ export type Database = {
           morning_start_time?: string | null
           morning_end_time?: string | null
           morning_active?: boolean
+          morning_subject?: string | null
           morning_notes?: string | null
           evening_start_time?: string | null
           evening_end_time?: string | null
           evening_active?: boolean
+          evening_subject?: string | null
           evening_notes?: string | null
           is_holiday?: boolean
           holiday_reason?: string | null

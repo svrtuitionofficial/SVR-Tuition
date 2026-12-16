@@ -12,6 +12,7 @@ import {
   Info,
   Mail,
   Paperclip,
+  Pencil,
   RefreshCw,
   Send,
   ShieldCheck,
@@ -20,6 +21,8 @@ import {
   X,
 } from 'lucide-react'
 import { toast } from 'sonner'
+import { createClient } from '@/lib/supabase/client'
+import { useLastSeen } from '@/lib/use-last-seen'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -104,6 +107,11 @@ export function ConversationView({
   onLoadOlder,
   className,
 }: ConversationViewProps) {
+  const lastSeen = useLastSeen(peer.id)
+  const [infoMessage, setInfoMessage] = useState<ChatMessage | null>(null)
+  const [editMessage, setEditMessage] = useState<ChatMessage | null>(null)
+  const [editText, setEditText] = useState('')
+  const [editing, setEditing] = useState(false)
   const a = ACCENT[accent]
   const [text, setText] = useState('')
   const [replyTo, setReplyTo] = useState<ChatMessage | null>(null)
@@ -203,7 +211,7 @@ export function ConversationView({
   }
 
   const statusLine =
-    peerOnline === true ? 'Online' : peerOnline === false ? 'Offline' : peer.statusLine || 'Ready to help'
+    peerOnline === true ? 'Online' : peerOnline === false ? lastSeen || 'Offline' : peer.statusLine || 'Ready to help'
 
   const menuMsg = menu?.msg
   const canDelete = Boolean(onDeleteForEveryone && menuMsg && !isMessageDeleted(menuMsg) && !menuMsg.is_pending && !menuMsg.is_failed)
@@ -378,6 +386,31 @@ export function ConversationView({
                 <Copy className="w-3.5 h-3.5" /> Copy text
               </button>
             )}
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setInfoMessage(menu.msg)
+                setMenu(null)
+              }}
+              className="flex items-center gap-2 w-full px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl cursor-pointer"
+            >
+              <Info className="w-3.5 h-3.5" /> Message info
+            </button>
+            {canCopy && menu.msg.sender_id === myId && !menu.msg.is_pending && !menu.msg.is_failed && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setEditMessage(menu.msg)
+                  setEditText(menu.msg.text || '')
+                  setMenu(null)
+                }}
+                className="flex items-center gap-2 w-full px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl cursor-pointer"
+              >
+                <Pencil className="w-3.5 h-3.5" /> Edit message
+              </button>
+            )}
             {canDelete && (
               <button
                 type="button"
@@ -492,6 +525,81 @@ export function ConversationView({
         </form>
       </div>
 
+      {/* Message info */}
+      <Dialog open={Boolean(infoMessage)} onOpenChange={(o) => !o && setInfoMessage(null)}>
+        <DialogContent className="max-w-sm rounded-3xl p-5">
+          <DialogHeader>
+            <DialogTitle className="text-base font-bold">Message info</DialogTitle>
+            <DialogDescription className="text-xs">Delivery &amp; read timestamps</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 p-3.5 text-xs">
+            <div className="flex justify-between gap-2">
+              <span className="text-muted-foreground">Sent</span>
+              <span className="font-semibold text-right">{infoMessage ? new Date(infoMessage.created_at).toLocaleString() : '—'}</span>
+            </div>
+            <div className="flex justify-between gap-2">
+              <span className="text-muted-foreground">Delivered</span>
+              <span className="font-semibold text-right">{infoMessage?.delivered_at ? new Date(infoMessage.delivered_at).toLocaleString() : 'Not confirmed'}</span>
+            </div>
+            <div className="flex justify-between gap-2">
+              <span className="text-muted-foreground">Read</span>
+              <span className="font-semibold text-right">{readReceipts ? (infoMessage?.is_read ? 'Yes' : 'Not yet') : 'Receipts disabled'}</span>
+            </div>
+            {infoMessage?.edited_at && (
+              <div className="flex justify-between gap-2">
+                <span className="text-muted-foreground">Edited</span>
+                <span className="font-semibold text-right">{new Date(infoMessage.edited_at).toLocaleString()}</span>
+              </div>
+            )}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" className="rounded-xl" onClick={() => setInfoMessage(null)}>
+              Close
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Edit message */}
+      <Dialog open={Boolean(editMessage)} onOpenChange={(o) => { if (!o && !editing) setEditMessage(null) }}>
+        <DialogContent className="max-w-md rounded-3xl p-5">
+          <DialogHeader>
+            <DialogTitle className="text-base font-bold">Edit message</DialogTitle>
+            <DialogDescription className="text-xs">Changes are visible to both participants.</DialogDescription>
+          </DialogHeader>
+          <textarea
+            aria-label="Edit message"
+            className="w-full min-h-[100px] rounded-2xl border border-slate-200 dark:border-slate-700 bg-background p-3 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            maxLength={4000}
+            value={editText}
+            onChange={(e) => setEditText(e.target.value)}
+          />
+          <DialogFooter className="gap-2 sm:gap-2">
+            <Button variant="outline" className="rounded-xl" disabled={editing} onClick={() => setEditMessage(null)}>
+              Cancel
+            </Button>
+            <Button
+              className="rounded-xl"
+              disabled={editing || !editText.trim()}
+              onClick={async () => {
+                if (!editMessage) return
+                setEditing(true)
+                const { error } = await createClient().rpc('edit_chat_message', { p_id: editMessage.id, p_text: editText })
+                setEditing(false)
+                if (error) {
+                  toast.error(error.message)
+                } else {
+                  toast.success('Message updated')
+                  setEditMessage(null)
+                  onRefresh()
+                }
+              }}
+            >
+              {editing ? 'Saving...' : 'Save changes'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       {/* Delete for everyone */}
       <Dialog open={Boolean(confirmDelete)} onOpenChange={(o) => !o && setConfirmDelete(null)}>
         <DialogContent className="max-w-sm rounded-3xl p-5">

@@ -5,6 +5,7 @@ import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../auth/auth_provider.dart';
+import '../data/repositories/portal_workflows_repository.dart';
 import '../auth/mfa_gate.dart';
 import '../hooks/use_async_data.dart' show useOnAppResume;
 import '../lib/home_widget_sync.dart';
@@ -22,6 +23,20 @@ class ShellLifecycle extends HookConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final uid = ref.watch(userIdProvider);
+
+    useEffect(() {
+      if (uid == null) return null;
+      const repo = PortalWorkflowsRepository();
+      void touch() {
+        if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+          unawaited(repo.recordHeartbeat().catchError((_) {}));
+        }
+      }
+      touch();
+      final timer = Timer.periodic(const Duration(minutes: 1), (_) => touch());
+      final lifecycle = AppLifecycleListener(onResume: touch);
+      return () { timer.cancel(); lifecycle.dispose(); };
+    }, [uid]);
 
     void chores() {
       unawaited(recordDailyActivity(ref));

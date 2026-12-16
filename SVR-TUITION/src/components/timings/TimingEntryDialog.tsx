@@ -72,12 +72,14 @@ export function TimingEntryDialog({
   const [morningActive, setMorningActive] = useState(true)
   const [morningStart, setMorningStart] = useState('06:00')
   const [morningEnd, setMorningEnd] = useState('08:00')
+  const [morningSubject, setMorningSubject] = useState('')
   const [morningNotes, setMorningNotes] = useState('')
 
   // Evening session state
   const [eveningActive, setEveningActive] = useState(true)
   const [eveningStart, setEveningStart] = useState('17:30')
   const [eveningEnd, setEveningEnd] = useState('20:30')
+  const [eveningSubject, setEveningSubject] = useState('')
   const [eveningNotes, setEveningNotes] = useState('')
 
   // Bulk fill helper state
@@ -95,10 +97,12 @@ export function TimingEntryDialog({
       setMorningActive(existingTiming.morning_active !== false)
       setMorningStart(existingTiming.morning_start_time || '06:00')
       setMorningEnd(existingTiming.morning_end_time || '08:00')
+      setMorningSubject(existingTiming.morning_subject || '')
       setMorningNotes(existingTiming.morning_notes || '')
       setEveningActive(existingTiming.evening_active !== false)
       setEveningStart(existingTiming.evening_start_time || '17:30')
       setEveningEnd(existingTiming.evening_end_time || '20:30')
+      setEveningSubject(existingTiming.evening_subject || '')
       setEveningNotes(existingTiming.evening_notes || '')
     } else {
       // Default initial values for new entry
@@ -109,10 +113,12 @@ export function TimingEntryDialog({
       setMorningActive(!isSunday)
       setMorningStart('06:00')
       setMorningEnd('08:00')
+      setMorningSubject('')
       setMorningNotes('')
       setEveningActive(!isSunday)
       setEveningStart('17:30')
       setEveningEnd('20:30')
+      setEveningSubject('')
       setEveningNotes('')
     }
     setBulkMode('single')
@@ -145,10 +151,12 @@ export function TimingEntryDialog({
         morning_active: !isHoliday && morningActive,
         morning_start_time: !isHoliday && morningActive ? morningStart : null,
         morning_end_time: !isHoliday && morningActive ? morningEnd : null,
+        morning_subject: !isHoliday && morningActive ? morningSubject.trim() || null : null,
         morning_notes: !isHoliday && morningActive ? morningNotes.trim() || null : null,
         evening_active: !isHoliday && eveningActive,
         evening_start_time: !isHoliday && eveningActive ? eveningStart : null,
         evening_end_time: !isHoliday && eveningActive ? eveningEnd : null,
+        evening_subject: !isHoliday && eveningActive ? eveningSubject.trim() || null : null,
         evening_notes: !isHoliday && eveningActive ? eveningNotes.trim() || null : null,
       }
 
@@ -369,7 +377,12 @@ export function TimingEntryDialog({
                       </div>
                     </div>
 
-                    {/* Morning Notes */}
+                    <div className="space-y-1.5">
+                      <Label htmlFor="morning-subject" className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        Morning Subject (Optional)
+                      </Label>
+                      <Input id="morning-subject" maxLength={200} value={morningSubject} onChange={(e) => setMorningSubject(e.target.value)} placeholder="e.g. Mathematics" className="h-9 text-sm" />
+                    </div>
                     <div className="space-y-1.5">
                       <Label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
                         Morning Session Topic / Notes (Optional)
@@ -474,7 +487,12 @@ export function TimingEntryDialog({
                       </div>
                     </div>
 
-                    {/* Evening Notes */}
+                    <div className="space-y-1.5">
+                      <Label htmlFor="evening-subject" className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        Evening Subject (Optional)
+                      </Label>
+                      <Input id="evening-subject" maxLength={200} value={eveningSubject} onChange={(e) => setEveningSubject(e.target.value)} placeholder="e.g. Science" className="h-9 text-sm" />
+                    </div>
                     <div className="space-y-1.5">
                       <Label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
                         Evening Session Topic / Notes (Optional)

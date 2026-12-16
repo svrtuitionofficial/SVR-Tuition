@@ -1,4 +1,9 @@
-import React from 'react'
+'use client'
+
+import React, { useEffect, useMemo, useState } from 'react'
+import { createClient } from '@/lib/supabase/client'
+import { getTodayIST } from '@/lib/date-utils'
+import { TodayBatchSubjects } from './TodayBatchSubjects'
 import Link from 'next/link'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -11,18 +16,47 @@ interface TodayTuitionScheduleWidgetProps {
   timing?: TuitionTiming | null
   role?: 'admin' | 'tutor' | 'student' | 'parent'
   manageHref?: string
+  studentId?: string
 }
 
 export function TodayTuitionScheduleWidget({
   timing,
   role = 'student',
   manageHref = '/student/calendar',
+  studentId,
 }: TodayTuitionScheduleWidgetProps) {
-  const isHoliday = Boolean(timing?.is_holiday)
-  const holidayReason = timing?.holiday_reason || 'Center Closed'
+  const supabase = useMemo(() => createClient(), [])
+  const [liveTiming, setLiveTiming] = useState<TuitionTiming | null>(timing ?? null)
+  useEffect(() => {
+    setLiveTiming(timing ?? null)
+  }, [timing])
 
-  const hasMorning = timing && !isHoliday && timing.morning_active && timing.morning_start_time
-  const hasEvening = timing && !isHoliday && timing.evening_active && timing.evening_start_time
+  useEffect(() => {
+    if (role !== 'student' && role !== 'parent') return
+    const today = getTodayIST()
+    const channel = supabase
+      .channel(`today-center-timing:${role}:${studentId || 'self'}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'tuition_timings' }, async () => {
+        const { data } = await supabase
+          .from('tuition_timings')
+          .select('*')
+          .eq('date', today)
+          .is('batch_id', null)
+          .maybeSingle()
+        setLiveTiming((data as TuitionTiming | null) ?? null)
+      })
+      .subscribe()
+    return () => {
+      void supabase.removeChannel(channel)
+    }
+  }, [supabase, role, studentId])
+
+  const activeTiming = liveTiming
+  const isHoliday = Boolean(activeTiming?.is_holiday)
+  const holidayReason = activeTiming?.holiday_reason || 'Center Closed'
+
+  const hasMorning = activeTiming && !isHoliday && activeTiming.morning_active && activeTiming.morning_start_time
+  const hasEvening = activeTiming && !isHoliday && activeTiming.evening_active && activeTiming.evening_start_time
 
   const canManage = role === 'admin' || role === 'tutor'
   const editLink = role === 'admin' ? '/admin/timings' : role === 'tutor' ? '/tutor/timings' : manageHref
@@ -76,6 +110,7 @@ export function TodayTuitionScheduleWidget({
           )}
         </div>
 
+        {(role === 'student' || role === 'parent') && <TodayBatchSubjects studentId={studentId} />}
         {isHoliday ? (
           <div className="flex items-center gap-3 p-4 rounded-xl border border-rose-200 bg-rose-50/80 text-rose-900 dark:border-rose-900/50 dark:bg-rose-950/30 dark:text-rose-200">
             <div className="p-2 rounded-lg bg-rose-500 text-white">
@@ -114,19 +149,20 @@ export function TodayTuitionScheduleWidget({
 
               <div className="text-base font-bold text-slate-900 dark:text-slate-100">
                 {hasMorning
-                  ? formatTimeRange(timing?.morning_start_time, timing?.morning_end_time)
+                  ? formatTimeRange(activeTiming?.morning_start_time, activeTiming?.morning_end_time)
                   : '06:00 AM – 08:00 AM (Default)'}
               </div>
 
-              {timing?.morning_notes ? (
+              {activeTiming?.morning_subject && <p className="mt-1 font-semibold text-sm text-amber-900 dark:text-amber-200">{activeTiming.morning_subject}</p>}
+              {activeTiming?.morning_notes ? (
                 <p className="mt-1 text-xs text-amber-800 dark:text-amber-300 line-clamp-1">
-                  📝 {timing.morning_notes}
+                  📝 {activeTiming.morning_notes}
                 </p>
-              ) : (
+              ) : !activeTiming?.morning_subject ? (
                 <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                   Morning academic session
                 </p>
-              )}
+              ) : null}
             </div>
 
             {/* Evening Session Card */}
@@ -153,19 +189,20 @@ export function TodayTuitionScheduleWidget({
 
               <div className="text-base font-bold text-slate-900 dark:text-slate-100">
                 {hasEvening
-                  ? formatTimeRange(timing?.evening_start_time, timing?.evening_end_time)
+                  ? formatTimeRange(activeTiming?.evening_start_time, activeTiming?.evening_end_time)
                   : '05:30 PM – 08:30 PM (Default)'}
               </div>
 
-              {timing?.evening_notes ? (
+              {activeTiming?.evening_subject && <p className="mt-1 font-semibold text-sm text-indigo-900 dark:text-indigo-200">{activeTiming.evening_subject}</p>}
+              {activeTiming?.evening_notes ? (
                 <p className="mt-1 text-xs text-indigo-800 dark:text-indigo-300 line-clamp-1">
-                  📝 {timing.evening_notes}
+                  📝 {activeTiming.evening_notes}
                 </p>
-              ) : (
+              ) : !activeTiming?.evening_subject ? (
                 <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                   Evening academic session
                 </p>
-              )}
+              ) : null}
             </div>
           </div>
         )}

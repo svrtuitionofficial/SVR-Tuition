@@ -1,3 +1,4 @@
+import { dispatchAssignmentPush } from '@/lib/assignment-push'
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient as createServerClient } from '@/lib/supabase/server'
 import { createAdminClient } from '@/lib/supabase/admin'
@@ -212,6 +213,8 @@ export async function POST(request: NextRequest) {
   if (insertError || !createdHomework) {
     return NextResponse.json({ error: insertError?.message || 'Failed to create homework' }, { status: 500 })
   }
+
+  runAfterResponse(dispatchAssignmentPush)
 
   // Sheets resync is slow: run it after the response so a client timeout never triggers a duplicate retry.
   if (isGoogleConfigured()) {

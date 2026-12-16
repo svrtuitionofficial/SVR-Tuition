@@ -1,6 +1,7 @@
 'use client'
 
 import dynamic from 'next/dynamic'
+import { useActivityHeartbeat } from '@/lib/use-last-seen'
 import { usePathname } from 'next/navigation'
 import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { Menu, X, Bell } from 'lucide-react'
@@ -59,6 +60,7 @@ export function AppShell({
   navItems = [],
   className 
 }: AppShellProps) {
+  useActivityHeartbeat()
   const [mobileOpen, setMobileOpen] = useState(false)
   const [onlineRefreshVersion, setOnlineRefreshVersion] = useState(0)
   const supabase = useMemo(() => createClient(), [])
@@ -67,6 +69,7 @@ export function AppShell({
   const retryStateRef = useRef({ attempts: 0 })
   const visibleMarkRef = useRef(false)
   const wasOfflineRef = useRef(false)
+  const cachedRoutesRef = useRef(new Set<string>())
 
   useEffect(() => {
     if (typeof document === 'undefined') return
@@ -196,18 +199,22 @@ export function AppShell({
     const prefetchRoutes = async () => {
       if (!navigator.onLine) return
       if (!shouldPrefetch()) return
+      const conn = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection
+      if (conn?.saveData || conn?.effectiveType === '2g' || conn?.effectiveType === 'slow-2g') return
 
       const uniqueRoutes = Array.from(
         new Set(navItems.filter(item => item.prefetch !== false).map(item => item.href).filter(href => href && href.startsWith('/')))
-      )
+      ).slice(0, 4)
 
-      for (const href of uniqueRoutes) {
-        try {
-          await fetch(href, { credentials: 'include' })
-        } catch (error) {
-          console.warn('Prefetch failed for route', href, error)
-        }
-      }
+      await Promise.allSettled(
+        uniqueRoutes.map(async (href) => {
+          try {
+            await fetch(href, { credentials: 'include', priority: 'low' } as RequestInit)
+          } catch (error) {
+            console.warn('Prefetch failed for route', href, error)
+          }
+        })
+      )
 
       try {
         sessionStorage.setItem(storageKey, 'true')
@@ -262,7 +269,8 @@ export function AppShell({
       // Storage can fail in private browsing; the service worker cache still helps.
     }
 
-    if ('serviceWorker' in navigator) {
+    if ('serviceWorker' in navigator && !cachedRoutesRef.current.has(pathname)) {
+      cachedRoutesRef.current.add(pathname)
       const sendRouteToWorker = (registration?: ServiceWorkerRegistration) => {
         const worker = navigator.serviceWorker.controller || registration?.active
         worker?.postMessage({ type: 'CACHE_CURRENT_ROUTE', url: pathname })

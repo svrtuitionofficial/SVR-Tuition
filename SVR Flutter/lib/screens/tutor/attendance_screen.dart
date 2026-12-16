@@ -27,6 +27,7 @@ import '../../shell/role_shell.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
 import '../../lib/my_batches.dart';
+import 'components/multi_day_attendance.dart';
 
 typedef _Row = Map<String, dynamic>;
 
@@ -750,6 +751,15 @@ class TutorAttendanceScreen extends HookConsumerWidget {
                     options: [for (final b in batches.value) SelectOption(value: b.id, label: '${b.name} - ${b.subject}')],
                     onChanged: changeBatch,
                   ),
+                  if (selectedBatch.value.isNotEmpty)
+                    MultiDayAttendance(
+                      key: ValueKey(selectedBatch.value),
+                      batchId: selectedBatch.value,
+                      entries: [for (final s in students.value) if (selectedStudentIds.value.isEmpty || selectedStudentSet.contains(s.id)) attendanceEntry(s)],
+                      onSaved: () {
+                        fetchStudentsAndAttendance();
+                      },
+                    ),
                   DateField(label: 'Select Date', value: selectedDate.value, onChanged: changeDate, maximumDate: DateTime.now()),
                   AppInput(
                     label: 'Find Student',

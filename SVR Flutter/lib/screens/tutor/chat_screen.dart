@@ -106,6 +106,19 @@ class TutorChatScreen extends HookConsumerWidget {
               setMessages((prev) => prev.map((x) => x.id == id ? applyMessageUpdate(x, m) : x).toList());
             },
           )
+          // Student edited or deleted one of their messages → update live.
+          .onPostgresChanges(
+            event: PostgresChangeEvent.update,
+            schema: 'public',
+            table: 'messages',
+            filter: PostgresChangeFilter(type: PostgresChangeFilterType.eq, column: 'receiver_id', value: me),
+            callback: (payload) {
+              final m = payload.newRecord;
+              if (m['deleted_at'] == null && m['edited_at'] == null) return;
+              final id = (m['id'] ?? '').toString();
+              setMessages((prev) => prev.map((x) => x.id == id ? applyMessageUpdate(x, m) : x).toList());
+            },
+          )
           .subscribe();
       return () {
         supabase.removeChannel(channel);

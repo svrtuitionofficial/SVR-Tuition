@@ -75,13 +75,20 @@ export async function POST(req: NextRequest) {
     // Push to the receiver (1:1 chats only). Never fails the send.
     if (receiver_id && receiver_id !== user.id) {
       try {
-        const { data: sender } = await supabase.from('profiles').select('full_name, role').eq('id', user.id).single()
+        const [{ data: sender }, { data: receiver }] = await Promise.all([
+          supabase.from('profiles').select('full_name, role').eq('id', user.id).single(),
+          supabase.from('profiles').select('role').eq('id', receiver_id).maybeSingle(),
+        ])
         const preview = data?.text ? String(data.text).slice(0, 120) : attachment_name ? `📎 ${attachment_name}` : 'Sent an attachment'
+        const targetUrl =
+          sender?.role === 'student'
+            ? (receiver?.role === 'admin' ? `/admin/chat/${user.id}` : `/tutor/chat/${user.id}`)
+            : `/student/chat/${user.id}`
         await sendPushToUsers([receiver_id], {
           title: sender?.full_name || 'New message',
           body: preview,
-          // Per-peer deep link: `/tutor/chat/<studentId>` / `/student/chat/<tutorId>` opens that thread directly.
-          url: sender?.role === 'student' ? `/tutor/chat/${user.id}` : `/student/chat/${user.id}`,
+          // Per-peer deep link: `/tutor/chat/<studentId>` / `/admin/chat/<studentId>` / `/student/chat/<tutorId>`.
+          url: targetUrl,
           tag: `chat-${user.id}`,
         })
       } catch (pushErr) {

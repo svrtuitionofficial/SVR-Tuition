@@ -112,7 +112,7 @@ export function useConversation({ me, profile, peerId, peerName, topic, attachme
         setMessages((prev) => prev.map((x) => (x.id === id ? applyMessageUpdate(x, payload.new) : x)))
       })
       .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'messages', filter: `receiver_id=eq.${me}` }, (payload: { new: Record<string, unknown> }) => {
-        if (!payload.new.deleted_at) return
+        if (!payload.new.deleted_at && !payload.new.edited_at) return
         const id = String(payload.new.id ?? '')
         setMessages((prev) => prev.map((x) => (x.id === id ? applyMessageUpdate(x, payload.new) : x)))
       })

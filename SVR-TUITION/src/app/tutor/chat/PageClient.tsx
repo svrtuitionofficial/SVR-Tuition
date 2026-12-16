@@ -84,7 +84,8 @@ export default function TutorChatPage({ initialPeerId }: { initialPeerId?: strin
         if (typeof navigator !== 'undefined' && !navigator.onLine) return
       }
       // 1. Batches assigned to this tutor
-      const { data: batchTutors, error: batchError } = await supabase.from('batch_tutors').select('batch_id').eq('tutor_id', me)
+      const { data: profile } = await supabase.from('profiles').select('role').eq('id', me).single()
+      const { data: batchTutors, error: batchError } = profile?.role === 'admin' ? await supabase.from('batches').select('batch_id:id').eq('is_active', true) : await supabase.from('batch_tutors').select('batch_id').eq('tutor_id', me)
       if (batchError) throw batchError
       if (!batchTutors || batchTutors.length === 0) {
         setStudents([])
@@ -138,8 +139,9 @@ export default function TutorChatPage({ initialPeerId }: { initialPeerId?: strin
 
   const syncUrl = useCallback((id: string | null) => {
     if (typeof window === 'undefined') return
-    const url = id ? `/tutor/chat/${id}` : '/tutor/chat'
-    if (window.location.pathname !== url) window.history.replaceState(window.history.state, '', url)
+    const root = window.location.pathname.startsWith('/admin') ? '/admin/chat' : '/tutor/chat'
+    const url = id ? `${root}?peer=${id}` : root
+    if (`${window.location.pathname}${window.location.search}` !== url) window.history.replaceState(window.history.state, '', url)
   }, [])
 
   const selectStudent = (s: StudentLite) => {

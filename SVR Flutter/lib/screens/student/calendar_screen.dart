@@ -46,6 +46,8 @@ Future<List<CalendarEventItem>> _loadEvents(String uid) async {
   final batchList = batches.map((b) => BatchScheduleLike(id: b['id'].toString(), name: (b['name'] ?? '').toString(), subject: b['subject'] as String?, schedule: b['schedule'])).toList();
   final bn = {for (final b in batchList) b.id: b.name};
   final events = buildBatchScheduleEvents(batchList, daysAhead: 45, category: 'Class');
+  final timings = await supabase.from('tuition_timings').select().gte('date', today).lte('date', DateTime.now().add(const Duration(days: 45)).toIso8601String().substring(0, 10));
+  events.addAll(buildDailyTuitionTimingEvents(timings.where((t) => t['batch_id'] == null || batchIds.contains(t['batch_id'])).map((t) => {...t, 'batch_name': bn[t['batch_id']]}).toList()));
   for (final e in exams) {
     final start = combineDateAndTime(e['exam_date'].toString(), (e['start_time'] as String?)?.isNotEmpty == true ? e['start_time'] as String : '09:00');
     final endTime = e['end_time'] as String?;

@@ -2,11 +2,12 @@
 
 import { useEffect, useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
-import { Batch } from '@/types/database'
+import { Batch, TuitionTiming } from '@/types/database'
 import { CalendarAgenda } from '@/components/ui/calendar-agenda'
 import {
   addMinutes,
   buildBatchScheduleEvents,
+  buildDailyTuitionTimingEvents,
   CalendarEventItem,
   combineDateAndTime,
 } from '@/lib/calendar-events'
@@ -73,7 +74,7 @@ export default function TutorCalendarPage() {
 
       const batchIds = batchTutorRows.map((row: { batch_id: string }) => row.batch_id)
 
-      const [batchesResult, examsResult, homeworkResult, testPapersResult] = await Promise.all([
+      const [batchesResult, examsResult, homeworkResult, testPapersResult, timingsResult] = await Promise.all([
         supabase
           .from('batches')
           .select('id, name, subject, schedule')
@@ -98,6 +99,12 @@ export default function TutorCalendarPage() {
           .eq('uploaded_by', user.id)
           .gte('test_date', todayDate)
           .order('test_date', { ascending: true }),
+        supabase
+          .from('tuition_timings')
+          .select('*')
+          .gte('date', todayDate)
+          .lte('date', new Date(Date.now() + 45 * 86400000).toISOString().slice(0, 10))
+          .or(`batch_id.is.null,batch_id.in.(${batchIds.join(',')})`),
       ])
 
       if (!isMounted) return
@@ -159,7 +166,14 @@ export default function TutorCalendarPage() {
         }
       )
 
-      const allEvents = [...scheduleEvents, ...examEvents, ...homeworkEvents, ...testPaperEvents].sort(
+      const timingEvents = buildDailyTuitionTimingEvents(
+        ((timingsResult.data || []) as TuitionTiming[]).map((t) => ({
+          ...t,
+          batch_name: t.batch_id ? batchMap.get(t.batch_id)?.name : undefined,
+        }))
+      )
+
+      const allEvents = [...scheduleEvents, ...timingEvents, ...examEvents, ...homeworkEvents, ...testPaperEvents].sort(
         (a, b) => new Date(a.start).getTime() - new Date(b.start).getTime()
       )
 

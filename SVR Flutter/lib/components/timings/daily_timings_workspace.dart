@@ -351,6 +351,13 @@ class DailyTimingsWorkspace extends HookConsumerWidget {
                 else if (isConfigured && !t.eveningActive)
                   Text('🌙 E: Off', style: miniText.copyWith(color: c.mutedForeground, fontStyle: FontStyle.italic)),
                 if (!isConfigured) Text('+ Set time', textAlign: TextAlign.center, style: miniText.copyWith(color: c.mutedForeground, fontStyle: FontStyle.italic)),
+                if (!hasHoliday && ((t?.morningSubject ?? '').isNotEmpty || (t?.eveningSubject ?? '').isNotEmpty))
+                  Text(
+                    [t?.morningSubject, t?.eveningSubject].whereType<String>().where((v) => v.isNotEmpty).join(' / '),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: miniText.copyWith(color: c.foreground, fontWeight: FontWeight.w600),
+                  ),
               ],
             ],
           ),
@@ -462,6 +469,7 @@ class DailyTimingsWorkspace extends HookConsumerWidget {
                           style: textStyleFor(TextVariant.label, c).copyWith(color: amberFg),
                           children: [TextSpan(text: hasMorning ? formatTimeRange(t.morningStartTime, t.morningEndTime) : 'No morning session', style: textStyleFor(TextVariant.caption, c).copyWith(color: amberFg))],
                         )),
+                        if ((t?.morningSubject ?? '').isNotEmpty) AppText('Subject: ${t!.morningSubject!}', variant: TextVariant.small, color: amberFg, fontWeight: FontWeight.w700, maxLines: 1),
                         if ((t?.morningNotes ?? '').isNotEmpty) AppText(t!.morningNotes!, variant: TextVariant.small, color: amberFg.withValues(alpha: 0.8), maxLines: 1),
                       ],
                     ),
@@ -482,6 +490,7 @@ class DailyTimingsWorkspace extends HookConsumerWidget {
                           style: textStyleFor(TextVariant.label, c).copyWith(color: indigoFg),
                           children: [TextSpan(text: hasEvening ? formatTimeRange(t.eveningStartTime, t.eveningEndTime) : 'No evening session', style: textStyleFor(TextVariant.caption, c).copyWith(color: indigoFg))],
                         )),
+                        if ((t?.eveningSubject ?? '').isNotEmpty) AppText('Subject: ${t!.eveningSubject!}', variant: TextVariant.small, color: indigoFg, fontWeight: FontWeight.w700, maxLines: 1),
                         if ((t?.eveningNotes ?? '').isNotEmpty) AppText(t!.eveningNotes!, variant: TextVariant.small, color: indigoFg.withValues(alpha: 0.8), maxLines: 1),
                       ],
                     ),

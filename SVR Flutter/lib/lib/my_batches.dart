@@ -21,7 +21,10 @@ Future<List<Map<String, dynamic>>> studentEnrollmentRows(String uid) =>
     _cached('my-batches:student:$uid', () => supabase.from('enrollments').select('batch_id').eq('student_id', uid).eq('is_active', true));
 
 /// `batch_tutors.select('batch_id')` for a tutor.
-Future<List<Map<String, dynamic>>> tutorBatchLinkRows(String uid) => _cached('my-batches:tutor:$uid', () => supabase.from('batch_tutors').select('batch_id').eq('tutor_id', uid));
+Future<List<Map<String, dynamic>>> tutorBatchLinkRows(String uid) => _cached('my-batches:tutor:$uid', () async {
+  final profile = await supabase.from('profiles').select('role').eq('id', uid).single();
+  return profile['role'] == 'admin' ? await supabase.from('batches').select('batch_id:id').eq('is_active', true) : await supabase.from('batch_tutors').select('batch_id').eq('tutor_id', uid);
+});
 
 /// Enrollment / assignment edits: the next read goes to the network.
 void invalidateMyBatches() => _memo.clear();

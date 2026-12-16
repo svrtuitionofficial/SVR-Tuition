@@ -49,6 +49,7 @@ function readDraft(uid: string): Draft | null {
 export default function TutorQuizBuilderPage() {
   const supabase = useMemo(() => createClient(), [])
   const { confirm, dialog: confirmDialog } = useConfirm()
+  const [isAdmin, setIsAdmin] = useState(false)
   const [uid, setUid] = useState<string | null>(null)
   const [tab, setTab] = useState<Tab>('create')
 
@@ -171,7 +172,9 @@ export default function TutorQuizBuilderPage() {
     const cached = await readOfflineCache<Data>(key)
     if (cached) setData(cached)
     try {
-      const { data: links, error: lErr } = await supabase.from('batch_tutors').select('batch_id').eq('tutor_id', uid)
+      const { data: profile } = await supabase.from('profiles').select('role').eq('id', uid).single()
+      setIsAdmin(profile?.role === 'admin')
+      const { data: links, error: lErr } = profile?.role === 'admin' ? await supabase.from('batches').select('batch_id:id').eq('is_active', true) : await supabase.from('batch_tutors').select('batch_id').eq('tutor_id', uid)
       if (lErr) throw lErr
       const ids = ((links || []) as { batch_id: string }[]).map((l) => l.batch_id)
       let next: Data
@@ -237,10 +240,7 @@ export default function TutorQuizBuilderPage() {
         .select('id')
         .single()
       if (error) throw error
-      const body = { title: `New test: ${title.trim()}`, message: `${questions.length} Qs · ${minutes} min · ${maxScore} pts`, type: 'test', priority: 'high', relatedId: created.id, link: `/student/quizzes/${created.id}` }
-      const send = (recipients: string) =>
-        fetch('/api/notifications/send', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, recipients }) })
-      await Promise.allSettled(ids ? ids.map((id) => send(`student:${id}`)) : [send(`batch:${batch.id}`)])
+      void fetch('/api/notifications/dispatch-assignments', { method: 'POST', keepalive: true }).catch(() => undefined)
       toast.success('Test assigned')
       setTitle('')
       setDescription('')
@@ -533,7 +533,7 @@ export default function TutorQuizBuilderPage() {
         quiz={detail}
         rows={detail ? rowsFor(detail) : []}
         batchName={detail ? batchName(detail.batch_id) : ''}
-        canDelete={!!detail && (!detail.created_by || detail.created_by === uid)}
+        canDelete={!!detail && (isAdmin || !detail.created_by || detail.created_by === uid)}
         onClose={() => setDetail(null)}
         onDelete={removeQuiz}
       />

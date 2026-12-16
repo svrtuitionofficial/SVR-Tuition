@@ -146,10 +146,11 @@ List<CalendarEventItem> buildDailyTuitionTimingEvents(List<TuitionTimingLike> ti
       final start = combineDateAndTime(date, morningStart);
       final morningEnd = str(t['morning_end_time']);
       final end = morningEnd != null ? combineDateAndTime(date, morningEnd) : addMinutes(start, 120);
+      final mDesc = [str(t['morning_subject']), str(t['morning_notes'])].whereType<String>().join(' · ');
       events.add(CalendarEventItem(
         id: 'timing-morning-$id',
         title: '☀️ Morning Tuition: ${batchName ?? 'All Batches'}',
-        description: str(t['morning_notes']),
+        description: mDesc.isEmpty ? null : mDesc,
         start: start,
         end: end,
         category: 'Morning Tuition',
@@ -161,10 +162,11 @@ List<CalendarEventItem> buildDailyTuitionTimingEvents(List<TuitionTimingLike> ti
       final start = combineDateAndTime(date, eveningStart);
       final eveningEnd = str(t['evening_end_time']);
       final end = eveningEnd != null ? combineDateAndTime(date, eveningEnd) : addMinutes(start, 180);
+      final eDesc = [str(t['evening_subject']), str(t['evening_notes'])].whereType<String>().join(' · ');
       events.add(CalendarEventItem(
         id: 'timing-evening-$id',
         title: '🌙 Evening Tuition: ${batchName ?? 'All Batches'}',
-        description: str(t['evening_notes']),
+        description: eDesc.isEmpty ? null : eDesc,
         start: start,
         end: end,
         category: 'Evening Tuition',

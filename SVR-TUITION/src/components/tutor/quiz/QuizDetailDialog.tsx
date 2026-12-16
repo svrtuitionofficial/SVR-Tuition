@@ -18,6 +18,7 @@ import {
   type TutorQuizOverviewRow,
 } from '@/lib/quiz-overview'
 import { cn } from '@/lib/utils'
+import { QuizAnswerReview } from './QuizAnswerReview'
 
 const fmtTime = (s: string) => formatDisplayDateIST(s, { hour: 'numeric', minute: '2-digit' })
 const n = (v: number | null) => (v === null ? '' : Number.isInteger(v) ? String(v) : String(v))
@@ -36,13 +37,16 @@ interface Props {
 export function QuizDetailDialog({ quiz, rows, batchName, canDelete, onClose, onDelete }: Props) {
   const [now, setNow] = useState(Date.now())
   const [reminding, setReminding] = useState(false)
+  const [reviewStudent, setReviewStudent] = useState<string | null>(null)
 
   useEffect(() => {
     if (!quiz) return
+    setReviewStudent(null)
     setNow(Date.now())
-    const t = setInterval(() => setNow(Date.now()), 1000)
+    if (!rows.some(r => r.started_at && !r.submitted_at)) return
+    const t = setInterval(() => setNow(Date.now()), 15000)
     return () => clearInterval(t)
-  }, [quiz])
+  }, [quiz, rows])
 
   const detailRows = useMemo(() => (quiz ? rows.map((r) => ({ row: r, status: attemptStatus(r, quiz, now) })) : []), [quiz, rows, now])
   if (!quiz) return null
@@ -120,7 +124,8 @@ export function QuizDetailDialog({ quiz, rows, batchName, canDelete, onClose, on
   const renderRow = ({ row, status }: { row: TutorQuizOverviewRow; status: AttemptStatus }) => {
     const pct = percentOf(row.score, quiz.max_score)
     return (
-      <div key={row.student_id} className="flex items-center gap-3 border-b border-border py-2 last:border-b-0">
+      <div key={row.student_id} className="border-b border-border py-2 last:border-b-0">
+      <div className="flex items-center gap-3">
         <div className="min-w-0 flex-1">
           <p className="truncate text-sm font-medium">{row.student_name}</p>
           {row.submitted_at ? (
@@ -139,6 +144,9 @@ export function QuizDetailDialog({ quiz, rows, batchName, canDelete, onClose, on
         ) : (
           statusBadge(status, row)
         )}
+        {row.submitted_at && <Button size="sm" variant="outline" onClick={() => setReviewStudent(reviewStudent === row.student_id ? null : row.student_id)}>View answers</Button>}
+      </div>
+      {reviewStudent === row.student_id && <QuizAnswerReview quizId={quiz.id} studentId={row.student_id} />}
       </div>
     )
   }

@@ -8,13 +8,20 @@ import '../../models/timings.dart';
 import '../../models/tuition_timing.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
+import 'today_batch_subjects.dart';
 
 /// Port of `src/components/timings/TodayTuitionScheduleWidget.tsx` (student / tutor / admin dashboards).
 class TodayTuitionScheduleWidget extends ConsumerWidget {
   final TuitionTiming? timing;
   final UserRole role;
   final VoidCallback? onManage;
-  const TodayTuitionScheduleWidget({super.key, required this.timing, required this.role, this.onManage});
+  final String? studentId;
+  const TodayTuitionScheduleWidget({super.key, required this.timing, required this.role, this.onManage, this.studentId});
+
+  static String? _joinSubjectNotes(String? subject, String? notes) {
+    final s = [subject, notes].whereType<String>().map((v) => v.trim()).where((v) => v.isNotEmpty).join(' · ');
+    return s.isEmpty ? null : s;
+  }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -34,6 +41,7 @@ class TodayTuitionScheduleWidget extends ConsumerWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (role == UserRole.student || role == UserRole.parent) TodayBatchSubjects(studentId: studentId),
           // Top Header Row: Left Clock + Title + Date; Right "Calendar" Button
           Row(
             spacing: Spacing.sm,
@@ -143,7 +151,7 @@ class TodayTuitionScheduleWidget extends ConsumerWidget {
                     title: 'Morning Tuition',
                     scheduled: hasMorning,
                     time: hasMorning ? formatTimeRange(t.morningStartTime, t.morningEndTime) : '06:00 AM – 08:00 AM (Default)',
-                    notes: t?.morningNotes,
+                    notes: _joinSubjectNotes(t?.morningSubject, t?.morningNotes),
                     fallback: 'Morning academic session',
                     accent: Palette.amber[500]!,
                     soft: isDark ? const Color.fromRGBO(245, 158, 11, 0.2) : Palette.amber[100]!,
@@ -155,7 +163,7 @@ class TodayTuitionScheduleWidget extends ConsumerWidget {
                     title: 'Evening Tuition',
                     scheduled: hasEvening,
                     time: hasEvening ? formatTimeRange(t.eveningStartTime, t.eveningEndTime) : '05:30 PM – 08:30 PM (Default)',
-                    notes: t?.eveningNotes,
+                    notes: _joinSubjectNotes(t?.eveningSubject, t?.eveningNotes),
                     fallback: 'Evening academic session',
                     accent: Palette.indigo[600]!,
                     soft: isDark ? const Color.fromRGBO(99, 102, 241, 0.2) : Palette.indigo[100]!,

@@ -8,6 +8,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 
 import '../../auth/auth_provider.dart';
+import '../../models/profile.dart';
 import '../../components/students/student_quick_sheet.dart';
 import '../../core/supabase.dart';
 import '../../hooks/use_async_data.dart';
@@ -151,7 +152,7 @@ class TutorChatListScreen extends HookConsumerWidget {
 
     final amber = isDark ? Palette.amber[400]! : Palette.amber[600]!;
 
-    void openChat(_StudentLite s) => context.push(Uri(path: '/tutor/chat/${s.id}', queryParameters: {if (s.fullName != null) 'name': s.fullName!, 'email': s.email}).toString());
+    void openChat(_StudentLite s) => context.push(Uri(path: '${ref.read(profileProvider)?.role == UserRole.admin ? '/admin' : '/tutor'}/chat/${s.id}', queryParameters: {if (s.fullName != null) 'name': s.fullName!, 'email': s.email}).toString());
 
     final header = Padding(
       padding: const EdgeInsets.only(bottom: Spacing.sm),
