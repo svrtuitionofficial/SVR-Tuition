@@ -1,3 +1,4 @@
+import '../../lib/chat_presence.dart' show useLastSeen;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
@@ -114,6 +115,7 @@ class ConversationView extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final lastSeen = useLastSeen(peer.id);
     final c = ref.watch(colorsProvider);
     final isDark = ref.watch(isDarkProvider);
     final perf = ref.watch(perfProvider);
@@ -282,7 +284,7 @@ class ConversationView extends HookConsumerWidget {
                                   peerOnline == true
                                       ? 'Online'
                                       : peerOnline == false
-                                          ? 'Offline'
+                                          ? lastSeen ?? 'Offline'
                                           : (peer.statusLine ?? 'Ready to help'),
                                   style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: peerOnline == true ? (isDark ? const Color(0xff34d399) : const Color(0xff059669)) : c.mutedForeground),
                                 ),
@@ -407,6 +409,7 @@ class ConversationView extends HookConsumerWidget {
                   onRetry: onRetry,
                   onDiscard: onDiscard,
                   onDeleteForEveryone: onDeleteForEveryone,
+                  onEdited: onRefresh,
                 ),
             },
           );

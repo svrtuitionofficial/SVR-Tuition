@@ -789,10 +789,10 @@ export function DailyTimingsWorkspace({
                       )}
                     </div>
 
-                    {/* Notes preview if any */}
-                    {(t?.morning_notes || t?.evening_notes) && !hasHoliday && (
-                      <div className="hidden sm:block text-[9px] text-slate-500 dark:text-slate-400 truncate border-t border-slate-100 dark:border-slate-800 pt-0.5">
-                        📝 {t.morning_notes || t.evening_notes}
+                    {/* Subject / Notes preview if any */}
+                    {(t?.morning_subject || t?.evening_subject || t?.morning_notes || t?.evening_notes) && !hasHoliday && (
+                      <div className="hidden sm:block text-[9px] text-slate-600 dark:text-slate-300 truncate border-t border-slate-100 dark:border-slate-800 pt-0.5">
+                        📘 {[t.morning_subject, t.evening_subject].filter(Boolean).join(' / ') || (t.morning_notes || t.evening_notes)}
                       </div>
                     )}
                   </div>
@@ -882,6 +882,11 @@ export function DailyTimingsWorkspace({
                               {hasMorning
                                 ? formatTimeRange(t?.morning_start_time, t?.morning_end_time)
                                 : 'No morning session'}
+                              {t?.morning_subject && (
+                                <p className="text-[11px] font-semibold text-amber-900 dark:text-amber-200 truncate">
+                                  Subject: {t.morning_subject}
+                                </p>
+                              )}
                               {t?.morning_notes && (
                                 <p className="text-[11px] text-amber-800/80 dark:text-amber-400/80 truncate">
                                   {t.morning_notes}
@@ -898,6 +903,11 @@ export function DailyTimingsWorkspace({
                               {hasEvening
                                 ? formatTimeRange(t?.evening_start_time, t?.evening_end_time)
                                 : 'No evening session'}
+                              {t?.evening_subject && (
+                                <p className="text-[11px] font-semibold text-indigo-900 dark:text-indigo-200 truncate">
+                                  Subject: {t.evening_subject}
+                                </p>
+                              )}
                               {t?.evening_notes && (
                                 <p className="text-[11px] text-indigo-800/80 dark:text-indigo-400/80 truncate">
                                   {t.evening_notes}

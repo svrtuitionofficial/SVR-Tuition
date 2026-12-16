@@ -25,6 +25,7 @@ import '../../theme/theme.dart';
 import '../../ui/ui.dart';
 import '../../lib/my_batches.dart';
 import 'components/question_bank_sheet.dart';
+import 'components/quiz_answer_review.dart';
 import 'notify.dart';
 
 enum _Tab { create, tests }
@@ -182,6 +183,7 @@ class TutorQuizBuilderScreen extends HookConsumerWidget {
     final toast = ref.read(toastProvider);
     final profile = ref.watch(profileProvider)!;
     final uid = profile.id;
+    final isAdmin = profile.role == UserRole.admin;
     final tab = useState(_Tab.create);
     final draftKey = _draftKeyFor(uid);
 
@@ -371,7 +373,7 @@ class TutorQuizBuilderScreen extends HookConsumerWidget {
               };
             }(),
         ];
-        final created = await supabase.from('quizzes').insert({
+        await supabase.from('quizzes').insert({
           'batch_id': batch.id,
           'title': title.value.trim(),
           'description': description.value.trim().isEmpty ? null : description.value.trim(),
@@ -380,24 +382,7 @@ class TutorQuizBuilderScreen extends HookConsumerWidget {
           'created_by': uid,
           'student_ids': ids,
         }).select('id').single();
-        final body = {
-          'title': 'New test: ${title.value.trim()}',
-          'message': '${questions.value.length} Qs · $minutes min · $maxScore pts',
-          'type': 'test',
-          'priority': 'high',
-          'relatedId': created['id'],
-          'link': '/student/quizzes/${created['id']}',
-        };
-        // One bulk call (identical message): the route merges targets and rate-limits per call.
-        try {
-          if (ids != null) {
-            await notifyStudents(ids, body);
-          } else {
-            await api<Object?>('/api/notifications/send', body: {...body, 'recipients': 'batch:${batch.id}'});
-          }
-        } catch (_) {
-          // The test is created; a failed alert must not report the assign as failed.
-        }
+        unawaited(api<Object?>('/api/notifications/dispatch-assignments', method: 'POST').catchError((_) => null));
         haptics.successPattern();
         toast.success('Test assigned');
         title.value = '';
@@ -476,7 +461,7 @@ class TutorQuizBuilderScreen extends HookConsumerWidget {
           title: q.title,
           subtitle: '${batchName(q.batchId)} · ${q.durationMinutes}m · ${q.maxScore} pts',
           scroll: false,
-          builder: (_) => _DetailSheet(quiz: q, rows: rowsFor(q), canDelete: q.createdBy == null || q.createdBy == uid, onDelete: () => removeQuiz(q)),
+          builder: (_) => _DetailSheet(quiz: q, rows: rowsFor(q), canDelete: isAdmin || q.createdBy == null || q.createdBy == uid, onDelete: () => removeQuiz(q)),
         );
 
     // ---------- UI ----------
@@ -1115,7 +1100,7 @@ class _DetailSheet extends HookConsumerWidget {
                 ],
               ),
             ),
-            if (row.submittedAt != null)
+            if (row.submittedAt != null) ...[
               Column(
                 crossAxisAlignment: CrossAxisAlignment.end,
                 spacing: 2,
@@ -1123,8 +1108,18 @@ class _DetailSheet extends HookConsumerWidget {
                   AppText('${_n(row.score)}/${quiz.maxScore}', variant: TextVariant.subheading, color: (pct ?? 0) >= 40 ? Palette.emerald[600] : Palette.rose[600]),
                   if (row.timedOut) const AppBadge(label: 'Time ended', tone: BadgeTone.destructive) else AppText('$pct%', variant: TextVariant.small, tone: TextTone.muted),
                 ],
-              )
-            else
+              ),
+              AppButton(
+                title: 'Answers',
+                size: ButtonSize.sm,
+                variant: ButtonVariant.outline,
+                onPressed: () => showAppSheet<void>(
+                  context,
+                  title: '${row.studentName} · Answers',
+                  builder: (_) => QuizAnswerReview(quizId: quiz.id, studentId: row.studentId),
+                ),
+              ),
+            ] else
               ?statusBadge(r.status, row),
           ],
         ),

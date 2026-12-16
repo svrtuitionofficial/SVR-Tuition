@@ -352,7 +352,7 @@ export default function ParentDashboard() {
             </CardContent>
           </Card>
 
-          <TodayTuitionScheduleWidget timing={data?.timing ?? null} role="parent" manageHref="/parent/calendar" />
+          <TodayTuitionScheduleWidget timing={data?.timing ?? null} role="parent" studentId={student.id} manageHref="/parent/calendar" />
 
           {dataLoading && !cur ? (
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">

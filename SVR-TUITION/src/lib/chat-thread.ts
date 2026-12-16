@@ -16,6 +16,7 @@ export interface ChatMessage {
   attachment_name: string | null
   is_read: boolean
   /** Stamped by the receiver's device once it has fetched the message (double grey tick). */
+  edited_at?: string | null
   delivered_at?: string | null
   /** Soft "delete for everyone": content is cleared and both sides show a placeholder. */
   deleted_at?: string | null
@@ -52,6 +53,7 @@ export function toChatMessage(row: Record<string, unknown>): ChatMessage {
     attachment_url: (row.attachment_url as string | null) ?? null,
     attachment_name: (row.attachment_name as string | null) ?? null,
     is_read: Boolean(row.is_read),
+    edited_at: (row.edited_at as string | null) ?? null,
     delivered_at: (row.delivered_at as string | null) ?? null,
     deleted_at: (row.deleted_at as string | null) ?? null,
     reply_to_id: (row.reply_to_id as string | null) ?? null,
@@ -61,10 +63,12 @@ export function toChatMessage(row: Record<string, unknown>): ChatMessage {
   }
 }
 
-/** Merge a realtime UPDATE row (ticks, delete-for-everyone) into a local message. */
+/** Merge a realtime UPDATE row (ticks, edits, delete-for-everyone) into a local message. */
 export function applyMessageUpdate(x: ChatMessage, m: Record<string, unknown>): ChatMessage {
   const next: ChatMessage = {
     ...x,
+    text: 'text' in m ? ((m.text as string | null) ?? null) : x.text,
+    edited_at: 'edited_at' in m ? ((m.edited_at as string | null) ?? null) : (x.edited_at ?? null),
     is_read: typeof m.is_read === 'boolean' ? m.is_read : x.is_read,
     delivered_at: (m.delivered_at as string | null | undefined) ?? x.delivered_at ?? null,
   }

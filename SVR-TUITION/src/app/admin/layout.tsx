@@ -8,6 +8,9 @@ import { AdminMfaWall } from '@/components/admin/AdminMfa'
 import { adminNeedsMfa } from '@/lib/admin-mfa'
 
 const navItems: NavItem[] = [
+  { href: '/admin/attendance', label: 'Attendance', icon: 'ClipboardCheck', section: 'ACADEMICS', prefetch: false },
+  { href: '/admin/quiz-builder', label: 'Quiz Builder', icon: 'ListChecks', section: 'ACADEMICS', prefetch: false },
+  { href: '/admin/chat', label: 'Messages', icon: 'MessageSquare', section: 'ACADEMICS', prefetch: false },
   { href: '/admin', label: 'Dashboard', icon: 'LayoutDashboard', section: 'MANAGEMENT' },
   { href: '/admin/search', label: 'Search', icon: 'Search', section: 'MANAGEMENT' },
   { href: '/admin/students', label: 'Students', icon: 'Users', section: 'MANAGEMENT' },

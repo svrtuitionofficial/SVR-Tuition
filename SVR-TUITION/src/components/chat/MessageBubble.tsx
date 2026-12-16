@@ -114,7 +114,7 @@ export function MessageBubble({
 
   const meta = (
     <span className={cn('inline-flex items-center gap-1 text-[10px] font-medium shrink-0 self-end', mine ? 'text-white/75' : 'text-slate-400')}>
-      <span>{chatTime(m.created_at)}</span>
+      <span>{m.edited_at ? 'Edited · ' : ''}{chatTime(m.created_at)}</span>
       {mine && !deleted && tick}
     </span>
   )

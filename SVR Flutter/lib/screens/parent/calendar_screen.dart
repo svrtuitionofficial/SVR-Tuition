@@ -104,6 +104,14 @@ Future<List<_FamilyEvent>> _loadEvents(List<Profile> students) async {
         );
       }(),
   ];
+  final timings = await supabase.from('tuition_timings').select().gte('date', today).lte('date', DateTime.now().add(const Duration(days: 45)).toIso8601String().substring(0, 10));
+  for (final t in timings) {
+    final bid = t['batch_id'] as String?;
+    if (bid != null && !batchIds.contains(bid)) continue;
+    for (final event in buildDailyTuitionTimingEvents([{...t, 'batch_name': batchName(bid)}])) {
+      events.add(_FamilyEvent(event, bid == null ? studentIds : batchStudents[bid] ?? []));
+    }
+  }
   for (final e in exams) {
     final batchId = e['batch_id'] as String;
     final examDate = e['exam_date'] as String;

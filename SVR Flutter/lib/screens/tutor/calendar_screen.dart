@@ -46,13 +46,15 @@ class TutorCalendarScreen extends HookConsumerWidget {
         final links = await tutorBatchLinkRows(uid);
         final batchIds = links.map((r) => (r['batch_id'] ?? '').toString()).toList();
         if (batchIds.isEmpty) return <CalendarEventItem>[];
+        final maxDate = DateTime.now().add(const Duration(days: 45)).toIso8601String().substring(0, 10);
         final results = await Future.wait<List<_Row>>([
           supabase.from('batches').select('id, name, subject, schedule').inFilter('id', batchIds).eq('is_active', true),
           supabase.from('exams').select('id, name, description, batch_id, category, exam_date, start_time, end_time').inFilter('batch_id', batchIds).gte('exam_date', today).order('exam_date', ascending: true),
           supabase.from('homework').select('id, title, description, due_date, batch_id').inFilter('batch_id', batchIds).not('due_date', 'is', null).gte('due_date', today).order('due_date', ascending: true),
           supabase.from('test_papers').select('id, title, description, test_date, batch_id').eq('uploaded_by', uid).gte('test_date', today).order('test_date', ascending: true),
+          supabase.from('tuition_timings').select().gte('date', today).lte('date', maxDate),
         ]);
-        final batches = results[0], exams = results[1], homework = results[2], testPapers = results[3];
+        final batches = results[0], exams = results[1], homework = results[2], testPapers = results[3], timings = results[4];
         final batchMap = {for (final b in batches) (b['id'] ?? '').toString(): b};
         final scheduleEvents = buildBatchScheduleEvents(
           [for (final b in batches) BatchScheduleLike(id: (b['id'] ?? '').toString(), name: (b['name'] ?? '').toString(), subject: b['subject'] as String?, schedule: b['schedule'])],
@@ -99,7 +101,13 @@ class TutorCalendarScreen extends HookConsumerWidget {
             category: 'Test Paper',
           );
         });
-        final all = [...scheduleEvents, ...examEvents, ...homeworkEvents, ...testPaperEvents];
+        final timingEvents = buildDailyTuitionTimingEvents(
+          timings
+              .where((t) => t['batch_id'] == null || batchIds.contains(t['batch_id']))
+              .map((t) => {...t, 'batch_name': batchMap[t['batch_id']]?['name']})
+              .toList(),
+        );
+        final all = [...scheduleEvents, ...timingEvents, ...examEvents, ...homeworkEvents, ...testPaperEvents];
         int ms(String s) => DateTime.tryParse(s)?.millisecondsSinceEpoch ?? 0;
         all.sort((a, b) => ms(a.start) - ms(b.start));
         return all;

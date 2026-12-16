@@ -77,24 +77,34 @@ export async function GET() {
     return NextResponse.json({ error: enrollmentError.message }, { status: 500 })
   }
 
-  if (!enrollments || enrollments.length === 0) {
-    const response = NextResponse.json({ data: [] as TutorSummary[] })
-    return addPrivateCacheHeaders(response)
+  const batchIds = [...new Set((enrollments || []).map((row: { batch_id: string }) => row.batch_id))]
+  let tutorIds: string[] = []
+  if (batchIds.length > 0) {
+    const { data: batchTutors, error: batchTutorError } = await supabase
+      .from('batch_tutors')
+      .select('tutor_id')
+      .in('batch_id', batchIds)
+
+    if (batchTutorError) {
+      return NextResponse.json({ error: batchTutorError.message }, { status: 500 })
+    }
+    tutorIds = [...new Set((batchTutors || []).map((row: { tutor_id: string }) => row.tutor_id))]
   }
 
-  const batchIds = [...new Set(enrollments.map((row: { batch_id: string }) => row.batch_id))]
-
-  const { data: batchTutors, error: batchTutorError } = await supabase
-    .from('batch_tutors')
-    .select('tutor_id')
-    .in('batch_id', batchIds)
-
-  if (batchTutorError) {
-    return NextResponse.json({ error: batchTutorError.message }, { status: 500 })
+  const { data: recentMessages } = await supabase
+    .from('messages')
+    .select('sender_id, receiver_id')
+    .or(`sender_id.eq.${user.id},receiver_id.eq.${user.id}`)
+    .order('created_at', { ascending: false })
+    .limit(200)
+  const peerIdsFromChat = new Set<string>()
+  for (const m of recentMessages || []) {
+    const other = m.sender_id === user.id ? m.receiver_id : m.sender_id
+    if (other && other !== user.id) peerIdsFromChat.add(other)
   }
+  const allPeerIds = [...new Set([...tutorIds, ...peerIdsFromChat])]
 
-  const tutorIds = [...new Set((batchTutors || []).map((row: { tutor_id: string }) => row.tutor_id))]
-  if (tutorIds.length === 0) {
+  if (allPeerIds.length === 0) {
     return NextResponse.json({ data: [] as TutorSummary[] })
   }
 
@@ -103,8 +113,8 @@ export async function GET() {
     const { data: tutors, error: tutorError } = await readClient
       .from('profiles')
       .select('id, full_name, email, role, avatar_url, show_read_receipts, show_online_status')
-      .in('id', tutorIds)
-      .eq('role', 'tutor')
+      .in('id', allPeerIds)
+      .in('role', ['tutor', 'admin'])
       .eq('is_active', true)
       .order('full_name')
 
@@ -117,11 +127,11 @@ export async function GET() {
   const { data: visibleTutors } = await supabase
     .from('profiles')
     .select('id, full_name, email, role, avatar_url, show_read_receipts, show_online_status')
-    .in('id', tutorIds)
+    .in('id', allPeerIds)
     .order('full_name', { ascending: true })
 
   const normalizedVisibleTutors = ((visibleTutors || []) as TutorSummary[]).filter(
-    (tutor) => tutor.role === 'tutor'
+    (tutor) => tutor.role === 'tutor' || tutor.role === 'admin'
   )
 
   const data = buildFallbackTutors(tutorIds, normalizedVisibleTutors)

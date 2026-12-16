@@ -1,3 +1,4 @@
+import { dispatchAssignmentPush } from '@/lib/assignment-push'
 import { NextRequest, NextResponse } from 'next/server'
 import { isAuthorizedCronRequest } from '@/lib/cron-auth'
 import { createAdminClient } from '@/lib/supabase/admin'
@@ -20,6 +21,7 @@ async function run(request: NextRequest) {
   const slot = String(Math.floor(started / (15 * 60_000)))
   const lock = await acquireCronLock(db, 'scheduled-messages', slot, maxDuration + 10)
   if (!lock) return NextResponse.json(logCronSummary('scheduled-messages', started, { skipped: true, reason: 'Another run is in progress' }))
+  await dispatchAssignmentPush()
   const summary = await runOpsCron(db, { deadlineAt: deadlineFor(started, maxDuration) })
   logCronSummary('scheduled-messages', started, summary)
   await lock.release(summary)

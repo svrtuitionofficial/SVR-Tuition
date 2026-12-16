@@ -116,6 +116,7 @@ Future<List<_Tutor>> _loadStudentTutors(String uid) async {
 
   if (rawTutors.isEmpty) {
     try {
+      final seen = <String>{};
       final enr = await studentEnrollmentRows(uid);
       final batchIds = enr.map((e) => e['batch_id']).whereType<String>().where((s) => s.isNotEmpty).toList();
       if (batchIds.isNotEmpty) {
@@ -124,7 +125,6 @@ Future<List<_Tutor>> _loadStudentTutors(String uid) async {
           final tutorIds = bt.map((r) => r['tutor_id']).whereType<String>().where((s) => s.isNotEmpty).toSet().toList();
           final profiles = await supabase.from('profiles').select('id, full_name, email, role, avatar_url').inFilter('id', tutorIds);
           final profileMap = {for (final p in profiles) p['id'].toString(): p};
-          final seen = <String>{};
           for (final row in bt) {
             final tutorId = row['tutor_id'] as String?;
             if (tutorId == null || tutorId.isEmpty || seen.contains(tutorId)) continue;
@@ -144,6 +144,41 @@ Future<List<_Tutor>> _loadStudentTutors(String uid) async {
               isPrimary: isPrimary,
             ));
           }
+        }
+      }
+      final recentMsgs = await supabase
+          .from('messages')
+          .select('sender_id, receiver_id')
+          .or('sender_id.eq.$uid,receiver_id.eq.$uid')
+          .order('created_at', ascending: false)
+          .limit(200);
+      final peerIds = <String>{};
+      for (final m in recentMsgs) {
+        final s = m['sender_id'] as String?;
+        final r = m['receiver_id'] as String?;
+        final other = s == uid ? r : s;
+        if (other != null && other.isNotEmpty && !seen.contains(other)) {
+          peerIds.add(other);
+        }
+      }
+      if (peerIds.isNotEmpty) {
+        final adminProfiles = await supabase
+            .from('profiles')
+            .select('id, full_name, email, role, avatar_url')
+            .inFilter('id', peerIds.toList())
+            .eq('role', 'admin');
+        for (final p in adminProfiles) {
+          final id = p['id']?.toString();
+          if (id == null || id.isEmpty || !seen.add(id)) continue;
+          rawTutors.add(_Tutor(
+            id: id,
+            fullName: (p['full_name'] as String?) ?? 'Admin',
+            email: (p['email'] as String?) ?? 'Administration',
+            role: 'admin',
+            avatarUrl: p['avatar_url'] as String?,
+            batchName: 'Administration',
+            subject: 'Support',
+          ));
         }
       }
     } catch (_) {

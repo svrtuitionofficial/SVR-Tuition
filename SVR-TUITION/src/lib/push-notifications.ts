@@ -170,13 +170,14 @@ export async function subscribeToPush(): Promise<PushSubscription | null> {
   }
 
   // Ensure the service worker registration exists before waiting for readiness.
-  await registerServiceWorker()
-
+  // Permission must be requested in the tap handler before any awaited work (iOS).
   const permission = await requestPermission()
   if (permission !== 'granted') {
     console.log('Permission result:', permission)
     return null // caller checks permission status separately
   }
+
+  await registerServiceWorker()
 
   // Wait for service worker to be fully ready (important on mobile!)
   let registration: ServiceWorkerRegistration

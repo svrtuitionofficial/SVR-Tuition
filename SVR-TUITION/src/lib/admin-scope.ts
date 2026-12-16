@@ -19,6 +19,9 @@ export const adminSectionLabels: Record<AdminSection, string> = {
 }
 
 const sectionOfArea: Record<string, AdminSection> = {
+  attendance: 'academics',
+  'quiz-builder': 'academics',
+  chat: 'academics',
   students: 'people',
   tutors: 'people',
   parents: 'people',

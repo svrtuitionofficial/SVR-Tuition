@@ -75,6 +75,9 @@ const Map<UserRole, List<RoleNavItem>> roleNav = {
     RoleNavItem(label: 'Streaks & Rewards', icon: LucideIcons.flame, path: '/parent/rewards', description: "Your child's streak and reward points"),
   ],
   UserRole.admin: [
+    RoleNavItem(label: 'Attendance', icon: LucideIcons.clipboardCheck, path: '/admin/attendance'),
+    RoleNavItem(label: 'Quiz Builder', icon: LucideIcons.listChecks, path: '/admin/quiz-builder'),
+    RoleNavItem(label: 'Messages', icon: LucideIcons.messageSquare, path: '/admin/chat'),
     RoleNavItem(label: 'Dashboard', icon: LucideIcons.layoutDashboard, path: '/admin', tab: true),
     RoleNavItem(label: 'Tuition Timings', icon: LucideIcons.clock, path: '/admin/timings'),
     RoleNavItem(label: 'Students', icon: LucideIcons.users, path: '/admin/students', tab: true),

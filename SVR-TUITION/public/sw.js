@@ -1,6 +1,6 @@
 /// <reference lib="webworker" />
 
-const SW_VERSION = 'v6';
+const SW_VERSION = 'v8';
 const SHELL_CACHE = `svr-shell-${SW_VERSION}`;
 const RUNTIME_CACHE = `svr-runtime-${SW_VERSION}`;
 const API_CACHE = `svr-api-${SW_VERSION}`;
@@ -333,7 +333,18 @@ self.addEventListener('fetch', (event) => {
   if (url.pathname.startsWith('/auth/')) return;
 
   if (isRuntimeAssetRequest(url)) {
-    event.respondWith(staleWhileRevalidate(event, request, RUNTIME_CACHE));
+    // Next's content-hashed bundles are immutable: no network request on a cache hit.
+    if (url.pathname.startsWith('/_next/static/')) {
+      event.respondWith(caches.open(RUNTIME_CACHE).then(async cache => {
+        const cached = await cache.match(request);
+        if (cached) return cached;
+        const response = await fetch(request);
+        if (response.ok) await cache.put(request, response.clone());
+        return response;
+      }));
+    } else {
+      event.respondWith(staleWhileRevalidate(event, request, RUNTIME_CACHE));
+    }
     return;
   }
 
@@ -398,7 +409,8 @@ self.addEventListener('notificationclick', (event) => {
     return;
   }
 
-  const url = event.notification.data?.url || '/';
+  const rawUrl = event.notification.data?.url || '/';
+  const targetUrl = new URL(rawUrl, self.location.origin).href;
 
   event.waitUntil(
     (async () => {
@@ -410,15 +422,18 @@ self.addEventListener('notificationclick', (event) => {
 
       // Focus existing window or open new one
       for (const client of windowClients) {
-        if (client.url.includes(self.location.origin) && 'focus' in client) {
+        if (client.url.startsWith(self.location.origin) && 'focus' in client) {
           await client.focus();
-          return client.navigate(url);
+          if ('navigate' in client) {
+            return client.navigate(targetUrl).catch(() => self.clients.openWindow?.(targetUrl));
+          }
+          return client;
         }
       }
 
       // Open new window
       if (self.clients.openWindow) {
-        return self.clients.openWindow(url);
+        return self.clients.openWindow(targetUrl);
       }
     })()
   );

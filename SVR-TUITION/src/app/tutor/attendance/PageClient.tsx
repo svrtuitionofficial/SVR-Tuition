@@ -14,6 +14,7 @@ import { useOnlineSync } from '@/hooks/useOnlineSync'
 import { absentAlertKey, pushAbsenceAlert, readAlerted, readAutoNotify, rememberAlerted, writeAutoNotify } from '@/lib/attendance-alerts'
 import { createClient } from '@/lib/supabase/client'
 import { getTodayIST } from '@/lib/date-utils'
+import { MultiDayAttendance } from '@/components/tutor/attendance/MultiDayAttendance'
 
 type AlertPrompt = { absentees: StudentAttendance[]; alertKey: string; date: string; batchName: string }
 
@@ -169,6 +170,10 @@ export default function TutorAttendancePage() {
             selectedCount={selectedStudentIds.length}
             onClearSelection={clearSelection}
           />
+
+          {selectedBatch && students.length > 0 && (
+            <MultiDayAttendance key={selectedBatch} batchId={selectedBatch} students={selectedStudentIds.length ? students.filter(s => selectedStudentSet.has(s.id)) : students} today={today} onSaved={refresh} />
+          )}
 
           {selectedBatch && students.length > 0 && (
             <AttendanceSummaryCards

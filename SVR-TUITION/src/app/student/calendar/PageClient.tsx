@@ -2,11 +2,12 @@
 
 import { useEffect, useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
-import { Batch } from '@/types/database'
+import { Batch, TuitionTiming } from '@/types/database'
 import { CalendarAgenda } from '@/components/ui/calendar-agenda'
 import {
   addMinutes,
   buildBatchScheduleEvents,
+  buildDailyTuitionTimingEvents,
   CalendarEventItem,
   combineDateAndTime,
 } from '@/lib/calendar-events'
@@ -113,6 +114,11 @@ export default function StudentCalendarPage() {
       const batches = (batchesResult.data || []) as Pick<Batch, 'id' | 'name' | 'subject' | 'schedule'>[]
       const batchMap = new Map(batches.map((batch) => [batch.id, batch]))
 
+      const maxDate = new Date(Date.now() + 45 * 86400000).toISOString().slice(0, 10)
+      const timingsBase = supabase.from('tuition_timings').select('*').gte('date', todayDate).lte('date', maxDate)
+      const { data: timings, error: timingsError } = await (batchIds.length > 0 ? timingsBase.or(`batch_id.is.null,batch_id.in.(${batchIds.join(',')})`) : timingsBase.is('batch_id', null))
+      if (timingsError) console.error('Schedule could not be loaded', timingsError.message)
+      const timingEvents = buildDailyTuitionTimingEvents((timings || []).map((t: TuitionTiming) => ({ ...t, batch_name: batches.find(b => b.id === t.batch_id)?.name })))
       const scheduleEvents = buildBatchScheduleEvents(batches, {
         daysAhead: 45,
         category: 'Class',
@@ -172,7 +178,7 @@ export default function StudentCalendarPage() {
         }
       })
 
-      const allEvents = [...scheduleEvents, ...examEvents, ...homeworkEvents, ...testPaperEvents].sort(
+      const allEvents = [...scheduleEvents, ...timingEvents, ...examEvents, ...homeworkEvents, ...testPaperEvents].sort(
         (a, b) => new Date(a.start).getTime() - new Date(b.start).getTime()
       )
 
@@ -180,9 +186,18 @@ export default function StudentCalendarPage() {
       setLoading(false)
     }
 
-    loadEvents()
-
+    const refresh = () => { if (document.visibilityState === 'visible') void loadEvents().catch(() => { if (isMounted) setLoading(false) }) }
+    refresh()
+    document.addEventListener('visibilitychange', refresh)
+    const timer = setInterval(refresh, 60000)
+    const channel = supabase
+      .channel('student-calendar-timings')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'tuition_timings' }, refresh)
+      .subscribe()
     return () => {
+      document.removeEventListener('visibilitychange', refresh)
+      clearInterval(timer)
+      void supabase.removeChannel(channel)
       isMounted = false
     }
   }, [supabase])

@@ -159,10 +159,12 @@ export function buildDailyTuitionTimingEvents(
     morning_start_time?: string | null
     morning_end_time?: string | null
     morning_active?: boolean
+    morning_subject?: string | null
     morning_notes?: string | null
     evening_start_time?: string | null
     evening_end_time?: string | null
     evening_active?: boolean
+    evening_subject?: string | null
     evening_notes?: string | null
     is_holiday?: boolean
     holiday_reason?: string | null
@@ -194,7 +196,7 @@ export function buildDailyTuitionTimingEvents(
       events.push({
         id: `timing-morning-${t.id || t.date}`,
         title: `☀️ Morning Tuition: ${t.batch_name || 'All Batches'}`,
-        description: t.morning_notes || undefined,
+        description: [t.morning_subject, t.morning_notes].filter(Boolean).join(' · ') || undefined,
         start,
         end,
         category: 'Morning Tuition',
@@ -210,7 +212,7 @@ export function buildDailyTuitionTimingEvents(
       events.push({
         id: `timing-evening-${t.id || t.date}`,
         title: `🌙 Evening Tuition: ${t.batch_name || 'All Batches'}`,
-        description: t.evening_notes || undefined,
+        description: [t.evening_subject, t.evening_notes].filter(Boolean).join(' · ') || undefined,
         start,
         end,
         category: 'Evening Tuition',

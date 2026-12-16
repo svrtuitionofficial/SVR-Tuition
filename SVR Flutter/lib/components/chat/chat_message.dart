@@ -11,6 +11,7 @@ class ChatMessage {
   final String? attachmentName;
   final bool isRead;
   /// Set by the receiver's device once it has fetched the message (double grey tick).
+  final String? editedAt;
   final String? deliveredAt;
   /// Soft "delete for everyone": content is cleared and both sides show a placeholder.
   final String? deletedAt;
@@ -26,6 +27,7 @@ class ChatMessage {
     this.attachmentUrl,
     this.attachmentName,
     this.isRead = false,
+    this.editedAt,
     this.deliveredAt,
     this.deletedAt,
     required this.createdAt,
@@ -41,6 +43,7 @@ class ChatMessage {
         attachmentUrl: j['attachment_url'] as String?,
         attachmentName: j['attachment_name'] as String?,
         isRead: (j['is_read'] as bool?) ?? false,
+        editedAt: j['edited_at'] as String?,
         deliveredAt: j['delivered_at'] as String?,
         deletedAt: j['deleted_at'] as String?,
         createdAt: (j['created_at'] ?? DateTime.now().toUtc().toIso8601String()).toString(),
@@ -56,6 +59,7 @@ class ChatMessage {
         'attachment_url': attachmentUrl,
         'attachment_name': attachmentName,
         'is_read': isRead,
+        'edited_at': editedAt,
         'delivered_at': deliveredAt,
         'deleted_at': deletedAt,
         'created_at': createdAt,
@@ -73,6 +77,7 @@ class ChatMessage {
     String? attachmentName,
     bool clearAttachmentName = false,
     bool? isRead,
+    String? editedAt,
     String? deliveredAt,
     String? deletedAt,
     String? createdAt,
@@ -87,6 +92,7 @@ class ChatMessage {
         attachmentUrl: clearAttachmentUrl ? null : (attachmentUrl ?? this.attachmentUrl),
         attachmentName: clearAttachmentName ? null : (attachmentName ?? this.attachmentName),
         isRead: isRead ?? this.isRead,
+        editedAt: editedAt ?? this.editedAt,
         deliveredAt: deliveredAt ?? this.deliveredAt,
         deletedAt: deletedAt ?? this.deletedAt,
         createdAt: createdAt ?? this.createdAt,
@@ -99,7 +105,7 @@ class ChatMessage {
 
 /// Merge a realtime UPDATE row (ticks, delete-for-everyone) into a local message.
 ChatMessage applyMessageUpdate(ChatMessage x, Map<String, dynamic> m) {
-  final next = x.copyWith(isRead: (m['is_read'] as bool?) ?? x.isRead, deliveredAt: (m['delivered_at'] as String?) ?? x.deliveredAt);
+  final next = x.copyWith(text: m['text'] as String?, editedAt: m['edited_at'] as String?, isRead: (m['is_read'] as bool?) ?? x.isRead, deliveredAt: (m['delivered_at'] as String?) ?? x.deliveredAt);
   final deletedAt = m['deleted_at'] as String?;
   if (deletedAt == null) return next;
   return next.copyWith(deletedAt: deletedAt, clearText: true, clearAttachmentUrl: true, clearAttachmentName: true);

@@ -3,11 +3,12 @@
 import { useEffect, useState } from 'react'
 import dynamic from 'next/dynamic'
 import { createClient } from '@/lib/supabase/client'
-import { Batch } from '@/types/database'
+import { Batch, TuitionTiming } from '@/types/database'
 import { readOfflineCache, writeOfflineCache } from '@/lib/offline-store'
 import {
   addMinutes,
   buildBatchScheduleEvents,
+  buildDailyTuitionTimingEvents,
   CalendarEventItem,
   combineDateAndTime,
 } from '@/lib/calendar-events'
@@ -195,6 +196,11 @@ export default function ParentCalendarPage() {
           .filter(Boolean) as Array<readonly [string, string]>
       )
 
+      const maxDate = new Date(Date.now() + 45 * 86400000).toISOString().slice(0, 10)
+      const timingsBase = supabase.from('tuition_timings').select('*').gte('date', todayDate).lte('date', maxDate)
+      const { data: timings, error: timingsError } = await (batchIds.length > 0 ? timingsBase.or(`batch_id.is.null,batch_id.in.(${batchIds.join(',')})`) : timingsBase.is('batch_id', null))
+      if (timingsError) console.error('Schedule could not be loaded', timingsError.message)
+      const timingEvents = buildDailyTuitionTimingEvents((timings || []).map((t: TuitionTiming) => ({ ...t, batch_name: batches.find(b => b.id === t.batch_id)?.name })))
       const scheduleEvents = buildBatchScheduleEvents(batches, {
         daysAhead: 45,
         category: 'Class',
@@ -306,7 +312,7 @@ export default function ParentCalendarPage() {
         })
 
       const allEvents = [
-        ...scheduleEvents,
+        ...scheduleEvents, ...timingEvents,
         ...examEvents,
         ...homeworkEvents,
         ...testPaperEvents,
@@ -318,9 +324,18 @@ export default function ParentCalendarPage() {
       setLoading(false)
     }
 
-    loadEvents()
-
+    const refresh = () => { if (document.visibilityState === 'visible') void loadEvents().catch(() => { if (isMounted) setLoading(false) }) }
+    refresh()
+    document.addEventListener('visibilitychange', refresh)
+    const timer = setInterval(refresh, 60000)
+    const channel = supabase
+      .channel('parent-calendar-timings')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'tuition_timings' }, refresh)
+      .subscribe()
     return () => {
+      document.removeEventListener('visibilitychange', refresh)
+      clearInterval(timer)
+      void supabase.removeChannel(channel)
       isMounted = false
     }
   }, [supabase])

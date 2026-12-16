@@ -108,7 +108,7 @@ class StudentChatScreen extends HookConsumerWidget {
               thread.messages = thread.messages.map((x) => x.id == id ? applyMessageUpdate(x, m) : x).toList();
             },
           )
-          // Tutor deleted one of their own messages for everyone.
+          // Tutor/admin edited or deleted one of their own messages.
           .onPostgresChanges(
             event: PostgresChangeEvent.update,
             schema: 'public',
@@ -116,7 +116,7 @@ class StudentChatScreen extends HookConsumerWidget {
             filter: PostgresChangeFilter(type: PostgresChangeFilterType.eq, column: 'receiver_id', value: me),
             callback: (payload) {
               final m = payload.newRecord;
-              if (m['deleted_at'] == null) return;
+              if (m['deleted_at'] == null && m['edited_at'] == null) return;
               final id = (m['id'] ?? '').toString();
               final x = thread.messages.where((y) => y.id == id).firstOrNull;
               if (x != null) update(x, m);
