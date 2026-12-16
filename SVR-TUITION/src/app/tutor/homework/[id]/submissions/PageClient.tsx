@@ -1,13 +1,16 @@
 'use client'
 
 import { useState, useEffect } from 'react'
-import { useParams } from 'next/navigation'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { useParams, usePathname } from 'next/navigation'
+import Link from 'next/link'
+import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { CorrectedFilePicker } from '@/components/submissions/CorrectedFilePicker'
+import { buildSubmissionEvaluationUpdate, triggerAssignmentPushDispatch } from '@/lib/submission-evaluation'
 import { createClient } from '@/lib/supabase/client'
 import { toast } from 'sonner'
-import { FileText, Download, CheckCircle, Clock, User, MessageSquare, Save } from 'lucide-react'
+import { FileText, Download, Eye, CheckCircle, Clock, User, Save } from 'lucide-react'
 import { Homework, Profile } from '@/types/database'
 
 interface Submission {
@@ -15,6 +18,8 @@ interface Submission {
   homework_id: string
   student_id: string
   file_url: string | null
+  corrected_file_url: string | null
+  corrected_file_name: string | null
   submitted_at: string
   grade: string | null
   feedback: string | null
@@ -54,6 +59,8 @@ function normalizeScoreFormat(value: string): string | null {
 
 export default function HomeworkSubmissionsPage() {
   const params = useParams()
+  const pathname = usePathname()
+  const basePath = pathname?.startsWith('/admin') ? '/admin' : '/tutor'
   const homeworkId = params.id as string
   const supabase = createClient()
   
@@ -61,7 +68,7 @@ export default function HomeworkSubmissionsPage() {
   const [submissions, setSubmissions] = useState<Submission[]>([])
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState<string | null>(null)
-  const [grades, setGrades] = useState<Record<string, { grade: string; feedback: string }>>({})
+  const [grades, setGrades] = useState<Record<string, { grade: string; feedback: string; correctedFileUrl: string | null; correctedFileName: string | null }>>({})
 
   useEffect(() => {
     fetchData()
@@ -94,7 +101,7 @@ export default function HomeworkSubmissionsPage() {
 
       const profileMap = new Map((profiles || []).map((p: Profile) => [p.id, p]))
       
-      const subsWithStudents = subs.map((s: { id: string; homework_id: string; student_id: string; file_url: string | null; submitted_at: string; grade: string | null; feedback: string | null; graded_at: string | null }) => ({
+      const subsWithStudents = subs.map((s: { id: string; homework_id: string; student_id: string; file_url: string | null; corrected_file_url: string | null; corrected_file_name: string | null; submitted_at: string; grade: string | null; feedback: string | null; graded_at: string | null }) => ({
         ...s,
         student: profileMap.get(s.student_id),
       }))
@@ -102,11 +109,13 @@ export default function HomeworkSubmissionsPage() {
       setSubmissions(subsWithStudents)
 
       // Initialize grades state
-      const initialGrades: Record<string, { grade: string; feedback: string }> = {}
-      subs.forEach((s: { id: string; grade: string | null; feedback: string | null }) => {
+      const initialGrades: Record<string, { grade: string; feedback: string; correctedFileUrl: string | null; correctedFileName: string | null }> = {}
+      subs.forEach((s: { id: string; grade: string | null; feedback: string | null; corrected_file_url: string | null; corrected_file_name: string | null }) => {
         initialGrades[s.id] = {
           grade: s.grade || '',
           feedback: s.feedback || '',
+          correctedFileUrl: s.corrected_file_url || null,
+          correctedFileName: s.corrected_file_name || null,
         }
       })
       setGrades(initialGrades)
@@ -122,32 +131,35 @@ export default function HomeworkSubmissionsPage() {
       const { data: { user } } = await supabase.auth.getUser()
       if (!user) throw new Error('Not authenticated')
 
-      const gradeData = grades[submissionId]
-      const normalizedGrade = normalizeScoreFormat(gradeData.grade)
+      const gradeData = grades[submissionId] ?? { grade: '', feedback: '', correctedFileUrl: null, correctedFileName: null }
+      const evaluation = buildSubmissionEvaluationUpdate({
+        grade: gradeData.grade,
+        feedback: gradeData.feedback,
+        correctedFileUrl: gradeData.correctedFileUrl,
+        correctedFileName: gradeData.correctedFileName,
+        gradedBy: user.id,
+        normalizeGrade: normalizeScoreFormat,
+      })
 
-      if (normalizedGrade === null) {
-        toast.error('Enter grade as 80 or 80/100')
+      if (!evaluation.ok) {
+        toast.error(evaluation.error)
         setSaving(null)
         return
       }
       
       const { error } = await supabase
         .from('homework_submissions')
-        .update({
-          grade: normalizedGrade || null,
-          feedback: gradeData.feedback || null,
-          graded_by: user.id,
-          graded_at: new Date().toISOString(),
-        })
+        .update(evaluation.patch)
         .eq('id', submissionId)
 
       if (error) throw error
       
-      toast.success('Grade saved')
+      triggerAssignmentPushDispatch()
+      toast.success('Evaluation & feedback saved')
       fetchData()
     } catch (error) {
       console.error('Save error:', error)
-      toast.error('Failed to save grade')
+      toast.error('Failed to save evaluation')
     }
 
     setSaving(null)
@@ -157,8 +169,19 @@ export default function HomeworkSubmissionsPage() {
     setGrades(prev => ({
       ...prev,
       [submissionId]: {
-        ...prev[submissionId],
+        ...(prev[submissionId] ?? { grade: '', feedback: '', correctedFileUrl: null, correctedFileName: null }),
         [field]: value,
+      },
+    }))
+  }
+
+  function updateCorrectedFile(submissionId: string, next: { url: string | null; name: string | null }) {
+    setGrades(prev => ({
+      ...prev,
+      [submissionId]: {
+        ...(prev[submissionId] ?? { grade: '', feedback: '', correctedFileUrl: null, correctedFileName: null }),
+        correctedFileUrl: next.url,
+        correctedFileName: next.name,
       },
     }))
   }
@@ -185,9 +208,9 @@ export default function HomeworkSubmissionsPage() {
         <div className="absolute -right-10 -top-10 h-36 w-36 rounded-full bg-emerald-500/10 blur-3xl" />
         <div className="absolute -left-8 -bottom-8 h-32 w-32 rounded-full bg-cyan-500/10 blur-3xl" />
         <div className="relative">
-          <a href="/tutor/homework" className="inline-flex text-sm font-medium text-emerald-700 transition-colors hover:text-emerald-800 dark:text-emerald-300 dark:hover:text-emerald-200">
+          <Link href={`${basePath}/homework`} className="inline-flex text-sm font-medium text-emerald-700 transition-colors hover:text-emerald-800 dark:text-emerald-300 dark:hover:text-emerald-200">
             ← Back to Homework
-          </a>
+          </Link>
           <h1 className="mt-2 text-3xl font-semibold tracking-tight text-slate-900 dark:text-slate-100 lg:text-4xl">{homework.title}</h1>
           <p className="mt-2 text-sm text-slate-600 dark:text-slate-300 lg:text-base">
             {submissions.length} submissions received
@@ -270,11 +293,11 @@ export default function HomeworkSubmissionsPage() {
                     )}
                   </div>
 
-                  {/* Grading */}
+                  {/* Grading & Corrected File */}
                   <div className="flex-1 space-y-3">
-                    <div className="flex gap-3">
-                      <div className="w-24">
-                        <label className="text-xs text-gray-500">Grade</label>
+                    <div className="flex flex-col sm:flex-row gap-3">
+                      <div className="sm:w-32">
+                        <label className="text-xs font-medium text-gray-600 dark:text-gray-300">Grade (optional)</label>
                         <Input
                           value={grades[sub.id]?.grade || ''}
                           onChange={(e) => updateGrade(sub.id, 'grade', e.target.value)}
@@ -284,12 +307,13 @@ export default function HomeworkSubmissionsPage() {
                         />
                       </div>
                       <div className="flex-1">
-                        <label className="text-xs text-gray-500">Feedback</label>
-                        <Input
+                        <label className="text-xs font-medium text-gray-600 dark:text-gray-300">Correction Text / Remarks</label>
+                        <textarea
                           value={grades[sub.id]?.feedback || ''}
                           onChange={(e) => updateGrade(sub.id, 'feedback', e.target.value)}
-                          placeholder="Optional feedback..."
-                          className="mt-1"
+                          placeholder="Write corrected notes, answers, or feedback..."
+                          rows={2}
+                          className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                         />
                       </div>
                       <div className="flex items-end">
@@ -303,12 +327,35 @@ export default function HomeworkSubmissionsPage() {
                         </Button>
                       </div>
                     </div>
+
+                    <CorrectedFilePicker
+                      studentId={sub.student_id}
+                      fileUrl={grades[sub.id]?.correctedFileUrl ?? null}
+                      fileName={grades[sub.id]?.correctedFileName ?? null}
+                      viewEndpoint={sub.corrected_file_url ? `/api/tutor/homework/submissions/${sub.id}/view` : undefined}
+                      onChange={(next) => updateCorrectedFile(sub.id, next)}
+                    />
                     
-                    {sub.graded_at && (
-                      <p className="text-xs text-green-600 flex items-center gap-1">
-                        <CheckCircle className="h-3 w-3" />
-                        Graded on {new Date(sub.graded_at).toLocaleDateString()}
-                      </p>
+                    {(sub.graded_at || sub.corrected_file_url) && (
+                      <div className="flex flex-wrap items-center gap-3 text-xs text-green-600">
+                        {sub.graded_at && (
+                          <span className="inline-flex items-center gap-1">
+                            <CheckCircle className="h-3 w-3" />
+                            Evaluated on {new Date(sub.graded_at).toLocaleDateString()}
+                          </span>
+                        )}
+                        {sub.corrected_file_url && (
+                          <a
+                            href={`/api/tutor/homework/submissions/${sub.id}/view?kind=corrected`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-indigo-600 hover:underline font-medium"
+                          >
+                            <Eye className="h-3 w-3" />
+                            Sent: {sub.corrected_file_name || 'Corrected file'}
+                          </a>
+                        )}
+                      </div>
                     )}
                   </div>
                 </div>

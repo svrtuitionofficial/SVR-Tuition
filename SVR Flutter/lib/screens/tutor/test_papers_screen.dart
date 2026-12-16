@@ -105,11 +105,13 @@ class TutorTestPapersScreen extends HookConsumerWidget {
 
     final base = useAsyncData<_Base>(
       () async {
-        final batchTutors = await tutorBatchLinkRows(uid);
+        final isAdmin = profile.role == UserRole.admin;
+        final batchIds = isAdmin
+            ? (await supabase.from('batches').select('id').eq('is_active', true)).map((b) => b['id'] as String).toList()
+            : (await tutorBatchLinkRows(uid)).map((bt) => bt['batch_id'] as String).toList();
         var batches = <Batch>[];
         var students = <Profile>[];
-        if (batchTutors.isNotEmpty) {
-          final batchIds = batchTutors.map((bt) => bt['batch_id'] as String).toList();
+        if (batchIds.isNotEmpty) {
           final data = await supabase.from('batches').select('*').inFilter('id', batchIds).eq('is_active', true);
           batches = data.map(Batch.fromJson).toList();
           // "Individual student" targets this tutor's own students, not every student in the school.
@@ -146,8 +148,10 @@ class TutorTestPapersScreen extends HookConsumerWidget {
         Future<List<Map<String, dynamic>>> load({required bool withGraded}) {
           var query = supabase
               .from('test_papers')
-              .select('*, profiles:student_id(full_name, email), subs:test_submissions(count)${withGraded ? ', graded:test_submissions(count)' : ''}')
-              .eq('uploaded_by', uid);
+              .select('*, profiles:student_id(full_name, email), subs:test_submissions(count)${withGraded ? ', graded:test_submissions(count)' : ''}');
+          if (profile.role != UserRole.admin) {
+            query = query.eq('uploaded_by', uid);
+          }
           if (withGraded) query = query.not('graded.grade', 'is', null).neq('graded.grade', '');
           if (viewMode.value == _ViewMode.filtered) {
             if (assignmentMode.value == _Mode.batch && selectedBatch.value.isNotEmpty) {
@@ -589,7 +593,7 @@ class TutorTestPapersScreen extends HookConsumerWidget {
                                     title: hasPending ? 'Grade (${row.pendingCount})' : 'Submissions',
                                     size: ButtonSize.sm,
                                     variant: hasPending ? ButtonVariant.primary : ButtonVariant.outline,
-                                    onPressed: () => context.push('/tutor/test-papers/${paper.id}/submissions'),
+                                    onPressed: () => context.push('${profile.role == UserRole.admin ? '/admin' : '/tutor'}/test-papers/${paper.id}/submissions'),
                                     icon: Icon(LucideIcons.users, size: 14, color: hasPending ? Palette.white : c.foreground),
                                   ),
                                 ),

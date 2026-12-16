@@ -5,8 +5,10 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../auth/auth_provider.dart';
+import '../../components/submissions/corrected_file_picker.dart';
 import '../../core/api.dart';
 import '../../core/supabase.dart';
+import '../../domain/models/portal_workflows_models.dart';
 import '../../hooks/use_async_data.dart';
 import '../../hooks/use_windowed.dart';
 import '../../lib/date_utils.dart';
@@ -15,6 +17,7 @@ import '../../lib/monitoring.dart';
 import '../../models/models.dart';
 import '../../shell/role_shell.dart';
 import '../../theme/theme.dart';
+import '../../ui/features/submissions/view_models/submission_correction_view_model.dart';
 import '../../ui/ui.dart';
 import 'homework_submissions_screen.dart' show normalizeScoreFormat;
 
@@ -67,6 +70,8 @@ class TutorTestPaperSubmissionsScreen extends HookConsumerWidget {
     final gradeInput = useRef('');
     final feedbackInput = useRef('');
     final saving = useState(false);
+    final correctionVm = useMemoized(() => SubmissionCorrectionViewModel(), const []);
+    useEffect(() => correctionVm.dispose, [correctionVm]);
 
     final data = useAsyncData<_Data>(
       () async {
@@ -98,30 +103,38 @@ class TutorTestPaperSubmissionsScreen extends HookConsumerWidget {
       decode: (j) => _Data.fromJson(Map<String, dynamic>.from(j as Map)),
     );
 
+    useEffect(() {
+      final d = data.data;
+      if (d == null) return null;
+      correctionVm.seedAttachments([
+        for (final s in d.submissions) (id: s.sub.id, url: s.sub.correctedFileUrl, name: s.sub.correctedFileName),
+      ]);
+      return null;
+    }, [data.data]);
+
     Future<void> handleGrade(String submissionId) async {
-      // One grading rule across homework and test papers: "80" or "45/50"; empty clears the grade back to
-      // NULL, which is what both "pending review" counts look for.
-      final normalized = normalizeScoreFormat(gradeInput.value);
-      if (normalized == null) {
-        toast.error('Enter grade as 80 or 80/100');
-        return;
-      }
       saving.value = true;
       try {
-        await supabase.from('test_submissions').update({
-          'grade': normalized.isEmpty ? null : normalized,
-          'feedback': feedbackInput.value.isEmpty ? null : feedbackInput.value,
-          'graded_by': profile?.id ?? '',
-          'graded_at': DateTime.now().toUtc().toIso8601String(),
-        }).eq('id', submissionId);
-        toast.success('Submission graded successfully!');
+        final res = await correctionVm.saveEvaluation(
+          kind: SubmissionEvaluationKind.testPaper,
+          submissionId: submissionId,
+          grade: gradeInput.value,
+          feedback: feedbackInput.value,
+          gradedBy: profile?.id ?? '',
+          normalizeGrade: normalizeScoreFormat,
+        );
+        if (res.error != null || res.payload == null) {
+          toast.error(res.error ?? 'Invalid evaluation');
+          return;
+        }
+        toast.success('Evaluation saved & sent to student!');
         grading.value = null;
         gradeInput.value = '';
         feedbackInput.value = '';
         data.refetch();
       } catch (e, st) {
         captureException(e, stack: st);
-        toast.error('Failed to save grade');
+        toast.error('Failed to save evaluation');
       } finally {
         saving.value = false;
       }
@@ -278,12 +291,16 @@ class TutorTestPaperSubmissionsScreen extends HookConsumerWidget {
                                 if (!isGrading)
                                   Expanded(
                                     child: AppButton(
-                                      title: hasGrade ? 'Edit' : 'Grade',
+                                      title: hasGrade || (sub.feedback?.isNotEmpty ?? false) || (sub.correctedFileUrl?.isNotEmpty ?? false) ? 'Edit' : 'Grade / Correct',
                                       size: ButtonSize.sm,
                                       onPressed: () {
                                         grading.value = sub.id;
                                         gradeInput.value = sub.grade ?? '';
                                         feedbackInput.value = sub.feedback ?? '';
+                                        correctionVm.setAttachment(
+                                          sub.id,
+                                          CorrectedAttachment(url: sub.correctedFileUrl, name: sub.correctedFileName),
+                                        );
                                       },
                                     ),
                                   ),
@@ -299,8 +316,15 @@ class TutorTestPaperSubmissionsScreen extends HookConsumerWidget {
                                 crossAxisAlignment: CrossAxisAlignment.stretch,
                                 spacing: Spacing.md,
                                 children: [
-                                  AppInput(label: 'Grade', placeholder: '80 or 80/100', value: gradeInput.value, onChanged: (v) => gradeInput.value = v),
-                                  AppInput(label: 'Feedback (optional)', placeholder: 'Add feedback...', value: feedbackInput.value, onChanged: (v) => feedbackInput.value = v, multiline: true),
+                                  AppInput(label: 'Grade (optional)', placeholder: '80 or 80/100', value: gradeInput.value, onChanged: (v) => gradeInput.value = v),
+                                  AppInput(label: 'Correction Text / Remarks', placeholder: 'Write corrected notes or feedback...', value: feedbackInput.value, onChanged: (v) => feedbackInput.value = v, multiline: true),
+                                  CorrectedFilePicker(
+                                    viewModel: correctionVm,
+                                    submissionId: sub.id,
+                                    studentId: sub.studentId,
+                                    savedUrl: sub.correctedFileUrl,
+                                    onOpenSaved: () => view('/api/test-submissions/${sub.id}/view?kind=corrected'),
+                                  ),
                                   Row(
                                     spacing: Spacing.sm,
                                     children: [
@@ -311,16 +335,31 @@ class TutorTestPaperSubmissionsScreen extends HookConsumerWidget {
                                 ],
                               ),
                             )
-                          else if (sub.feedback != null && sub.feedback!.isNotEmpty)
+                          else if ((sub.feedback != null && sub.feedback!.isNotEmpty) || (sub.correctedFileUrl != null && sub.correctedFileUrl!.isNotEmpty))
                             Padding(
                               padding: const EdgeInsets.only(top: Spacing.sm),
-                              child: Text.rich(
-                                TextSpan(
-                                  children: [
-                                    TextSpan(text: 'Feedback:', style: textStyleFor(TextVariant.label, c)),
-                                    TextSpan(text: ' ${sub.feedback}', style: textStyleFor(TextVariant.caption, c, TextTone.muted)),
-                                  ],
-                                ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                spacing: Spacing.xs,
+                                children: [
+                                  if (sub.feedback != null && sub.feedback!.isNotEmpty)
+                                    Text.rich(
+                                      TextSpan(
+                                        children: [
+                                          TextSpan(text: 'Feedback:', style: textStyleFor(TextVariant.label, c)),
+                                          TextSpan(text: ' ${sub.feedback}', style: textStyleFor(TextVariant.caption, c, TextTone.muted)),
+                                        ],
+                                      ),
+                                    ),
+                                  if (sub.correctedFileUrl != null && sub.correctedFileUrl!.isNotEmpty)
+                                    AppButton(
+                                      title: 'Corrected: ${sub.correctedFileName ?? 'View File'}',
+                                      size: ButtonSize.sm,
+                                      variant: ButtonVariant.outline,
+                                      onPressed: () => view('/api/test-submissions/${sub.id}/view?kind=corrected'),
+                                      icon: Icon(LucideIcons.fileCheck, size: 14, color: Palette.emerald[600]),
+                                    ),
+                                ],
                               ),
                             ),
                         ],

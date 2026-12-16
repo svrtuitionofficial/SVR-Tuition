@@ -22,8 +22,10 @@ export function driveUrl(driveId: string, mode: Mode): string {
 const STORED_URL_COLUMNS: Array<[table: string, column: string]> = [
   ['homework', 'file_url'],
   ['homework_submissions', 'file_url'],
+  ['homework_submissions', 'corrected_file_url'],
   ['test_papers', 'file_url'],
   ['test_submissions', 'file_url'],
+  ['test_submissions', 'corrected_file_url'],
   ['batch_materials', 'file_url'],
   ['payments', 'proof_url'],
   ['marks', 'marksheet_url'],
@@ -81,6 +83,7 @@ const DOWNLOAD_ROLES: Record<string, string[]> = {
   test_paper: ['tutor', 'admin'],
   question_paper: ['tutor', 'admin'],
   answer_script: ['tutor', 'admin'],
+  corrected_submission: ['tutor', 'admin', 'student'],
   homework: ['tutor', 'admin', 'student'],
   material: ['tutor', 'admin', 'student'],
   certificate: ['tutor', 'admin', 'student', 'parent'],

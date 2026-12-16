@@ -3,6 +3,9 @@ import 'package:svr_tuition/components/chat/chat_message.dart';
 import 'package:svr_tuition/data/repositories/portal_workflows_repository.dart';
 import 'package:svr_tuition/domain/models/portal_workflows_models.dart';
 import 'package:svr_tuition/lib/calendar_events.dart';
+import 'package:svr_tuition/lib/file_validation.dart';
+import 'package:svr_tuition/models/homework_submission.dart';
+import 'package:svr_tuition/models/test_submission.dart';
 import 'package:svr_tuition/models/tuition_timing.dart';
 import 'package:svr_tuition/ui/features/attendance/view_models/multi_day_attendance_view_model.dart';
 
@@ -71,5 +74,53 @@ void main() {
     vm.setSkipSundays(false);
     vm.addRange(DateTime(2026, 12, 12), DateTime(2026, 12, 14));
     expect(vm.selectedDates, ['2026-12-12', '2026-12-13', '2026-12-14']);
+  });
+
+  test('corrected submission validation and evaluation payload support any non-executable file', () {
+    expect(validateFile(const PickedFile(uri: '/tmp/checked.pdf', name: 'checked.pdf', size: 120), FileEntityType.correctedSubmission).valid, isTrue);
+    expect(validateFile(const PickedFile(uri: '/tmp/notes.txt', name: 'notes.txt', size: 42), FileEntityType.correctedSubmission).valid, isTrue);
+    expect(validateFile(const PickedFile(uri: '/tmp/pack.zip', name: 'pack.zip', size: 200), FileEntityType.correctedSubmission).valid, isTrue);
+    expect(validateFile(const PickedFile(uri: '/tmp/evil.exe', name: 'evil.exe', size: 120), FileEntityType.correctedSubmission).valid, isFalse);
+
+    final built = PortalWorkflowsRepository.buildEvaluationPayload(
+      grade: '',
+      feedback: 'See corrected sheet',
+      correctedFileUrl: 'https://example.com/checked.pdf',
+      correctedFileName: 'checked.pdf',
+      gradedBy: 'admin-1',
+      now: DateTime.utc(2026, 12, 16, 12),
+    );
+    expect(built.error, isNull);
+    expect(built.payload?.grade, isNull);
+    expect(built.payload?.correctedFileUrl, 'https://example.com/checked.pdf');
+
+    final empty = PortalWorkflowsRepository.buildEvaluationPayload(
+      grade: '',
+      feedback: '   ',
+      correctedFileUrl: null,
+      correctedFileName: 'ignored.pdf',
+      gradedBy: 'admin-1',
+    );
+    expect(empty.error, isNotNull);
+    expect(empty.payload, isNull);
+
+    final hw = HomeworkSubmission.fromJson({
+      'id': 's1',
+      'homework_id': 'h1',
+      'student_id': 'st1',
+      'corrected_file_url': 'https://example.com/checked.pdf',
+      'corrected_file_name': 'checked.pdf',
+    });
+    expect(HomeworkSubmission.fromJson(hw.toJson()).correctedFileName, 'checked.pdf');
+
+    final ts = TestSubmission.fromJson({
+      'id': 's2',
+      'test_paper_id': 't1',
+      'student_id': 'st1',
+      'file_url': 'https://example.com/raw.pdf',
+      'corrected_file_url': 'https://example.com/graded.txt',
+      'corrected_file_name': 'graded.txt',
+    });
+    expect(TestSubmission.fromJson(ts.toJson()).correctedFileName, 'graded.txt');
   });
 }

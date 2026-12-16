@@ -99,6 +99,15 @@ class StudentTestPapersScreen extends HookConsumerWidget {
       }
     }
 
+    Future<void> viewCorrectedSubmission(Paper p) async {
+      if (p.submission == null) return;
+      try {
+        await openFile('/api/test-submissions/${p.submission!.id}/view?kind=corrected');
+      } catch (e) {
+        toast.error(errorMessage(e, 'Unable to open corrected file'));
+      }
+    }
+
     Future<void> uploadSheet(Paper p, [BuildContext? sheetContext]) async {
       if (p.isTuition) {
         toast.error('This is an in-class tuition test. Submission is evaluated physically.');
@@ -137,7 +146,7 @@ class StudentTestPapersScreen extends HookConsumerWidget {
       }
     }
 
-    void openDetail(Paper p) => showPaperDetailSheet(context, detail: p, uploadingId: uploadingId, onUpload: uploadSheet, onDownload: downloadPaper);
+    void openDetail(Paper p) => showPaperDetailSheet(context, detail: p, uploadingId: uploadingId, onUpload: uploadSheet, onDownload: downloadPaper, onViewCorrected: viewCorrectedSubmission);
 
     final tabs = [
       (v: _Tab.all, label: 'All Tests', count: papers.length, color: Palette.slate[900]!),
@@ -490,6 +499,7 @@ class StudentTestPapersScreen extends HookConsumerWidget {
                   onInfo: () => openDetail(p),
                   onDownload: () => downloadPaper(p),
                   onViewSubmission: () => viewSubmission(p),
+                  onViewCorrected: () => viewCorrectedSubmission(p),
                   onUpload: () => uploadSheet(p),
                 );
               },

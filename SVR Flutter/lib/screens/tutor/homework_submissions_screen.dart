@@ -6,8 +6,10 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../auth/auth_provider.dart';
+import '../../components/submissions/corrected_file_picker.dart';
 import '../../core/api.dart';
 import '../../core/supabase.dart';
+import '../../domain/models/portal_workflows_models.dart';
 import '../../hooks/use_async_data.dart';
 import '../../hooks/use_windowed.dart';
 import '../../lib/date_utils.dart';
@@ -18,6 +20,7 @@ import '../../lib/monitoring.dart';
 import '../../models/models.dart';
 import '../../shell/role_shell.dart';
 import '../../theme/theme.dart';
+import '../../ui/features/submissions/view_models/submission_correction_view_model.dart';
 import '../../ui/ui.dart';
 
 final _scoreFormatRegex = RegExp(r'^\d{1,3}/\d{1,3}$');
@@ -89,6 +92,8 @@ class TutorHomeworkSubmissionsScreen extends HookConsumerWidget {
     final homeworkId = id;
     final saving = useState<String?>(null);
     final grades = useState<Map<String, _Grade>>(const {});
+    final correctionVm = useMemoized(() => SubmissionCorrectionViewModel(), const []);
+    useEffect(() => correctionVm.dispose, [correctionVm]);
     // Keystrokes land here without a rebuild; `grades` only resets when the data reloads.
     final drafts = useRef(<String, _Grade>{});
     _Grade gradeOf(String id) => drafts.value[id] ?? grades.value[id] ?? const _Grade('', '');
@@ -130,6 +135,9 @@ class TutorHomeworkSubmissionsScreen extends HookConsumerWidget {
       // Server values are only the baseline. Typed-but-unsaved text in `drafts` must survive a refetch
       // (saving one card, pull-to-refresh, focus revalidation); only the card just saved drops its draft.
       grades.value = {for (final s in d.submissions) s.sub.id: _Grade(s.sub.grade ?? '', s.sub.feedback ?? '')};
+      correctionVm.seedAttachments([
+        for (final s in d.submissions) (id: s.sub.id, url: s.sub.correctedFileUrl, name: s.sub.correctedFileName),
+      ]);
       final saved = justSaved.value;
       if (saved != null) {
         justSaved.value = null;
@@ -138,17 +146,35 @@ class TutorHomeworkSubmissionsScreen extends HookConsumerWidget {
       return null;
     }, [data.data]);
 
-    // The one grade write path (card Save and Grade mode chips).
-    Future<void> writeGrade(String submissionId, String normalized, String feedback) => supabase.from('homework_submissions').update({
-          'grade': normalized.isEmpty ? null : normalized,
-          'feedback': feedback.isEmpty ? null : feedback,
-          'graded_by': profile?.id ?? '',
-          'graded_at': DateTime.now().toUtc().toIso8601String(),
-        }).eq('id', submissionId);
-
     void patchSub(String id, HomeworkSubmission Function(HomeworkSubmission) f) => data.setData(
           (d) => d == null ? d : _Data(homework: d.homework, submissions: [for (final s in d.submissions) s.sub.id == id ? _Submission(f(s.sub), s.student) : s]),
         );
+
+    // The one grade write path (card Save and Grade mode chips).
+    Future<void> writeGrade(String submissionId, String normalized, String feedback) async {
+      final att = correctionVm.attachmentFor(submissionId);
+      final res = await correctionVm.saveEvaluation(
+        kind: SubmissionEvaluationKind.homework,
+        submissionId: submissionId,
+        grade: normalized,
+        feedback: feedback,
+        gradedBy: profile?.id ?? '',
+        normalizeGrade: normalizeScoreFormat,
+      );
+      if (res.error != null) throw ApiError(400, res.error!);
+      patchSub(
+        submissionId,
+        (sub) => HomeworkSubmission.fromJson({
+          ...sub.toJson(),
+          'grade': normalized.isEmpty ? null : normalized,
+          'feedback': feedback.trim().isEmpty ? null : feedback.trim(),
+          'corrected_file_url': att.url,
+          'corrected_file_name': att.name,
+          'graded_by': profile?.id,
+          'graded_at': DateTime.now().toUtc().toIso8601String(),
+        }),
+      );
+    }
 
     // Grade mode save: optimistic patch of the cached list, rolled back (with a toast) if the write fails.
     Future<bool> quickGrade(_Submission s, String normalized, String feedback) async {
@@ -180,18 +206,24 @@ class TutorHomeworkSubmissionsScreen extends HookConsumerWidget {
       saving.value = submissionId;
       try {
         final g = gradeOf(submissionId);
-        final normalized = normalizeScoreFormat(g.grade);
-        if (normalized == null) {
-          toast.error('Enter grade as 80 or 80/100');
+        final res = await correctionVm.saveEvaluation(
+          kind: SubmissionEvaluationKind.homework,
+          submissionId: submissionId,
+          grade: g.grade,
+          feedback: g.feedback,
+          gradedBy: profile?.id ?? '',
+          normalizeGrade: normalizeScoreFormat,
+        );
+        if (res.error != null || res.payload == null) {
+          toast.error(res.error ?? 'Invalid evaluation');
           return;
         }
-        await writeGrade(submissionId, normalized, g.feedback);
-        toast.success('Grade saved');
+        toast.success('Evaluation & feedback saved');
         justSaved.value = submissionId;
         data.refetch();
       } catch (e, st) {
         captureException(e, stack: st);
-        toast.error('Failed to save grade');
+        toast.error('Failed to save evaluation');
       } finally {
         saving.value = null;
       }
@@ -298,17 +330,24 @@ class TutorHomeworkSubmissionsScreen extends HookConsumerWidget {
                       else
                         const AppText('No file submitted', variant: TextVariant.caption, tone: TextTone.muted),
                       AppInput(
-                        label: 'Grade',
+                        label: 'Grade (optional)',
                         placeholder: '80 or 80/100',
                         value: gradeOf(s.sub.id).grade,
                         onChanged: (v) => drafts.value[s.sub.id] = _Grade(v, gradeOf(s.sub.id).feedback),
                       ),
                       AppInput(
-                        label: 'Feedback',
-                        placeholder: 'Optional feedback...',
+                        label: 'Correction Text / Remarks',
+                        placeholder: 'Write corrected notes, remarks, or answers...',
                         value: gradeOf(s.sub.id).feedback,
                         onChanged: (v) => drafts.value[s.sub.id] = _Grade(gradeOf(s.sub.id).grade, v),
                         multiline: true,
+                      ),
+                      CorrectedFilePicker(
+                        viewModel: correctionVm,
+                        submissionId: s.sub.id,
+                        studentId: s.sub.studentId,
+                        savedUrl: s.sub.correctedFileUrl,
+                        onOpenSaved: () => view('/api/tutor/homework/submissions/${s.sub.id}/view?kind=corrected'),
                       ),
                       AppButton(
                         title: saving.value == s.sub.id ? 'Saving...' : 'Save',
@@ -317,7 +356,7 @@ class TutorHomeworkSubmissionsScreen extends HookConsumerWidget {
                         loading: saving.value == s.sub.id,
                         icon: const Icon(LucideIcons.save, size: 14, color: Palette.white),
                       ),
-                      if (s.sub.gradedAt != null) AppText('Graded on ${formatDisplayDate(s.sub.gradedAt)}', variant: TextVariant.small, tone: TextTone.muted),
+                      if (s.sub.gradedAt != null) AppText('Evaluated on ${formatDisplayDate(s.sub.gradedAt)}', variant: TextVariant.small, tone: TextTone.muted),
                     ],
                   ),
                   ),

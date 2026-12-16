@@ -316,6 +316,8 @@ export type Database = {
           graded_by: string | null
           graded_at: string | null
           is_locked: boolean
+          corrected_file_url: string | null
+          corrected_file_name: string | null
         }
         Insert: {
           id?: string
@@ -329,6 +331,8 @@ export type Database = {
           graded_by?: string | null
           graded_at?: string | null
           is_locked?: boolean
+          corrected_file_url?: string | null
+          corrected_file_name?: string | null
         }
         Update: {
           id?: string
@@ -342,6 +346,8 @@ export type Database = {
           graded_by?: string | null
           graded_at?: string | null
           is_locked?: boolean
+          corrected_file_url?: string | null
+          corrected_file_name?: string | null
         }
         Relationships: []
       }
@@ -534,6 +540,8 @@ export type Database = {
           graded_by: string | null
           graded_at: string | null
           is_locked: boolean
+          corrected_file_url: string | null
+          corrected_file_name: string | null
         }
         Insert: {
           id?: string
@@ -546,6 +554,8 @@ export type Database = {
           graded_by?: string | null
           graded_at?: string | null
           is_locked?: boolean
+          corrected_file_url?: string | null
+          corrected_file_name?: string | null
         }
         Update: {
           id?: string
@@ -558,6 +568,8 @@ export type Database = {
           graded_by?: string | null
           graded_at?: string | null
           is_locked?: boolean
+          corrected_file_url?: string | null
+          corrected_file_name?: string | null
         }
         Relationships: []
       }
@@ -1277,7 +1289,7 @@ export type StudentPaymentSummary = Database['public']['Views']['student_payment
 export type BatchAttendanceSummary = Database['public']['Views']['batch_attendance_summary']['Row']
 
 // File upload entity types
-export type FileEntityType = 'homework' | 'homework_submission' | 'test_paper' | 'test_submission' | 'chat_attachment' | 'avatar'
+export type FileEntityType = 'homework' | 'homework_submission' | 'test_paper' | 'test_submission' | 'chat_attachment' | 'avatar' | 'corrected_submission'
 
 // Constants for file limits
 export const FILE_SIZE_LIMITS = {
@@ -1287,6 +1299,7 @@ export const FILE_SIZE_LIMITS = {
   test_submission: 15 * 1024 * 1024, // 15MB
   chat_attachment: 5 * 1024 * 1024, // 5MB
   avatar: 2 * 1024 * 1024, // 2MB
+  corrected_submission: 25 * 1024 * 1024, // 25MB
 } as const
 
 export const ALLOWED_EXTENSIONS = {
@@ -1296,6 +1309,7 @@ export const ALLOWED_EXTENSIONS = {
   test_submission: ['pdf', 'jpg', 'jpeg', 'png'],
   chat_attachment: ['pdf', 'jpg', 'jpeg', 'png', 'doc', 'docx'],
   avatar: ['jpg', 'jpeg', 'png', 'webp'],
+  corrected_submission: [] as readonly string[],
 } as const
 
 export const MAX_FILES_PER_ENTITY = {
@@ -1305,4 +1319,5 @@ export const MAX_FILES_PER_ENTITY = {
   test_submission: 5,
   chat_attachment: 1,
   avatar: 1,
+  corrected_submission: 1,
 } as const

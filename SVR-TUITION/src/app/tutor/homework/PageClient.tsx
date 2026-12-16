@@ -1,6 +1,7 @@
 'use client'
 
 import { useState, useEffect, useCallback, useMemo } from 'react'
+import { usePathname } from 'next/navigation'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -20,6 +21,8 @@ type StudentOption = Pick<Profile, 'id' | 'full_name' | 'email'>
 
 export default function TutorHomeworkPage() {
   const supabase = createClient()
+  const pathname = usePathname()
+  const basePath = pathname?.startsWith('/admin') ? '/admin' : '/tutor'
   const [batches, setBatches] = useState<Batch[]>([])
   const [homework, setHomework] = useState<(Homework & { batch?: Batch; submission_count?: number })[]>([])
   const [studentsByBatch, setStudentsByBatch] = useState<Record<string, StudentOption[]>>({})
@@ -71,20 +74,34 @@ export default function TutorHomeworkPage() {
       }
     }
 
-    const { data: batchTutors } = await supabase
-      .from('batch_tutors')
-      .select('batch_id')
-      .eq('tutor_id', user.id)
+    const { data: profile } = await supabase
+      .from('profiles')
+      .select('role')
+      .eq('id', user.id)
+      .single()
 
-    if (!batchTutors || batchTutors.length === 0) {
+    let batchIds: string[] = []
+    if (profile?.role === 'admin') {
+      const { data: allBatches } = await supabase
+        .from('batches')
+        .select('id')
+        .eq('is_active', true)
+      batchIds = (allBatches || []).map((b: { id: string }) => b.id)
+    } else {
+      const { data: batchTutors } = await supabase
+        .from('batch_tutors')
+        .select('batch_id')
+        .eq('tutor_id', user.id)
+      batchIds = (batchTutors || []).map((bt: { batch_id: string }) => bt.batch_id)
+    }
+
+    if (batchIds.length === 0) {
       setBatches([])
       setHomework([])
       setStudentsByBatch({})
       setLoading(false)
       return
     }
-
-    const batchIds = batchTutors.map((bt: { batch_id: string }) => bt.batch_id)
 
     const [batchesResult, homeworkResult, enrollmentsResult] = await Promise.all([
       supabase
@@ -691,7 +708,7 @@ export default function TutorHomeworkPage() {
                           </a>
                         )}
                         <a
-                          href={`/tutor/homework/${hw.id}/submissions`}
+                          href={`${basePath}/homework/${hw.id}/submissions`}
                           className="flex items-center gap-1 px-3 py-1.5 text-sm bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 rounded-lg hover:bg-emerald-200 dark:hover:bg-emerald-900/50"
                         >
                           <Eye className="h-4 w-4" />

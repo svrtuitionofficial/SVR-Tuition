@@ -351,10 +351,13 @@ class SmallActionButton extends StatelessWidget {
       );
 }
 
-/// Green "Grade: X" badge + optional italic tutor remark quote (list card + view receipt).
+/// Green "Grade: X" badge + optional italic tutor remark quote + corrected file link.
 class GradedBlock extends StatelessWidget {
-  final String grade;
+  final String? grade;
   final String? feedback;
+  final String? correctedFileUrl;
+  final String? correctedFileName;
+  final VoidCallback? onViewCorrected;
   final bool isDark;
   final String remarkLabel;
   final double paddingTop;
@@ -363,8 +366,11 @@ class GradedBlock extends StatelessWidget {
   final double quotePadding;
   const GradedBlock({
     super.key,
-    required this.grade,
+    this.grade,
     required this.feedback,
+    this.correctedFileUrl,
+    this.correctedFileName,
+    this.onViewCorrected,
     required this.isDark,
     required this.remarkLabel,
     this.paddingTop = 4,
@@ -381,18 +387,19 @@ class GradedBlock extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           spacing: 6,
           children: [
-            Container(
-              padding: EdgeInsets.symmetric(horizontal: 8, vertical: badgeFont > 10.5 ? 3.5 : 3),
-              decoration: BoxDecoration(color: const Color(0xFF059669), borderRadius: BorderRadius.circular(Radii.md)),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                spacing: 4,
-                children: [
-                  Icon(LucideIcons.award, size: badgeFont > 10.5 ? 14 : 13, color: Palette.white),
-                  AppText('Grade: $grade', fontSize: badgeFont, fontWeight: FontWeight.w800, color: Palette.white),
-                ],
+            if (grade != null && grade!.isNotEmpty)
+              Container(
+                padding: EdgeInsets.symmetric(horizontal: 8, vertical: badgeFont > 10.5 ? 3.5 : 3),
+                decoration: BoxDecoration(color: const Color(0xFF059669), borderRadius: BorderRadius.circular(Radii.md)),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  spacing: 4,
+                  children: [
+                    Icon(LucideIcons.award, size: badgeFont > 10.5 ? 14 : 13, color: Palette.white),
+                    AppText('Grade: $grade', fontSize: badgeFont, fontWeight: FontWeight.w800, color: Palette.white),
+                  ],
+                ),
               ),
-            ),
             if (feedback != null && feedback!.isNotEmpty)
               Container(
                 width: double.infinity,
@@ -415,6 +422,15 @@ class GradedBlock extends StatelessWidget {
                     ),
                   ],
                 ),
+              ),
+            if (correctedFileUrl != null && correctedFileUrl!.isNotEmpty && onViewCorrected != null)
+              SmallActionButton(
+                onTap: onViewCorrected!,
+                bg: isDark ? const Color.fromRGBO(255, 255, 255, 0.08) : Palette.white,
+                border: isDark ? const Color.fromRGBO(16, 185, 129, 0.3) : const Color(0xFFA7F3D0),
+                icon: const Icon(LucideIcons.fileCheck, size: 12, color: Color(0xFF059669)),
+                label: 'View Corrected${correctedFileName != null && correctedFileName!.isNotEmpty ? ': $correctedFileName' : ' File'}',
+                labelColor: isDark ? const Color(0xFF6EE7B7) : const Color(0xFF047857),
               ),
           ],
         ),

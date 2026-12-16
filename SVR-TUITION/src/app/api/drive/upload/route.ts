@@ -62,6 +62,7 @@ async function uploadToSupabase(
     marksheet: 'homework',
     homework: 'homework',
     homework_submission: 'homework',
+    corrected_submission: 'homework',
     chat_attachment: 'chat-attachments',
     payment_proof: 'payment-proofs',
     material: 'homework',
@@ -92,6 +93,7 @@ function getDrivePath(entityType: string, subPath: string): string[] {
     marksheet: ['Result Marksheets', subPath],
     homework: ['Homework', subPath],
     homework_submission: ['Submissions', 'Homework', subPath],
+    corrected_submission: ['Corrected Submissions', subPath],
     chat_attachment: ['Chat Attachments'],
     payment_proof: ['Payment Proofs', subPath],
     material: ['Class Materials', subPath],
@@ -107,6 +109,7 @@ function mapEntityToCategory(entityType: string): string {
     marksheet: 'answer_script',
     homework: 'homework',
     homework_submission: 'answer_script',
+    corrected_submission: 'corrected_submission',
     chat_attachment: 'material',
     avatar: 'other',
   }
@@ -166,6 +169,16 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
     if (!file) {
       return NextResponse.json({ error: 'No file provided' }, { status: 400 })
+    }
+
+    if (entityType === 'corrected_submission') {
+      if (!['tutor', 'admin'].includes(userRole)) {
+        return NextResponse.json({ error: 'Only tutors and admins can upload corrected files' }, { status: 403 })
+      }
+      const ext = file.name.split('.').pop()?.toLowerCase() ?? ''
+      if (['exe', 'bat', 'cmd', 'msi', 'sh', 'ps1', 'vbs', 'js', 'mjs', 'cjs', 'com', 'scr', 'jar', 'apk', 'dll', 'dmg', 'pkg', 'deb', 'rpm'].includes(ext)) {
+        return NextResponse.json({ error: `Executable files (.${ext}) are not allowed.` }, { status: 400 })
+      }
     }
 
     // Validate file size (max 25MB)
@@ -232,6 +245,8 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
               return uploadFileToDriveInParentFolder(getHomeworkDocumentsFolderId(), ['Assignments', subPath], buffer, safeName, mime)
             case 'homework_submission':
               return uploadFileToDriveInParentFolder(getHomeworkSubmissionsFolderId(), [subPath], buffer, safeName, mime)
+            case 'corrected_submission':
+              return uploadFileToDriveInParentFolder(getHomeworkSubmissionsFolderId(), ['Corrected', subPath], buffer, safeName, mime)
             case 'test_paper':
               return uploadFileToDriveInParentFolder(getTestPapersFolderId(), [subPath], buffer, safeName, mime)
             case 'test_submission':

@@ -18,6 +18,7 @@ export type UploadEntityType =
   | 'marksheet'
   | 'homework'
   | 'homework_submission'
+  | 'corrected_submission'
   | 'chat_attachment'
   | 'avatar'
 

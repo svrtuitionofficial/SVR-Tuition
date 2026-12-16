@@ -16,6 +16,7 @@ class PaperCard extends ConsumerWidget {
   final VoidCallback onInfo;
   final VoidCallback onDownload;
   final VoidCallback onViewSubmission;
+  final VoidCallback? onViewCorrected;
   final VoidCallback onUpload;
   const PaperCard({
     super.key,
@@ -24,6 +25,7 @@ class PaperCard extends ConsumerWidget {
     required this.onInfo,
     required this.onDownload,
     required this.onViewSubmission,
+    this.onViewCorrected,
     required this.onUpload,
   });
 
@@ -273,6 +275,35 @@ class PaperCard extends ConsumerWidget {
               },
             ),
           ),
+          if (sub != null && ((sub.feedback != null && sub.feedback!.isNotEmpty) || (sub.correctedFileUrl != null && sub.correctedFileUrl!.isNotEmpty)))
+            Container(
+              padding: const EdgeInsets.all(Spacing.sm + 2),
+              decoration: BoxDecoration(
+                color: isDark ? const Color.fromRGBO(16, 185, 129, 0.1) : const Color(0xFFECFDF5),
+                borderRadius: BorderRadius.circular(Radii.lg),
+                border: Border.all(color: isDark ? const Color.fromRGBO(16, 185, 129, 0.3) : const Color(0xFFA7F3D0)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: 6,
+                children: [
+                  if (sub.feedback != null && sub.feedback!.isNotEmpty)
+                    AppText(
+                      'Tutor Remark: ${sub.feedback}',
+                      variant: TextVariant.caption,
+                      color: isDark ? const Color(0xFFD1FAE5) : const Color(0xFF065F46),
+                    ),
+                  if (sub.correctedFileUrl != null && sub.correctedFileUrl!.isNotEmpty && onViewCorrected != null)
+                    AppButton(
+                      title: 'View Corrected${sub.correctedFileName != null && sub.correctedFileName!.isNotEmpty ? ': ${sub.correctedFileName}' : ' File'}',
+                      size: ButtonSize.sm,
+                      variant: ButtonVariant.outline,
+                      onPressed: onViewCorrected!,
+                      icon: const Icon(LucideIcons.fileCheck, size: 13, color: Color(0xFF059669)),
+                    ),
+                ],
+              ),
+            ),
         ],
       ),
     );

@@ -19,6 +19,8 @@ class Submission {
   final String submittedAt;
   final String? grade;
   final String? feedback;
+  final String? correctedFileUrl;
+  final String? correctedFileName;
   final bool isPending;
   final bool isFailed;
   const Submission({
@@ -28,6 +30,8 @@ class Submission {
     required this.submittedAt,
     this.grade,
     this.feedback,
+    this.correctedFileUrl,
+    this.correctedFileName,
     this.isPending = false,
     this.isFailed = false,
   });
@@ -39,6 +43,8 @@ class Submission {
         submittedAt: (j['submitted_at'] as String?) ?? '',
         grade: j['grade'] as String?,
         feedback: j['feedback'] as String?,
+        correctedFileUrl: j['corrected_file_url'] as String?,
+        correctedFileName: j['corrected_file_name'] as String?,
         isPending: (j['is_pending'] as bool?) ?? false,
         isFailed: (j['is_failed'] as bool?) ?? false,
       );
@@ -50,6 +56,8 @@ class Submission {
         'submitted_at': submittedAt,
         'grade': grade,
         'feedback': feedback,
+        'corrected_file_url': correctedFileUrl,
+        'corrected_file_name': correctedFileName,
         'is_pending': isPending,
         'is_failed': isFailed,
       };

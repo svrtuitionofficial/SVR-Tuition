@@ -18,6 +18,8 @@ const adminSectionLabels = {
 
 const _sectionOfArea = {
   'attendance': AdminSection.academics,
+  'homework': AdminSection.academics,
+  'test-papers': AdminSection.academics,
   'quiz-builder': AdminSection.academics,
   'chat': AdminSection.academics,
   'students': AdminSection.people,

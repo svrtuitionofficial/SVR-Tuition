@@ -77,7 +77,7 @@ Future<_HomeworkViewData> _loadHomeworkView(String id, String uid) async {
     supabase.from('batches').select('id, name, subject').eq('id', homework.batchId).maybeSingle().then((r) => r, onError: (_) => null),
     supabase
         .from('homework_submissions')
-        .select('id, file_url, submitted_at, grade, feedback')
+        .select('id, file_url, corrected_file_url, corrected_file_name, submitted_at, grade, feedback')
         .eq('student_id', uid)
         .eq('homework_id', id)
         .order('submitted_at', ascending: false)
@@ -146,6 +146,14 @@ class StudentHomeworkViewScreen extends HookConsumerWidget {
         await openFile('/api/student/homework/submissions/$subId/view');
       } catch (e) {
         toast.error(errorMessage(e, 'Unable to open submission'));
+      }
+    }
+
+    Future<void> openCorrectedSubmission(String subId) async {
+      try {
+        await openFile('/api/student/homework/submissions/$subId/view?kind=corrected');
+      } catch (e) {
+        toast.error(errorMessage(e, 'Unable to open corrected file'));
       }
     }
 
@@ -404,7 +412,7 @@ class StudentHomeworkViewScreen extends HookConsumerWidget {
                       Reveal(
                         delay: 60,
                         child: submission != null
-                            ? _SubmissionReceipt(submission: submission, isDark: isDark, onView: () => openSubmission(submission.id), onResubmit: openSubmitSheet)
+                            ? _SubmissionReceipt(submission: submission, isDark: isDark, onView: () => openSubmission(submission.id), onViewCorrected: () => openCorrectedSubmission(submission.id), onResubmit: openSubmitSheet)
                             : write
                                 ? Container(
                                     padding: const EdgeInsets.all(14),
@@ -618,8 +626,8 @@ class StudentHomeworkViewScreen extends HookConsumerWidget {
 class _SubmissionReceipt extends ConsumerWidget {
   final Submission submission;
   final bool isDark;
-  final VoidCallback onView, onResubmit;
-  const _SubmissionReceipt({required this.submission, required this.isDark, required this.onView, required this.onResubmit});
+  final VoidCallback onView, onViewCorrected, onResubmit;
+  const _SubmissionReceipt({required this.submission, required this.isDark, required this.onView, required this.onViewCorrected, required this.onResubmit});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -691,10 +699,13 @@ class _SubmissionReceipt extends ConsumerWidget {
               ),
             ],
           ),
-          if (submission.grade != null && submission.grade!.isNotEmpty)
+          if ((submission.grade != null && submission.grade!.isNotEmpty) || (submission.feedback != null && submission.feedback!.isNotEmpty) || (submission.correctedFileUrl != null && submission.correctedFileUrl!.isNotEmpty))
             GradedBlock(
-              grade: submission.grade!,
+              grade: submission.grade,
               feedback: submission.feedback,
+              correctedFileUrl: submission.correctedFileUrl,
+              correctedFileName: submission.correctedFileName,
+              onViewCorrected: onViewCorrected,
               isDark: isDark,
               remarkLabel: 'Tutor Evaluation Remark:',
               paddingTop: 8,

@@ -42,7 +42,7 @@ class UploadResult {
       );
 }
 
-enum UploadEntityType { testPaper, testSubmission, marksheet, homework, homeworkSubmission, chatAttachment, avatar, paymentProof, material, doubtAttachment }
+enum UploadEntityType { testPaper, testSubmission, marksheet, homework, homeworkSubmission, correctedSubmission, chatAttachment, avatar, paymentProof, material, doubtAttachment }
 
 /// Wire value sent as the `entityType` multipart field (snake_case, as the web route expects).
 extension UploadEntityTypeWire on UploadEntityType {
@@ -52,6 +52,7 @@ extension UploadEntityTypeWire on UploadEntityType {
         UploadEntityType.marksheet => 'marksheet',
         UploadEntityType.homework => 'homework',
         UploadEntityType.homeworkSubmission => 'homework_submission',
+        UploadEntityType.correctedSubmission => 'corrected_submission',
         UploadEntityType.chatAttachment => 'chat_attachment',
         UploadEntityType.avatar => 'avatar',
         UploadEntityType.paymentProof => 'payment_proof',
@@ -78,6 +79,7 @@ const _bucketMap = <UploadEntityType, String>{
   UploadEntityType.material: 'homework',
   UploadEntityType.homework: 'homework',
   UploadEntityType.homeworkSubmission: 'homework',
+  UploadEntityType.correctedSubmission: 'homework',
   UploadEntityType.marksheet: 'homework',
   UploadEntityType.testPaper: 'test-papers',
   UploadEntityType.testSubmission: 'test-submissions',

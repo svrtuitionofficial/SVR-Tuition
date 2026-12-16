@@ -87,6 +87,7 @@ Future<void> showPaperDetailSheet(
   required ValueNotifier<String?> uploadingId,
   required void Function(Paper p, BuildContext sheetContext) onUpload,
   required void Function(Paper p) onDownload,
+  void Function(Paper p)? onViewCorrected,
 }) {
   return showAppSheet<void>(
     context,
@@ -181,6 +182,16 @@ Future<void> showPaperDetailSheet(
                     if (sub.grade != null && sub.grade!.isNotEmpty) AppBadge(label: 'Grade: ${sub.grade}', tone: BadgeTone.success),
                     AppText('File: ${sub.fileName != null && sub.fileName!.isNotEmpty ? sub.fileName : 'Submitted'}', variant: TextVariant.caption, tone: TextTone.muted),
                     AppText('Uploaded: $uploadedAt', variant: TextVariant.caption, tone: TextTone.muted),
+                    if (sub.feedback != null && sub.feedback!.isNotEmpty)
+                      AppText('Tutor Remark: ${sub.feedback}', variant: TextVariant.caption, color: Palette.emerald[isDark ? 300 : 800]),
+                    if (sub.correctedFileUrl != null && sub.correctedFileUrl!.isNotEmpty && onViewCorrected != null)
+                      AppButton(
+                        title: 'View Corrected${sub.correctedFileName != null && sub.correctedFileName!.isNotEmpty ? ': ${sub.correctedFileName}' : ' File'}',
+                        size: ButtonSize.sm,
+                        variant: ButtonVariant.outline,
+                        onPressed: () => onViewCorrected(detail),
+                        icon: Icon(LucideIcons.fileCheck, size: 14, color: Palette.emerald[600]),
+                      ),
                   ],
                 )
               else if (!detail.isTuition)

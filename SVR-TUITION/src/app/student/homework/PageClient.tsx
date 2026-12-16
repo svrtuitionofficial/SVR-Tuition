@@ -23,6 +23,7 @@ import {
   ArrowRight,
   MoreVertical,
   Paperclip,
+  Download,
   Eye,
   Award
 } from 'lucide-react'
@@ -51,6 +52,8 @@ interface HomeworkWithStatus extends Homework {
   submission?: {
     id: string
     file_url: string | null
+    corrected_file_url?: string | null
+    corrected_file_name?: string | null
     submitted_at: string
     grade: string | null
     feedback: string | null
@@ -146,12 +149,12 @@ export default function StudentHomeworkPage() {
       const homeworkIds = homeworkData.map((h: Homework) => h.id)
       const { data: submissions } = await supabase
         .from('homework_submissions')
-        .select('id, homework_id, file_url, submitted_at, grade, feedback')
+        .select('id, homework_id, file_url, corrected_file_url, corrected_file_name, submitted_at, grade, feedback')
         .eq('student_id', userId)
         .in('homework_id', homeworkIds)
 
       const submissionMap = new Map(
-        (submissions || []).map((s: { homework_id: string; id: string; file_url: string | null; submitted_at: string; grade: string | null; feedback: string | null }) => [s.homework_id, s])
+        (submissions || []).map((s: { homework_id: string; id: string; file_url: string | null; corrected_file_url?: string | null; corrected_file_name?: string | null; submitted_at: string; grade: string | null; feedback: string | null }) => [s.homework_id, s])
       )
 
       const homeworkWithStatus: HomeworkWithStatus[] = homeworkData.map((h: Homework) => ({
@@ -975,19 +978,49 @@ export default function StudentHomeworkPage() {
                                   </div>
                                 </div>
 
-                                {/* Grade & Feedback if tutor evaluated */}
-                                {hw.submission?.grade && (
-                                  <div className="mt-2 pt-2 border-t border-emerald-200/60 dark:border-emerald-900/50 space-y-1">
-                                    <div className="flex items-center gap-2">
-                                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-600 text-white text-[11px] font-extrabold shadow-xs">
-                                        <Award className="w-3 h-3" />
-                                        Grade: {hw.submission.grade}
-                                      </span>
-                                    </div>
+                                {/* Grade, Tutor Remark & Corrected File if evaluated */}
+                                {(hw.submission?.grade || hw.submission?.feedback || hw.submission?.corrected_file_url) && (
+                                  <div className="mt-2 pt-2 border-t border-emerald-200/60 dark:border-emerald-900/50 space-y-2">
+                                    {hw.submission.grade && (
+                                      <div className="flex items-center gap-2">
+                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-600 text-white text-[11px] font-extrabold shadow-xs">
+                                          <Award className="w-3 h-3" />
+                                          Grade: {hw.submission.grade}
+                                        </span>
+                                      </div>
+                                    )}
                                     {hw.submission.feedback && (
-                                      <p className="text-xs text-emerald-800 dark:text-emerald-300 bg-white/80 dark:bg-slate-900/60 p-2.5 rounded-xl border border-emerald-100 dark:border-emerald-900/40">
-                                        <strong>Tutor Remark:</strong> &ldquo;{hw.submission.feedback}&rdquo;
+                                      <p className="text-xs text-emerald-800 dark:text-emerald-300 bg-white/80 dark:bg-slate-900/60 p-2.5 rounded-xl border border-emerald-100 dark:border-emerald-900/40 whitespace-pre-wrap">
+                                        <strong>Tutor Remark:</strong> {hw.submission.feedback}
                                       </p>
+                                    )}
+                                    {hw.submission.corrected_file_url && (
+                                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white/90 dark:bg-slate-900/70 px-3 py-2 border border-emerald-200/80 dark:border-emerald-800/60">
+                                        <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-800 dark:text-emerald-200 truncate">
+                                          <Paperclip className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                                          <span className="truncate">{hw.submission.corrected_file_name || 'Corrected File'}</span>
+                                        </span>
+                                        <div className="flex items-center gap-1.5 shrink-0">
+                                          <a
+                                            href={`/api/student/homework/submissions/${hw.submission.id}/view?kind=corrected`}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline px-2 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/50"
+                                          >
+                                            <Eye className="w-3 h-3" />
+                                            View
+                                          </a>
+                                          <a
+                                            href={`/api/student/homework/submissions/${hw.submission.id}/view?kind=corrected&mode=download`}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 hover:underline px-2 py-1 rounded-lg bg-emerald-100/70 dark:bg-emerald-900/40"
+                                          >
+                                            <Download className="w-3 h-3" />
+                                            Download
+                                          </a>
+                                        </div>
+                                      </div>
                                     )}
                                   </div>
                                 )}

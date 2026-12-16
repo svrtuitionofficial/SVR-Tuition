@@ -135,3 +135,43 @@ class DailyBatchPlan {
     );
   }
 }
+
+enum SubmissionEvaluationKind { homework, testPaper }
+
+@immutable
+class CorrectedAttachment {
+  final String? url;
+  final String? name;
+
+  const CorrectedAttachment({this.url, this.name});
+
+  bool get hasFile => url != null && url!.trim().isNotEmpty;
+}
+
+@immutable
+class SubmissionEvaluationPayload {
+  final String? grade;
+  final String? feedback;
+  final String? correctedFileUrl;
+  final String? correctedFileName;
+  final String gradedBy;
+  final String gradedAt;
+
+  const SubmissionEvaluationPayload({
+    required this.grade,
+    required this.feedback,
+    required this.correctedFileUrl,
+    required this.correctedFileName,
+    required this.gradedBy,
+    required this.gradedAt,
+  });
+
+  Map<String, dynamic> toSqlPatch() => {
+        'grade': grade,
+        'feedback': feedback,
+        'corrected_file_url': correctedFileUrl,
+        'corrected_file_name': correctedFileName,
+        'graded_by': gradedBy,
+        'graded_at': gradedAt,
+      };
+}

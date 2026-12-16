@@ -6,11 +6,14 @@ import { useEffect, useMemo, useState } from 'react'
 import {
   AlertTriangle,
   ArrowLeft,
+  Award,
   ExternalLink,
+  Eye,
   FileText,
   Calendar,
   BookOpen,
   Download,
+  Paperclip,
   Upload,
   CheckCircle2
 } from 'lucide-react'
@@ -35,6 +38,15 @@ type HomeworkRecord = {
   }
 }
 
+type SubmissionEvaluation = {
+  id: string
+  grade: string | null
+  feedback: string | null
+  corrected_file_url: string | null
+  corrected_file_name: string | null
+  graded_at: string | null
+}
+
 export default function StudentHomeworkMaterialPage() {
   const params = useParams<{ id: string }>()
   const homeworkId = params.id
@@ -43,6 +55,7 @@ export default function StudentHomeworkMaterialPage() {
 
   const [loading, setLoading] = useState(true)
   const [homework, setHomework] = useState<HomeworkRecord | null>(null)
+  const [submission, setSubmission] = useState<SubmissionEvaluation | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   const materialRouteUrl = useMemo(() => {
@@ -100,16 +113,25 @@ export default function StudentHomeworkMaterialPage() {
           }
         }
 
-        const { data: batchData } = await supabase
-          .from('batches')
-          .select('id, name, subject')
-          .eq('id', homeworkData.batch_id)
-          .maybeSingle()
+        const [{ data: batchData }, { data: subData }] = await Promise.all([
+          supabase
+            .from('batches')
+            .select('id, name, subject')
+            .eq('id', homeworkData.batch_id)
+            .maybeSingle(),
+          supabase
+            .from('homework_submissions')
+            .select('id, grade, feedback, corrected_file_url, corrected_file_name, graded_at')
+            .eq('homework_id', homeworkId)
+            .eq('student_id', user.id)
+            .maybeSingle(),
+        ])
 
         setHomework({
           ...(homeworkData as HomeworkRecord),
           batch: batchData || undefined,
         })
+        setSubmission((subData as SubmissionEvaluation | null) ?? null)
       } catch (loadError) {
         setError(loadError instanceof Error ? loadError.message : 'Failed to load assignment material.')
       } finally {
@@ -214,6 +236,57 @@ export default function StudentHomeworkMaterialPage() {
           </p>
         )}
       </div>
+
+      {/* Tutor Evaluation & Corrected File */}
+      {submission && (submission.grade || submission.feedback || submission.corrected_file_url) && (
+        <div className="rounded-[26px] border border-emerald-200/80 dark:border-emerald-900/50 bg-emerald-50/70 dark:bg-emerald-950/30 p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-emerald-700 dark:text-emerald-300">
+              <CheckCircle2 className="w-4 h-4" />
+              Tutor Evaluation & Corrections
+            </span>
+            {submission.grade && (
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-emerald-600 text-white text-xs font-extrabold">
+                <Award className="w-3.5 h-3.5" />
+                Grade: {submission.grade}
+              </span>
+            )}
+          </div>
+          {submission.feedback && (
+            <p className="text-xs sm:text-sm text-emerald-900 dark:text-emerald-200 bg-white/85 dark:bg-slate-900/70 p-3 rounded-2xl border border-emerald-100 dark:border-emerald-900/40 whitespace-pre-wrap">
+              <strong>Correction Notes:</strong> {submission.feedback}
+            </p>
+          )}
+          {submission.corrected_file_url && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-white dark:bg-slate-900 px-3.5 py-2.5 border border-emerald-200 dark:border-emerald-800">
+              <span className="inline-flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-200 truncate">
+                <Paperclip className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span className="truncate">{submission.corrected_file_name || 'Corrected File'}</span>
+              </span>
+              <div className="flex items-center gap-2 shrink-0">
+                <a
+                  href={`/api/student/homework/submissions/${submission.id}/view?kind=corrected`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-indigo-50 dark:bg-indigo-950/50 text-indigo-600 dark:text-indigo-400 text-xs font-bold hover:underline"
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  View
+                </a>
+                <a
+                  href={`/api/student/homework/submissions/${submission.id}/view?kind=corrected&mode=download`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Download
+                </a>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Material Display Area */}
       {!homework.file_url || !materialRouteUrl ? (

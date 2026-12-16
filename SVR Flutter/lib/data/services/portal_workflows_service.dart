@@ -81,5 +81,21 @@ class PortalWorkflowsService {
     return {'id': messageId, 'text': text.trim(), 'edited_at': DateTime.now().toUtc().toIso8601String()};
   }
 
+  Future<void> updateSubmissionEvaluation({
+    required String table,
+    required String submissionId,
+    required Map<String, dynamic> patch,
+  }) async {
+    await supabase.from(table).update(patch).eq('id', submissionId);
+  }
+
+  Future<void> dispatchAssignmentNotifications() async {
+    try {
+      await api<Object?>('/api/notifications/dispatch-assignments', body: const {});
+    } catch (_) {
+      // Queued in DB; server cron/next trigger retries delivery.
+    }
+  }
+
   String todayIso() => getTodayIST();
 }

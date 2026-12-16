@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:intl/intl.dart';
 
 import '../../domain/models/portal_workflows_models.dart';
@@ -76,5 +78,61 @@ class PortalWorkflowsRepository {
     final isYesterday = local.year == yesterday.year && local.month == yesterday.month && local.day == yesterday.day;
     if (isYesterday) return 'Last seen yesterday at $time';
     return 'Last seen ${DateFormat('d MMM').format(local)} at $time';
+  }
+
+  /// Validate & construct an evaluation patch for homework or test submissions.
+  static ({SubmissionEvaluationPayload? payload, String? error}) buildEvaluationPayload({
+    required String grade,
+    required String feedback,
+    String? correctedFileUrl,
+    String? correctedFileName,
+    required String gradedBy,
+    String? Function(String)? normalizeGrade,
+    DateTime? now,
+  }) {
+    final trimmedGrade = grade.trim();
+    final trimmedFeedback = feedback.trim();
+    final cleanUrl = correctedFileUrl?.trim();
+    final hasFile = cleanUrl != null && cleanUrl.isNotEmpty;
+    final cleanName = hasFile ? (correctedFileName?.trim().isNotEmpty == true ? correctedFileName!.trim() : 'Corrected file') : null;
+
+    String? normalizedGrade = trimmedGrade.isEmpty ? null : trimmedGrade;
+    if (normalizeGrade != null) {
+      final result = normalizeGrade(trimmedGrade);
+      if (result == null) {
+        return (payload: null, error: 'Enter grade as 80 or 80/100');
+      }
+      normalizedGrade = result.isEmpty ? null : result;
+    }
+
+    if (normalizedGrade == null && trimmedFeedback.isEmpty && !hasFile) {
+      return (payload: null, error: 'Enter a grade, feedback note, or attach a corrected file');
+    }
+
+    return (
+      payload: SubmissionEvaluationPayload(
+        grade: normalizedGrade,
+        feedback: trimmedFeedback.isEmpty ? null : trimmedFeedback,
+        correctedFileUrl: hasFile ? cleanUrl : null,
+        correctedFileName: cleanName,
+        gradedBy: gradedBy,
+        gradedAt: (now ?? DateTime.now()).toUtc().toIso8601String(),
+      ),
+      error: null,
+    );
+  }
+
+  Future<void> saveSubmissionEvaluation({
+    required SubmissionEvaluationKind kind,
+    required String submissionId,
+    required SubmissionEvaluationPayload payload,
+  }) async {
+    final table = kind == SubmissionEvaluationKind.homework ? 'homework_submissions' : 'test_submissions';
+    await _service.updateSubmissionEvaluation(
+      table: table,
+      submissionId: submissionId,
+      patch: payload.toSqlPatch(),
+    );
+    unawaited(_service.dispatchAssignmentNotifications());
   }
 }

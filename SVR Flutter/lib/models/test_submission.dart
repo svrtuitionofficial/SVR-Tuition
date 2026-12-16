@@ -12,6 +12,8 @@ class TestSubmission {
   final String? gradedBy;
   final String? gradedAt;
   final bool isLocked;
+  final String? correctedFileUrl;
+  final String? correctedFileName;
   final Map<String, dynamic> raw;
 
   const TestSubmission({
@@ -26,6 +28,8 @@ class TestSubmission {
     this.gradedBy,
     this.gradedAt,
     this.isLocked = false,
+    this.correctedFileUrl,
+    this.correctedFileName,
     this.raw = const {},
   });
 
@@ -41,6 +45,8 @@ class TestSubmission {
         gradedBy: j['graded_by'] as String?,
         gradedAt: j['graded_at'] as String?,
         isLocked: (j['is_locked'] as bool?) ?? false,
+        correctedFileUrl: j['corrected_file_url'] as String?,
+        correctedFileName: j['corrected_file_name'] as String?,
         raw: j,
       );
 
@@ -56,6 +62,8 @@ class TestSubmission {
         'graded_by': gradedBy,
         'graded_at': gradedAt,
         'is_locked': isLocked,
+        'corrected_file_url': correctedFileUrl,
+        'corrected_file_name': correctedFileName,
       };
 
   /// `student:profiles(...)` / `profiles:student_id(...)` embed.

@@ -147,9 +147,11 @@ class TutorHomeworkScreen extends HookConsumerWidget {
 
     final data = useAsyncData<_Data>(
       () async {
-        final batchTutors = await tutorBatchLinkRows(uid);
-        if (batchTutors.isEmpty) return const _Data(batches: [], homework: [], studentsByBatch: {});
-        final batchIds = batchTutors.map((bt) => bt['batch_id'] as String).toList();
+        final isAdmin = profile.role == UserRole.admin;
+        final batchIds = isAdmin
+            ? (await supabase.from('batches').select('id').eq('is_active', true)).map((b) => b['id'] as String).toList()
+            : (await tutorBatchLinkRows(uid)).map((bt) => bt['batch_id'] as String).toList();
+        if (batchIds.isEmpty) return const _Data(batches: [], homework: [], studentsByBatch: {});
         final results = await Future.wait([
           supabase.from('batches').select('*').inFilter('id', batchIds).eq('is_active', true),
           // Submission counts come back as an aggregate per row: no per-submission download, no 1000-row cap.
@@ -736,7 +738,7 @@ class TutorHomeworkScreen extends HookConsumerWidget {
                                       title: 'View Submissions',
                                       size: ButtonSize.sm,
                                       disabled: pending,
-                                      onPressed: () => context.push('/tutor/homework/${hw.id}/submissions'),
+                                      onPressed: () => context.push('${profile.role == UserRole.admin ? '/admin' : '/tutor'}/homework/${hw.id}/submissions'),
                                       icon: const Icon(LucideIcons.eye, size: 14, color: Palette.white),
                                     ),
                                   ),

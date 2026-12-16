@@ -5,8 +5,10 @@ import { useParams, useRouter } from 'next/navigation'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { CorrectedFilePicker } from '@/components/submissions/CorrectedFilePicker'
+import { buildSubmissionEvaluationUpdate, triggerAssignmentPushDispatch } from '@/lib/submission-evaluation'
 import { createClient } from '@/lib/supabase/client'
-import { ArrowLeft, FileText, Download, CheckCircle, Clock, User, Image as ImageIcon, File, Search } from 'lucide-react'
+import { ArrowLeft, FileText, Download, Eye, CheckCircle, Clock, User, Image as ImageIcon, File, Search } from 'lucide-react'
 import { TestPaper, TestSubmission, Profile, Batch } from '@/types/database'
 import { toast } from 'sonner'
 
@@ -27,6 +29,9 @@ export default function TestSubmissionsPage() {
   const [gradingSubmission, setGradingSubmission] = useState<string | null>(null)
   const [gradeInput, setGradeInput] = useState('')
   const [feedbackInput, setFeedbackInput] = useState('')
+  const [correctedFileUrl, setCorrectedFileUrl] = useState<string | null>(null)
+  const [correctedFileName, setCorrectedFileName] = useState<string | null>(null)
+  const [savingGrade, setSavingGrade] = useState(false)
 
   const fetchData = useCallback(async () => {
     // Fetch test paper
@@ -82,36 +87,46 @@ export default function TestSubmissionsPage() {
   }, [fetchData])
 
   const handleGrade = useCallback(async (submissionId: string) => {
-    if (!gradeInput.trim()) {
-      toast.error('Please enter a grade')
-      return
-    }
-
+    setSavingGrade(true)
     try {
       const { data: { user } } = await supabase.auth.getUser()
+      if (!user) throw new Error('Not authenticated')
+
+      const evaluation = buildSubmissionEvaluationUpdate({
+        grade: gradeInput,
+        feedback: feedbackInput,
+        correctedFileUrl,
+        correctedFileName,
+        gradedBy: user.id,
+      })
+
+      if (!evaluation.ok) {
+        toast.error(evaluation.error)
+        return
+      }
       
       const { error } = await supabase
         .from('test_submissions')
-        .update({
-          grade: gradeInput,
-          feedback: feedbackInput || null,
-          graded_by: user?.id,
-          graded_at: new Date().toISOString(),
-        })
+        .update(evaluation.patch)
         .eq('id', submissionId)
 
       if (error) throw error
 
-      toast.success('Submission graded successfully!')
+      triggerAssignmentPushDispatch()
+      toast.success('Evaluation saved & sent to student!')
       setGradingSubmission(null)
       setGradeInput('')
       setFeedbackInput('')
+      setCorrectedFileUrl(null)
+      setCorrectedFileName(null)
       fetchData()
     } catch (error) {
       console.error('Grade error:', error)
-      toast.error('Failed to save grade')
+      toast.error('Failed to save evaluation')
+    } finally {
+      setSavingGrade(false)
     }
-  }, [supabase, gradeInput, feedbackInput, fetchData])
+  }, [supabase, gradeInput, feedbackInput, correctedFileUrl, correctedFileName, fetchData])
 
   // Memoize filtered submissions to avoid recalculation on every render
   const filteredSubmissions = useMemo(() => 
@@ -299,6 +314,8 @@ export default function TestSubmissionsPage() {
                             setGradingSubmission(submission.id)
                             setGradeInput(submission.grade || '')
                             setFeedbackInput(submission.feedback || '')
+                            setCorrectedFileUrl(submission.corrected_file_url || null)
+                            setCorrectedFileName(submission.corrected_file_name || null)
                           }}
                         >
                           Edit
@@ -307,42 +324,50 @@ export default function TestSubmissionsPage() {
                     ) : (
                       <Button
                         variant="outline"
-                        onClick={() => setGradingSubmission(submission.id)}
+                        onClick={() => {
+                          setGradingSubmission(submission.id)
+                          setGradeInput(submission.grade || '')
+                          setFeedbackInput(submission.feedback || '')
+                          setCorrectedFileUrl(submission.corrected_file_url || null)
+                          setCorrectedFileName(submission.corrected_file_name || null)
+                        }}
                       >
                         <CheckCircle className="h-4 w-4 mr-2" />
-                        Grade
+                        {submission.feedback || submission.corrected_file_url ? 'Edit Evaluation' : 'Grade / Correct'}
                       </Button>
                     )}
                   </div>
                 </div>
 
-                {/* Grading Form */}
+                {/* Grading & Corrected File Form */}
                 {gradingSubmission === submission.id && (
-                  <div className="mt-4 pt-4 border-t border-gray-200 dark:border-gray-700">
+                  <div className="mt-4 pt-4 border-t border-gray-200 dark:border-gray-700 space-y-3">
                     <div className="flex flex-col sm:flex-row gap-4">
-                      <div className="flex-1">
+                      <div className="sm:w-44">
                         <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                          Grade
+                          Grade (optional)
                         </label>
                         <Input
-                          placeholder="e.g., A+, 95%, Pass"
+                          placeholder="e.g., A+, 95%, 45/50"
                           value={gradeInput}
                           onChange={(e) => setGradeInput(e.target.value)}
                         />
                       </div>
                       <div className="flex-1">
                         <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                          Feedback (optional)
+                          Correction Text / Remarks
                         </label>
-                        <Input
-                          placeholder="Add feedback..."
+                        <textarea
+                          placeholder="Write corrected notes, remarks, or score breakdown..."
                           value={feedbackInput}
                           onChange={(e) => setFeedbackInput(e.target.value)}
+                          rows={2}
+                          className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                         />
                       </div>
                       <div className="flex items-end gap-2">
-                        <Button onClick={() => handleGrade(submission.id)}>
-                          Save
+                        <Button onClick={() => handleGrade(submission.id)} disabled={savingGrade}>
+                          {savingGrade ? 'Saving...' : 'Save'}
                         </Button>
                         <Button
                           variant="outline"
@@ -350,21 +375,61 @@ export default function TestSubmissionsPage() {
                             setGradingSubmission(null)
                             setGradeInput('')
                             setFeedbackInput('')
+                            setCorrectedFileUrl(null)
+                            setCorrectedFileName(null)
                           }}
                         >
                           Cancel
                         </Button>
                       </div>
                     </div>
+
+                    <CorrectedFilePicker
+                      studentId={submission.student_id}
+                      fileUrl={correctedFileUrl}
+                      fileName={correctedFileName}
+                      viewEndpoint={submission.corrected_file_url ? `/api/test-submissions/${submission.id}/view` : undefined}
+                      onChange={(next) => {
+                        setCorrectedFileUrl(next.url)
+                        setCorrectedFileName(next.name)
+                      }}
+                    />
                   </div>
                 )}
 
-                {/* Existing Feedback */}
-                {submission.feedback && gradingSubmission !== submission.id && (
-                  <div className="mt-3 pt-3 border-t border-gray-200 dark:border-gray-700">
-                    <p className="text-sm text-gray-600 dark:text-gray-400">
-                      <span className="font-medium">Feedback:</span> {submission.feedback}
-                    </p>
+                {/* Existing Feedback & Corrected File */}
+                {(submission.feedback || submission.corrected_file_url) && gradingSubmission !== submission.id && (
+                  <div className="mt-3 pt-3 border-t border-gray-200 dark:border-gray-700 space-y-2">
+                    {submission.feedback && (
+                      <p className="text-sm text-gray-600 dark:text-gray-400 whitespace-pre-wrap">
+                        <span className="font-medium">Feedback:</span> {submission.feedback}
+                      </p>
+                    )}
+                    {submission.corrected_file_url && (
+                      <div className="flex flex-wrap items-center gap-3 text-xs">
+                        <span className="font-medium text-emerald-700 dark:text-emerald-300">
+                          Corrected File: {submission.corrected_file_name || 'Attached'}
+                        </span>
+                        <a
+                          href={`/api/test-submissions/${submission.id}/view?kind=corrected`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-indigo-600 hover:underline font-semibold"
+                        >
+                          <Eye className="h-3.5 w-3.5" />
+                          View
+                        </a>
+                        <a
+                          href={`/api/test-submissions/${submission.id}/view?kind=corrected&mode=download`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-300 hover:underline font-semibold"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          Download
+                        </a>
+                      </div>
+                    )}
                   </div>
                 )}
               </CardContent>

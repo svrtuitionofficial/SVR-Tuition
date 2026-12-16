@@ -5,6 +5,10 @@
 
 import { FileEntityType, FILE_SIZE_LIMITS, ALLOWED_EXTENSIONS, MAX_FILES_PER_ENTITY } from '@/types/database'
 
+export const BLOCKED_CORRECTED_EXTENSIONS = new Set([
+  'exe', 'bat', 'cmd', 'msi', 'sh', 'ps1', 'vbs', 'js', 'mjs', 'cjs', 'com', 'scr', 'jar', 'apk', 'dll', 'dmg', 'pkg', 'deb', 'rpm',
+])
+
 export interface FileValidationResult {
   valid: boolean
   error?: string
@@ -40,14 +44,24 @@ export function validateFile(
     }
   }
 
-  // Check file extension
+  // Check file extension (corrected_submission allows any non-executable file)
   const extension = getFileExtension(file.name)
-  const allowedExtensions = ALLOWED_EXTENSIONS[entityType] as readonly string[]
-  if (!allowedExtensions.includes(extension)) {
-    return {
-      valid: false,
-      error: `File type ".${extension}" is not allowed. Allowed types: ${allowedExtensions.join(', ')}`,
-      errorCode: 'INVALID_EXTENSION'
+  if (entityType === 'corrected_submission') {
+    if (extension && BLOCKED_CORRECTED_EXTENSIONS.has(extension)) {
+      return {
+        valid: false,
+        error: `Executable files (.${extension}) are not allowed for safety.`,
+        errorCode: 'INVALID_EXTENSION',
+      }
+    }
+  } else {
+    const allowedExtensions = ALLOWED_EXTENSIONS[entityType] as readonly string[]
+    if (!allowedExtensions.includes(extension)) {
+      return {
+        valid: false,
+        error: `File type ".${extension}" is not allowed. Allowed types: ${allowedExtensions.join(', ')}`,
+        errorCode: 'INVALID_EXTENSION',
+      }
     }
   }
 
@@ -167,7 +181,8 @@ export function getBucketName(entityType: FileEntityType): string {
     test_paper: 'test-papers',
     test_submission: 'submissions',
     chat_attachment: 'chat-attachments',
-    avatar: 'avatars'
+    avatar: 'avatars',
+    corrected_submission: 'homework',
   }
   return bucketMap[entityType]
 }

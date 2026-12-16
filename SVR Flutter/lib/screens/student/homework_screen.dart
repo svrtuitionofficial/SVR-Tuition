@@ -47,7 +47,7 @@ Future<List<HomeworkItem>> _loadHomework(String uid) async {
   List<Map<String, dynamic>> subs = const [];
   if (ids.isNotEmpty) {
     try {
-      subs = await supabase.from('homework_submissions').select('id, homework_id, file_url, submitted_at, grade, feedback').eq('student_id', uid).inFilter('homework_id', ids);
+      subs = await supabase.from('homework_submissions').select('id, homework_id, file_url, corrected_file_url, corrected_file_name, submitted_at, grade, feedback').eq('student_id', uid).inFilter('homework_id', ids);
     } catch (_) {
       subs = const [];
     }

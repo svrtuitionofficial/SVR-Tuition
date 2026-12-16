@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useRef, useState, useCallback } from 'react'
+import { usePathname } from 'next/navigation'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -48,6 +49,8 @@ interface TestPaperWithSubmissions extends TestPaper {
 
 export default function TutorTestPapersPage() {
   const supabase = createClient()
+  const pathname = usePathname()
+  const basePath = pathname?.startsWith('/admin') ? '/admin' : '/tutor'
   const [batches, setBatches] = useState<Batch[]>([])
   const [testPapers, setTestPapers] = useState<TestPaperWithSubmissions[]>([])
   const [students, setStudents] = useState<Profile[]>([])
@@ -105,26 +108,44 @@ export default function TutorTestPapersPage() {
       }
     }
 
-    // Fetch tutor's assigned batch IDs for batch selection
-    const { data: batchTutors } = await supabase
-      .from('batch_tutors')
-      .select('batch_id')
-      .eq('tutor_id', user.id)
+    const { data: profile } = await supabase
+      .from('profiles')
+      .select('role')
+      .eq('id', user.id)
+      .single()
 
-    if (batchTutors && batchTutors.length > 0) {
-      const batchIds = batchTutors.map((bt: { batch_id: string }) => bt.batch_id)
-      
-      // Fetch batch details
+    if (profile?.role === 'admin') {
       const { data: batchesData } = await supabase
         .from('batches')
         .select('*')
-        .in('id', batchIds)
         .eq('is_active', true)
-
+        .order('name')
       setBatches(batchesData || [])
-      
-      if (batchesData && batchesData.length > 0) {
-        if (!selectedBatch) setSelectedBatch(batchesData[0].id)
+      if (batchesData && batchesData.length > 0 && !selectedBatch) {
+        setSelectedBatch(batchesData[0].id)
+      }
+    } else {
+      // Fetch tutor's assigned batch IDs for batch selection
+      const { data: batchTutors } = await supabase
+        .from('batch_tutors')
+        .select('batch_id')
+        .eq('tutor_id', user.id)
+
+      if (batchTutors && batchTutors.length > 0) {
+        const batchIds = batchTutors.map((bt: { batch_id: string }) => bt.batch_id)
+        
+        // Fetch batch details
+        const { data: batchesData } = await supabase
+          .from('batches')
+          .select('*')
+          .in('id', batchIds)
+          .eq('is_active', true)
+
+        setBatches(batchesData || [])
+        
+        if (batchesData && batchesData.length > 0) {
+          if (!selectedBatch) setSelectedBatch(batchesData[0].id)
+        }
       }
     }
     
@@ -135,11 +156,20 @@ export default function TutorTestPapersPage() {
     const { data: { user } } = await supabase.auth.getUser()
     if (!user) return
 
+    const { data: profile } = await supabase
+      .from('profiles')
+      .select('role')
+      .eq('id', user.id)
+      .single()
+
     let query = supabase
       .from('test_papers')
       .select('*, profiles:student_id(full_name, email)')
-      .eq('uploaded_by', user.id)
       .order('created_at', { ascending: false })
+
+    if (profile?.role !== 'admin') {
+      query = query.eq('uploaded_by', user.id)
+    }
 
     if (viewMode === 'filtered') {
       if (assignmentMode === 'batch' && selectedBatch) {
@@ -769,7 +799,7 @@ export default function TutorTestPapersPage() {
                     
                     <div className="flex items-center gap-2">
                       <Button asChild variant={hasPending ? 'default' : 'outline'} size="sm">
-                        <Link href={`/tutor/test-papers/${paper.id}/submissions`}>
+                        <Link href={`${basePath}/test-papers/${paper.id}/submissions`}>
                           <Users className="mr-2 h-4 w-4" />
                           {hasPending ? `Grade (${paper.pendingCount})` : 'Submissions'}
                         </Link>

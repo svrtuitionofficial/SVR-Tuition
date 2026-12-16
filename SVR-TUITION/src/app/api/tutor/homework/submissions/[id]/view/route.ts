@@ -1,59 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient as createServerClient } from '@/lib/supabase/server'
-import { createAdminClient } from '@/lib/supabase/admin'
 import { sanitizeUUID } from '@/lib/sanitize'
-
-type LegacyStorageRef = {
-  bucket: string
-  path: string
-}
-
-function extractDriveFileId(url: string): string | null {
-  const filePathMatch = url.match(/\/file\/d\/([a-zA-Z0-9_-]+)/)
-  if (filePathMatch?.[1]) return filePathMatch[1]
-
-  try {
-    const parsed = new URL(url)
-    const directId = parsed.searchParams.get('id')
-    if (directId) return directId
-
-    const docPathMatch = parsed.pathname.match(/\/(?:document|spreadsheets|presentation)\/d\/([a-zA-Z0-9_-]+)/)
-    if (docPathMatch?.[1]) return docPathMatch[1]
-  } catch {
-    return null
-  }
-
-  return null
-}
-
-function extractLegacyStorageReference(fileUrl: string): LegacyStorageRef | null {
-  const marker = '/storage/v1/object/public/'
-  const markerIndex = fileUrl.indexOf(marker)
-  if (markerIndex === -1) return null
-
-  const remainder = fileUrl.slice(markerIndex + marker.length)
-  if (!remainder) return null
-
-  const slashIndex = remainder.indexOf('/')
-  if (slashIndex === -1) return null
-
-  const bucket = remainder.slice(0, slashIndex)
-  const encodedPath = remainder.slice(slashIndex + 1)
-
-  if (!bucket || !encodedPath) return null
-
-  try {
-    return {
-      bucket,
-      path: decodeURIComponent(encodedPath),
-    }
-  } catch {
-    return {
-      bucket,
-      path: encodedPath,
-    }
-  }
-}
+import {
+  getAccessMode,
+  isCorrectedKind,
+  resolveSubmissionFileResponse,
+} from '@/lib/submission-file-view'
+import type { UserRole } from '@/types/database'
 
 export async function GET(
   request: NextRequest,
@@ -90,7 +43,7 @@ export async function GET(
 
   const { data: submission, error: submissionError } = await supabase
     .from('homework_submissions')
-    .select('id, file_url, homework_id')
+    .select('id, file_url, corrected_file_url, corrected_file_name, homework_id')
     .eq('id', submissionId)
     .single()
 
@@ -123,46 +76,20 @@ export async function GET(
     }
   }
 
-  if (!submission.file_url) {
-    return NextResponse.json({ error: 'Submission file not found' }, { status: 404 })
+  const corrected = isCorrectedKind(request)
+  const storedUrl = corrected ? submission.corrected_file_url : submission.file_url
+  if (!storedUrl || !storedUrl.trim()) {
+    return NextResponse.json(
+      { error: corrected ? 'Corrected file not found' : 'Submission file not found' },
+      { status: 404 }
+    )
   }
 
-  const fileUrl = submission.file_url.trim()
-  if (!fileUrl) {
-    return NextResponse.json({ error: 'Submission file not found' }, { status: 404 })
-  }
-
-  if (fileUrl.includes('/api/files/view?token=') || fileUrl.includes('/api/drive/view?token=')) {
-    const normalizedUrl = fileUrl.startsWith('/') ? new URL(fileUrl, request.url).toString() : fileUrl
-    return NextResponse.redirect(normalizedUrl)
-  }
-
-  const legacyRef = extractLegacyStorageReference(fileUrl)
-  if (legacyRef) {
-    const adminClient = createAdminClient()
-    if (!adminClient) {
-      return NextResponse.json({ error: 'Admin client unavailable' }, { status: 503 })
-    }
-
-    const { data: signedData, error: signedError } = await adminClient
-      .storage
-      .from(legacyRef.bucket)
-      .createSignedUrl(legacyRef.path, 60 * 15)
-
-    if (signedError || !signedData?.signedUrl) {
-      return NextResponse.json(
-        { error: signedError?.message || 'Failed to resolve submission file' },
-        { status: 404 }
-      )
-    }
-
-    return NextResponse.redirect(signedData.signedUrl)
-  }
-
-  const driveFileId = extractDriveFileId(fileUrl)
-  if (driveFileId) {
-    return NextResponse.redirect(`https://drive.google.com/file/d/${driveFileId}/preview`)
-  }
-
-  return NextResponse.redirect(fileUrl)
+  return resolveSubmissionFileResponse(request, {
+    storedUrl,
+    mode: getAccessMode(request),
+    userId: user.id,
+    userRole: profile.role as UserRole,
+    downloadName: corrected ? submission.corrected_file_name : null,
+  })
 }

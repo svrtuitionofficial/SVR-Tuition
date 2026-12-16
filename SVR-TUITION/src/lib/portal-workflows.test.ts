@@ -3,6 +3,8 @@ import { attendanceDateRange } from './attendance-dates'
 import { applyMessageUpdate, toChatMessage } from './chat-thread'
 import { buildDailyTuitionTimingEvents } from './calendar-events'
 import { formatLastSeenLabel } from './use-last-seen'
+import { validateFile } from './file-validation'
+import { buildSubmissionEvaluationUpdate } from './submission-evaluation'
 
 describe('multi-day attendance dates', () => {
   it('includes both endpoints across a month boundary', () => {
@@ -89,5 +91,48 @@ describe('daily tuition subjects in calendar events', () => {
       },
     ])
     expect(events[0].description).toBeUndefined()
+  })
+})
+
+describe('corrected submission files & evaluation payload', () => {
+  it('accepts PDF, text and other non-executable files while blocking executables', () => {
+    const pdf = new File(['%PDF'], 'checked.pdf', { type: 'application/pdf' })
+    const txt = new File(['Good work'], 'notes.txt', { type: 'text/plain' })
+    const zip = new File(['PK'], 'bundle.zip', { type: 'application/zip' })
+    const exe = new File(['MZ'], 'bad.exe', { type: 'application/octet-stream' })
+
+    expect(validateFile(pdf, 'corrected_submission').valid).toBe(true)
+    expect(validateFile(txt, 'corrected_submission').valid).toBe(true)
+    expect(validateFile(zip, 'corrected_submission').valid).toBe(true)
+    expect(validateFile(exe, 'corrected_submission').valid).toBe(false)
+  })
+
+  it('allows saving corrected file or text feedback even before assigning a grade', () => {
+    const fileOnly = buildSubmissionEvaluationUpdate({
+      grade: '',
+      feedback: '  ',
+      correctedFileUrl: 'https://example.com/checked.pdf',
+      correctedFileName: 'checked.pdf',
+      gradedBy: 'tutor-1',
+      gradedAt: '2026-12-16T12:00:00Z',
+    })
+    expect(fileOnly.ok).toBe(true)
+    if (fileOnly.ok) {
+      expect(fileOnly.patch).toMatchObject({
+        grade: null,
+        feedback: null,
+        corrected_file_url: 'https://example.com/checked.pdf',
+        corrected_file_name: 'checked.pdf',
+      })
+    }
+
+    const empty = buildSubmissionEvaluationUpdate({
+      grade: ' ',
+      feedback: '',
+      correctedFileUrl: null,
+      correctedFileName: 'stale.pdf',
+      gradedBy: 'tutor-1',
+    })
+    expect(empty.ok).toBe(false)
   })
 })

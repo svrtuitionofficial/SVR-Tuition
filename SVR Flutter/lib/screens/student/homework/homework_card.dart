@@ -43,6 +43,14 @@ class HomeworkCard extends ConsumerWidget {
       }
     }
 
+    Future<void> viewCorrectedSheet(String id) async {
+      try {
+        await openFile('/api/student/homework/submissions/$id/view?kind=corrected');
+      } catch (e) {
+        toast.error(errorMessage(e, 'Unable to open corrected file'));
+      }
+    }
+
     return Reveal(
       once: 'hw-${hw.id}',
       delay: (index < 6 ? index : 6) * 45,
@@ -152,7 +160,7 @@ class HomeworkCard extends ConsumerWidget {
 
                   // Submission status box OR actions
                   if (sub != null)
-                    _SubmissionBox(sub: sub, isDark: isDark, onView: () => viewSheet(sub.id), onResubmit: onSubmit, onRetry: onRetry, onDiscard: onDiscard)
+                    _SubmissionBox(sub: sub, isDark: isDark, onView: () => viewSheet(sub.id), onViewCorrected: () => viewCorrectedSheet(sub.id), onResubmit: onSubmit, onRetry: onRetry, onDiscard: onDiscard)
                   else if (write)
                     Padding(
                       padding: const EdgeInsets.only(top: 4),
@@ -212,8 +220,8 @@ class HomeworkCard extends ConsumerWidget {
 class _SubmissionBox extends ConsumerWidget {
   final Submission sub;
   final bool isDark;
-  final VoidCallback onView, onResubmit, onRetry, onDiscard;
-  const _SubmissionBox({required this.sub, required this.isDark, required this.onView, required this.onResubmit, required this.onRetry, required this.onDiscard});
+  final VoidCallback onView, onViewCorrected, onResubmit, onRetry, onDiscard;
+  const _SubmissionBox({required this.sub, required this.isDark, required this.onView, required this.onViewCorrected, required this.onResubmit, required this.onRetry, required this.onDiscard});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -288,7 +296,16 @@ class _SubmissionBox extends ConsumerWidget {
               ),
             ],
           ),
-          if (sub.grade != null && sub.grade!.isNotEmpty) GradedBlock(grade: sub.grade!, feedback: sub.feedback, isDark: isDark, remarkLabel: 'Tutor Remark:'),
+          if ((sub.grade != null && sub.grade!.isNotEmpty) || (sub.feedback != null && sub.feedback!.isNotEmpty) || (sub.correctedFileUrl != null && sub.correctedFileUrl!.isNotEmpty))
+            GradedBlock(
+              grade: sub.grade,
+              feedback: sub.feedback,
+              correctedFileUrl: sub.correctedFileUrl,
+              correctedFileName: sub.correctedFileName,
+              onViewCorrected: onViewCorrected,
+              isDark: isDark,
+              remarkLabel: 'Tutor Remark:',
+            ),
           if (sub.isFailed)
             Padding(
               padding: const EdgeInsets.only(top: 4),

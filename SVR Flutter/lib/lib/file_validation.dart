@@ -3,7 +3,7 @@ import 'dart:math' as math;
 /// File validation (ported from web src/lib/file-validation.ts) for picked native files.
 
 /// Entity types that have upload limits (`FileEntityType` in types/database.ts).
-enum FileEntityType { homework, homeworkSubmission, testPaper, testSubmission, chatAttachment, avatar }
+enum FileEntityType { homework, homeworkSubmission, testPaper, testSubmission, chatAttachment, avatar, correctedSubmission }
 
 const fileSizeLimits = <FileEntityType, int>{
   FileEntityType.homework: 10 * 1024 * 1024, // 10MB
@@ -12,6 +12,7 @@ const fileSizeLimits = <FileEntityType, int>{
   FileEntityType.testSubmission: 15 * 1024 * 1024, // 15MB
   FileEntityType.chatAttachment: 5 * 1024 * 1024, // 5MB
   FileEntityType.avatar: 2 * 1024 * 1024, // 2MB
+  FileEntityType.correctedSubmission: 25 * 1024 * 1024, // 25MB
 };
 
 const allowedExtensions = <FileEntityType, List<String>>{
@@ -21,6 +22,11 @@ const allowedExtensions = <FileEntityType, List<String>>{
   FileEntityType.testSubmission: ['pdf', 'jpg', 'jpeg', 'png'],
   FileEntityType.chatAttachment: ['pdf', 'jpg', 'jpeg', 'png', 'doc', 'docx'],
   FileEntityType.avatar: ['jpg', 'jpeg', 'png', 'webp'],
+  FileEntityType.correctedSubmission: [],
+};
+
+const blockedCorrectedExtensions = <String>{
+  'exe', 'bat', 'cmd', 'msi', 'sh', 'ps1', 'vbs', 'js', 'mjs', 'cjs', 'com', 'scr', 'jar', 'apk', 'dll', 'dmg', 'pkg', 'deb', 'rpm',
 };
 
 const maxFilesPerEntity = <FileEntityType, int>{
@@ -30,6 +36,7 @@ const maxFilesPerEntity = <FileEntityType, int>{
   FileEntityType.testSubmission: 5,
   FileEntityType.chatAttachment: 1,
   FileEntityType.avatar: 1,
+  FileEntityType.correctedSubmission: 1,
 };
 
 /// A file picked from the device (document picker / camera / gallery).
@@ -71,9 +78,15 @@ FileValidationResult validateFile(PickedFile? file, FileEntityType entityType, [
     return FileValidationResult(valid: false, error: 'File size (${fileSizeMB}MB) exceeds maximum allowed (${maxSizeMB}MB)', errorCode: FileValidationErrorCode.fileTooLarge);
   }
   final extension = getFileExtension(file.name);
-  final allowed = allowedExtensions[entityType]!;
-  if (!allowed.contains(extension)) {
-    return FileValidationResult(valid: false, error: 'File type ".$extension" is not allowed. Allowed types: ${allowed.join(', ')}', errorCode: FileValidationErrorCode.invalidExtension);
+  if (entityType == FileEntityType.correctedSubmission) {
+    if (extension.isNotEmpty && blockedCorrectedExtensions.contains(extension)) {
+      return FileValidationResult(valid: false, error: 'Executable files (.$extension) are not allowed for safety.', errorCode: FileValidationErrorCode.invalidExtension);
+    }
+  } else {
+    final allowed = allowedExtensions[entityType]!;
+    if (!allowed.contains(extension)) {
+      return FileValidationResult(valid: false, error: 'File type ".$extension" is not allowed. Allowed types: ${allowed.join(', ')}', errorCode: FileValidationErrorCode.invalidExtension);
+    }
   }
   final maxFiles = maxFilesPerEntity[entityType]!;
   if (existingFileCount >= maxFiles) {
@@ -116,7 +129,13 @@ String getMimeType(String extension) {
     'gif': 'image/gif',
     'webp': 'image/webp',
     'txt': 'text/plain',
+    'md': 'text/markdown',
+    'rtf': 'application/rtf',
     'csv': 'text/csv',
+    'xls': 'application/vnd.ms-excel',
+    'xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    'ppt': 'application/vnd.ms-powerpoint',
+    'pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
     'ics': 'text/calendar',
     'zip': 'application/zip',
   };
