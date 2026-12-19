@@ -2,7 +2,40 @@
 
 Reviewed the Next.js PWA, shared API and Flutter app from eb9fc7f. The separate Expo client was outside scope. This was a targeted implementation pass across both projects. It does not certify all screens, permissions or production behavior.
 
-CodeGraph indexed 1,345 files and 229 routes across the monorepo. The available Graphify snapshot covered 20,806 nodes at ef9a3f53. I used its cache relationships for navigation and checked the current code directly. Supabase checks used the active project referenced by Flutter. The linked Vercel project was staging. No deployment, live migration, outbound mail or production load test was performed.
+CodeGraph indexed 1,345 files and 229 routes across the monorepo. The available Graphify snapshot covered 20,806 nodes at ef9a3f53. I used its cache relationships for navigation and checked the current code directly. Supabase checks used the active project referenced by Flutter. The linked Vercel project was staging. That first pass did not deploy changes. The subsequent production results below supersede its open findings.
+
+## Production follow-up
+
+The official Vercel production domain served the revised worker (v9). The homepage, login page and offline page returned 200. The unauthenticated push status request returned 401. The unread endpoint returned private, no-store headers. The last five-minute runtime error check was clear. This short observation does not establish sustained reliability.
+
+Production deployment started at d5034ef. Revision 50352b8 also contains the Flutter changes. The final local PWA build and 526 tests passed with SVR_BENCH enabled, including concurrent subscription renewal and transient failure coverage. The browser tries one fresh device registration on an ownership conflict. Flutter avoids an account-wide push removal when the local device has no saved token. Server-side push status now fetches one row plus a count.
+
+Five migrations were applied to the production Supabase database. Rollbacks are under docs/rollback and must be reviewed against current schema drift. For full reversal use signed_access, minimal_grants, policy_plans, indexes, then access_analytics. Rollback restores earlier permissions and should only be used to address a confirmed regression.
+
+| Supabase finding | Before | After |
+| --- | ---: | ---: |
+| Per-row authentication checks | 27 | 0 |
+| Multiple permissive policies | 333 | 0 |
+| Mutable function search paths | 7 | 0 |
+| Duplicate indexes | 16 | 0 |
+| Unindexed foreign keys | 49 | 0 |
+| Anonymous privileged functions | 9 | 3 |
+| Authenticated privileged functions | 63 | 58 |
+| Indexes without recorded scans | 105 | 152 |
+
+The first RLS pass compared visible primary keys for all 17 profiles across 54 tables inside the migration. The second checked 56 tables and required sign-in for the formerly public exams read. Fingerprints matched for signed-in reads. The available roles were administrator, tutor and student. No parent profile was available. A separate anonymous check returned zero exam rows. All 102 public tables retain RLS. Four server-only tables intentionally have no client policy or client grants. The two API roles have no remaining table-level TRUNCATE, TRIGGER, REFERENCES or MAINTAIN grants. The default change covers tables created by postgres.
+
+The analytics query now aggregates people and batches once each and uses timestamp ranges. Old and new daily values matched. A rolled-back administrator refresh took about 51 ms and a repeat after the last policy change took about 55 ms. The earlier 338 ms historical statement mean is not a matched benchmark. A signed-in push insert, repeat upsert, read and delete passed with a synthetic endpoint inside a rolled-back transaction. No notification or email was sent.
+
+Android production 4.0.0+24 built as an AAB and APK. Both signatures verified with matching signing certificates. The JAR verifier identified a self-signed certificate without timestamp. Play's registered upload key has not been independently compared. Use a normal release build with the prod flavor so Flutter regenerates the release plugin registrant. All 1,089 Flutter tests and changed-file analysis passed.
+
+### Remaining production work
+
+- Play distribution, iOS signing and physical device testing remain unverified. No emulator or ADB device was available. Flutter warns about plugin migration to built-in Kotlin, the Kotlin version and an unavailable Cupertino icon font.
+- Supabase is on Free. Leaked-password protection needs Pro or higher. The three remaining anonymous privileged functions implement certificate verification, referral validation and public rankings. Preserve their documented clients and review authenticated RPCs individually before revoking grants.
+- The unused index count increased after 52 additions and 16 duplicate removals. Reassess under real workload including parent deletes. Do not remove indexes solely because a scan counter is zero.
+- Historical Sheets permission errors need the production service account and spreadsheet owner's ACL review. The historical payment deletion constraint is already absent in production. Test real delivery and payment lifecycle with dedicated accounts. No live financial records were edited.
+- The npm production audit is clean. Three moderate development findings remain in the CSS toolchain. Native SDK upgrades and role-specific load tests are still outstanding.
 
 ## Evidence
 
@@ -26,13 +59,12 @@ The Next.js production build passed type checking and generated 162 static pages
 - Both risk loaders use stable ID ordering for ranged reads, break timestamp ties and limit concurrent submission queries. The scorer sorts shared homework once per class and retains only the newest mark per student in its lookup. Multi-class and individual assignments still use a merged ordering.
 - The lockfile updates Next.js from 16.2.6 to 16.5.3 and refreshes affected dependencies. Nodemailer 10.6.8 supplies its own types. Vitest 5.1.2 requires a supported Node release such as 22.12+ on the Node 22 line. Local checks used Node 24.20.0. Keep the updated lockfile with the manifest.
 
-## Open work in priority order
+## Database advisor references
 
-1. Supabase reported [9 anonymous](https://supabase.com/docs/guides/database/database-linter?lint=0028_anon_security_definer_function_executable) and [63 authenticated](https://supabase.com/docs/guides/database/database-linter?lint=0029_authenticated_security_definer_function_executable) execution grants on privileged functions, 7 mutable search paths and disabled [leaked-password protection](https://supabase.com/docs/guides/auth/password-security#password-strength-and-leaked-password-protection). Findings can overlap. Verify intended callers and role tests in staging before restricting permissions. Four RLS tables had no policy. Confirm whether service-only access is intended.
-2. Review 27 [RLS initialization findings](https://supabase.com/docs/guides/database/database-linter?lint=0003_auth_rls_initplan), 333 multiple-policy findings, 16 [duplicate index findings](https://supabase.com/docs/guides/database/database-linter?lint=0009_duplicate_index), 49 unindexed foreign keys and 105 unused indexes. The active profiles table estimated only 17 live rows, so scan counts alone are weak grounds for index changes. Check representative larger staging data first.
-3. Cumulative database statement samples included update_daily_analytics averaging 338.14 ms over 78 calls, learning_student_insights at 93.27 ms over 159 and cron_try_lock at 42.93 ms over 592. These are database means, not API percentiles. Analytics refresh is user-triggered. Profile the functions in staging before altering their transaction behavior. Vercel showed no staging runtime errors in the preceding seven days. Production traffic and p95 remain unverified.
-4. Three moderate development findings remain in the Critters CSS dependency chain. The forced npm fix proposes a breaking downgrade. Validate a replacement with CSS and rendering tests. Flutter reported 32 direct and 97 transitive outdated packages. Test plugin upgrades on Android and iOS separately. Pub outdated is a version check, not a security scan.
-5. Exercise account switching, offline queue replay, push and Gmail delivery in staging. Test long-running sessions on a low-memory phone. The screen cache limits entries by count, not bytes. Large tutor rosters still produce long student filters, and offset pagination can drift under concurrent writes. The student scoring rules remain duplicated between Dart and TypeScript. Add shared reference fixtures before changing business logic.
+- [Role and function permissions](https://supabase.com/docs/guides/database/database-linter?lint=0028_anon_security_definer_function_executable)
+- [RLS plan optimization](https://supabase.com/docs/guides/database/database-linter?lint=0003_auth_rls_initplan)
+- [Duplicate indexes](https://supabase.com/docs/guides/database/database-linter?lint=0009_duplicate_index)
+- [Password protection](https://supabase.com/docs/guides/auth/password-security#password-strength-and-leaked-password-protection)
 
 ## Repeat locally
 
