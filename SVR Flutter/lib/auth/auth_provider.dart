@@ -279,7 +279,7 @@ class AuthNotifier extends Notifier<AuthState> {
 
   Future<AuthResult> signInWithGoogle() async {
     try {
-      // Web callback route hands control back through svrtuition://auth/callback?code=...
+      // Web callback route hands control back through <scheme>://auth/callback?code=...
       final callbackUrl = '${Env.apiUrl}/auth/callback?source=android';
       final url = await supabase.auth.getOAuthSignInUrl(
         provider: OAuthProvider.google,
@@ -288,7 +288,7 @@ class AuthNotifier extends Notifier<AuthState> {
       );
       String resultUrl;
       try {
-        resultUrl = await FlutterWebAuth2.authenticate(url: url.url, callbackUrlScheme: 'svrtuition', options: const FlutterWebAuth2Options(preferEphemeral: false));
+        resultUrl = await FlutterWebAuth2.authenticate(url: url.url, callbackUrlScheme: Env.deepLinkScheme, options: const FlutterWebAuth2Options(preferEphemeral: false));
       } on PlatformException catch (e) {
         if (e.code == 'CANCELED') return const AuthResult();
         return const AuthResult(error: 'Google sign-in was not completed.');

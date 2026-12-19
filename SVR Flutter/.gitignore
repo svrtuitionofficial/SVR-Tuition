@@ -71,6 +71,9 @@ app.*.map.json
 *.env*
 .env*
 env.json
+env.staging.json
+!env.example.json
+!env.staging.example.json
 android/key.properties
 *.keystore
 *.jks

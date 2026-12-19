@@ -25,7 +25,8 @@ import {
   Paperclip,
   Download,
   Eye,
-  Award
+  Award,
+  ScanLine
 } from 'lucide-react'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -41,6 +42,7 @@ import { toast } from 'sonner'
 import { Batch, Homework } from '@/types/database'
 import { uploadFile } from '@/lib/upload-file'
 import { validateFile } from '@/lib/file-validation'
+import { DocumentScannerModal } from '@/components/submissions/DocumentScannerModal'
 import { readOfflineCache, writeOfflineCache } from '@/lib/offline-store'
 import { sendOrQueueRequest } from '@/lib/offline-queue'
 import { useOnlineSync } from '@/hooks/useOnlineSync'
@@ -73,6 +75,7 @@ export default function StudentHomeworkPage() {
   const [selectedFile, setSelectedFile] = useState<File | null>(null)
   const [submittingId, setSubmittingId] = useState<string | null>(null)
   const [isSubmitModalOpen, setIsSubmitModalOpen] = useState(false)
+  const [isScannerOpen, setIsScannerOpen] = useState(false)
 
   // Filter States
   const [searchQuery, setSearchQuery] = useState('')
@@ -1141,6 +1144,16 @@ export default function StudentHomeworkPage() {
               </div>
             </div>
 
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setIsScannerOpen(true)}
+              className="w-full gap-2 rounded-xl border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300"
+            >
+              <ScanLine className="w-4 h-4" />
+              Scan Answer Script (Free PDF)
+            </Button>
+
             {/* Actions */}
             <div className="flex items-center gap-2 pt-2">
               <Button
@@ -1164,6 +1177,22 @@ export default function StudentHomeworkPage() {
           </div>
         </DialogContent>
       </Dialog>
+
+      <DocumentScannerModal
+        open={isScannerOpen}
+        onOpenChange={setIsScannerOpen}
+        title="Scan Homework Answer Script"
+        onComplete={(scannedFile) => {
+          const validation = validateFile(scannedFile, 'homework_submission')
+          if (!validation.valid) {
+            toast.error(validation.error || 'Scanned PDF exceeds upload limit')
+            return
+          }
+          setSelectedFile(scannedFile)
+          lightClick()
+          toast.success(`Scanned PDF ready (${(scannedFile.size / (1024 * 1024)).toFixed(2)} MB)`)
+        }}
+      />
 
       {/* 7. Batch Filter Modal */}
       <Dialog open={isFilterModalOpen} onOpenChange={setIsFilterModalOpen}>

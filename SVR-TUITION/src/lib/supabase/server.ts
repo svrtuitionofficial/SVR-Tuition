@@ -1,6 +1,7 @@
 import { createServerClient } from '@supabase/ssr'
 import { createClient as createSupabaseClient } from '@supabase/supabase-js'
 import { cookies, headers } from 'next/headers'
+import { assertStagingServerConfig, shouldEnforceFailClosedConfig } from '@/lib/staging-guard'
 
 const AUTH_COOKIE_MAX_AGE = 60 * 60 * 24 * 180
 
@@ -45,6 +46,14 @@ type CookieStore = Awaited<ReturnType<typeof cookies>>
 type CookieClient = ReturnType<typeof createCookieClient>
 
 export async function createClient() {
+  if (shouldEnforceFailClosedConfig()) {
+    const check = assertStagingServerConfig()
+    if (!check.ok) {
+      console.error('[staging-guard] Failing closed in createClient:', check.errors.join('; '))
+      return null
+    }
+  }
+
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
   const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
 

@@ -10,6 +10,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "check:connectivity": "node scripts/check-connectivity.mjs",
+    "check:staging": "node scripts/check-staging-isolation.mjs",
+    "staging:preflight": "node scripts/deploy-staging-vercel.mjs --dry-run",
     "setup:dirs": "node create-dirs.js"
   },
   "dependencies": {

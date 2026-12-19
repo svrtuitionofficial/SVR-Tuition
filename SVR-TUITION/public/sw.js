@@ -1,10 +1,18 @@
 /// <reference lib="webworker" />
 
+const SW_ENV_TAG = (() => {
+  try {
+    return new URL(self.location.href).searchParams.get('env') === 'staging' ? '-staging' : '';
+  } catch {
+    return '';
+  }
+})();
 const SW_VERSION = 'v8';
-const SHELL_CACHE = `svr-shell-${SW_VERSION}`;
-const RUNTIME_CACHE = `svr-runtime-${SW_VERSION}`;
-const API_CACHE = `svr-api-${SW_VERSION}`;
-const NAVIGATION_CACHE = `svr-pages-${SW_VERSION}`;
+const SHELL_CACHE = `svr-shell${SW_ENV_TAG}-${SW_VERSION}`;
+const RUNTIME_CACHE = `svr-runtime${SW_ENV_TAG}-${SW_VERSION}`;
+const API_CACHE = `svr-api${SW_ENV_TAG}-${SW_VERSION}`;
+const NAVIGATION_CACHE = `svr-pages${SW_ENV_TAG}-${SW_VERSION}`;
+const IDB_NAME = `SVRTuitionOffline${SW_ENV_TAG}`;
 const ALL_CACHES = [SHELL_CACHE, RUNTIME_CACHE, API_CACHE, NAVIGATION_CACHE];
 
 const OFFLINE_FALLBACK_URL = '/offline';
@@ -638,7 +646,7 @@ async function showNotificationBatch(notifications) {
 // IndexedDB helpers
 function openIndexedDB() {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open('SVRTuitionOffline', 1);
+    const request = indexedDB.open(IDB_NAME, 1);
 
     request.onerror = () => reject(request.error);
     request.onsuccess = () => resolve(request.result);

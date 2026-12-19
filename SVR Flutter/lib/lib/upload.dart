@@ -313,7 +313,7 @@ Future<UploadResult> _uploadToDrive(PickedFile file, UploadEntityType entityType
   if (token != null) req.headers['Authorization'] = 'Bearer $token';
   if (opts.batchId != null) req.fields['batchId'] = opts.batchId!;
   final isDoubt = entityType == UploadEntityType.doubtAttachment || subPath.startsWith('doubts');
-  if (isDoubt) {
+  if (isDoubt && Env.doubtsFolderId.isNotEmpty) {
     req.fields['folderId'] = Env.doubtsFolderId;
     req.fields['driveFolderId'] = Env.doubtsFolderId;
   }

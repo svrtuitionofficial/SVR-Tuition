@@ -19,6 +19,7 @@ import '../../lib/confirm.dart';
 import '../../lib/haptics.dart';
 import '../../lib/holidays.dart' show Holiday, holidayOn;
 import '../../lib/pool.dart';
+import '../../lib/student_qr.dart';
 import '../../lib/offline_queue.dart';
 import '../../lib/whatsapp.dart';
 import '../../models/batch.dart';
@@ -482,6 +483,26 @@ class TutorAttendanceScreen extends HookConsumerWidget {
       toast.success('Marked ${ids.length} $target student${ids.length == 1 ? '' : 's'} as ${status.name}');
     }
 
+    void openQuickCheckIn() {
+      if (students.value.isEmpty) {
+        toast.error('Load a batch roster first');
+        return;
+      }
+      showAppSheet<void>(
+        context,
+        title: 'QR / ID Check-in',
+        subtitle: 'Scan a student ID QR code or enter SVR-XXXXXXXX to mark Present.',
+        builder: (_) => _QuickCheckInSheet(
+          getStudents: () => students.value,
+          onMarkPresent: (student) {
+            touch({student.id});
+            students.value = students.value.map((s) => s.id == student.id ? s.withStatus(AttendanceStatus.present) : s).toList();
+            haptics.successPattern();
+          },
+        ),
+      );
+    }
+
     void setAutoNotify(bool v) {
       haptics.selection();
       autoNotify.value = v;
@@ -879,6 +900,14 @@ class TutorAttendanceScreen extends HookConsumerWidget {
                           AppButton(title: 'Selected Present', variant: ButtonVariant.outline, size: ButtonSize.sm, onPressed: () => applyBulkStatus(AttendanceStatus.present, 'selected')),
                           AppButton(title: 'Selected Late', variant: ButtonVariant.outline, size: ButtonSize.sm, onPressed: () => applyBulkStatus(AttendanceStatus.late, 'selected')),
                           AppButton(title: 'Selected Absent', variant: ButtonVariant.outline, size: ButtonSize.sm, onPressed: () => applyBulkStatus(AttendanceStatus.absent, 'selected')),
+                          AppButton(
+                            title: 'QR / ID Check-in',
+                            variant: ButtonVariant.outline,
+                            size: ButtonSize.sm,
+                            onPressed: openQuickCheckIn,
+                            disabled: students.value.isEmpty,
+                            icon: Icon(LucideIcons.qrCode, size: 14, color: c.foreground),
+                          ),
                         ],
                       ),
                     ),
@@ -1417,6 +1446,72 @@ class _LateMinutesSheet extends HookWidget {
           ],
         ),
         if (initial != null) AppButton(title: 'Clear minutes', variant: ButtonVariant.ghost, onPressed: () => Navigator.of(context).pop(0)),
+      ],
+    );
+  }
+}
+
+class _QuickCheckInSheet extends HookConsumerWidget {
+  final List<AttendanceStudent> Function() getStudents;
+  final ValueChanged<AttendanceStudent> onMarkPresent;
+  const _QuickCheckInSheet({required this.getStudents, required this.onMarkPresent});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final c = ref.watch(colorsProvider);
+    final ctl = useTextEditingController();
+    final focus = useFocusNode();
+    final message = useState<String?>(null);
+    final isError = useState(false);
+    final checkedCount = useState(0);
+
+    void submit([String? raw]) {
+      final value = (raw ?? ctl.text).trim();
+      if (value.isEmpty) return;
+      final roster = getStudents();
+      final id = matchStudentIdFromScan(value, roster.map((s) => s.id));
+      if (id == null) {
+        isError.value = true;
+        message.value = 'No unique match in this batch for "$value".';
+        focus.requestFocus();
+        return;
+      }
+      final student = roster.firstWhere((s) => s.id == id);
+      final alreadyPresent = student.status == AttendanceStatus.present;
+      onMarkPresent(student);
+      if (!alreadyPresent) checkedCount.value++;
+      isError.value = false;
+      message.value = alreadyPresent ? '${student.displayName} is already Present.' : 'Marked ${student.displayName} Present.';
+      ctl.clear();
+      focus.requestFocus();
+    }
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: Spacing.md,
+      children: [
+        AppInput(
+          placeholder: 'svr:student:... or SVR-12345678',
+          controller: ctl,
+          focusNode: focus,
+          autofocus: true,
+          textInputAction: TextInputAction.done,
+          onSubmitted: submit,
+        ),
+        AppButton(title: 'Mark Present', onPressed: () => submit(), icon: const Icon(LucideIcons.check, size: 16, color: Palette.white)),
+        if (message.value != null)
+          AppText(
+            message.value!,
+            variant: TextVariant.caption,
+            color: isError.value ? c.destructive : Palette.emerald[700],
+            fontWeight: FontWeight.w600,
+          ),
+        AppText(
+          '${checkedCount.value} marked present this session. Remember to tap Save when done.',
+          variant: TextVariant.small,
+          tone: TextTone.muted,
+        ),
       ],
     );
   }

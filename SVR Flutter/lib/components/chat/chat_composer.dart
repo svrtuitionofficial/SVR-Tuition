@@ -3,9 +3,11 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../lib/device_profile.dart';
+import '../../lib/file_validation.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
 import 'message_bubble.dart' show kChatAccent;
+import 'voice_note_widgets.dart';
 
 /// Quick Doubts horizontal strip (high-visibility & scrollable). Tapping a chip fills the composer.
 class QuickDoubtsBar extends ConsumerWidget {
@@ -79,11 +81,12 @@ class ChatComposer extends ConsumerWidget {
   final bool sending;
   final VoidCallback onSend;
   final VoidCallback onAttach;
+  final ValueChanged<PickedFile>? onSendVoiceNote;
   /// false when the account is payment-locked or suspended: the field, attach and send are inert
   /// and the hint explains why (the send path is blocked server-side too).
   final bool enabled;
   final String? disabledHint;
-  const ChatComposer({super.key, required this.controller, required this.peerFirstName, required this.sending, required this.onSend, required this.onAttach, this.enabled = true, this.disabledHint});
+  const ChatComposer({super.key, required this.controller, required this.peerFirstName, required this.sending, required this.onSend, required this.onAttach, this.onSendVoiceNote, this.enabled = true, this.disabledHint});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -111,6 +114,11 @@ class ChatComposer extends ConsumerWidget {
               child: Center(child: Icon(LucideIcons.paperclip, size: 18, color: c.foreground)),
             ),
           ),
+          if (onSendVoiceNote != null)
+            VoiceNoteRecorderButton(
+              enabled: enabled && !sending,
+              onRecorded: onSendVoiceNote!,
+            ),
           // Text input container
           Expanded(
             child: Container(

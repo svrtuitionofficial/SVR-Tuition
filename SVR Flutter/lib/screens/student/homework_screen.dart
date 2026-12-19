@@ -628,7 +628,15 @@ class StudentHomeworkScreen extends HookConsumerWidget {
           itemCount: itemCount,
           separatorBuilder: (_, _) => const SizedBox(height: Spacing.md),
           itemBuilder: (_, i) {
-            if (i == 0) return header();
+            if (i == 0) {
+              return data.staleFallback
+                  ? Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      spacing: Spacing.sm,
+                      children: [CachedDataBanner(onRetry: data.refresh), header()],
+                    )
+                  : header();
+            }
             if (rows.isEmpty) return emptyComponent();
             final row = rows[i - 1];
             if (row is _Section) {

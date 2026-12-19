@@ -7,6 +7,9 @@ loadEnvConfig(process.cwd())
 
 const timeoutMs = 10000
 const DEFAULT_GOOGLE_SHEETS_SPREADSHEET_ID = '1nCW3lRIBF8XOEIdp-whjW-pnUS-zA5RuesLyGG5z5Ok'
+const PROD_SUPABASE_REF = 'vgdlqzytxbgphqfkqfyl'
+const IS_STAGING = (process.env.APP_ENV || process.env.NEXT_PUBLIC_APP_ENV || '').trim().toLowerCase() === 'staging' ||
+  process.env.VERCEL_ENV?.trim().toLowerCase() === 'preview'
 
 function withTimeout(promise, ms, label) {
   return Promise.race([
@@ -38,6 +41,11 @@ async function checkSupabase() {
     serviceQueryOk: false,
     projectRef: parseSupabaseRef(url),
     message: '',
+  }
+
+  if (IS_STAGING && result.projectRef === PROD_SUPABASE_REF) {
+    result.message = 'Refusing to check production Supabase project in staging mode'
+    return result
   }
 
   if (!url || !anonKey || !serviceRoleKey) {
@@ -86,10 +94,19 @@ async function checkSupabase() {
 }
 
 async function checkGoogleSheets() {
+  if (IS_STAGING && process.env.STAGING_ALLOW_GOOGLE_SYNC !== 'true') {
+    return {
+      configured: false,
+      reachable: false,
+      spreadsheetTitle: '',
+      message: 'Google Sheets check skipped (sandboxed in staging)',
+    }
+  }
+
   const email = process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL
   const rawKey = process.env.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY ?? ''
   const key = rawKey.replace(/\\n/g, '\n')
-  const spreadsheetId = process.env.GOOGLE_SHEETS_SPREADSHEET_ID || DEFAULT_GOOGLE_SHEETS_SPREADSHEET_ID
+  const spreadsheetId = process.env.GOOGLE_SHEETS_SPREADSHEET_ID || (IS_STAGING ? '' : DEFAULT_GOOGLE_SHEETS_SPREADSHEET_ID)
 
   const result = {
     configured: Boolean(email && key && spreadsheetId),
@@ -148,7 +165,7 @@ async function main() {
 
   console.log(JSON.stringify(summary, null, 2))
 
-  const ok = supabase.reachable && supabase.serviceQueryOk && googleSheets.reachable
+  const ok = supabase.reachable && supabase.serviceQueryOk && (IS_STAGING ? true : googleSheets.reachable)
   if (!ok) {
     process.exitCode = 1
   }

@@ -205,11 +205,56 @@ class ErrorState extends ConsumerWidget {
   }
 }
 
+/// Subtle inline banner shown when a network request failed and cached data is displayed.
+class CachedDataBanner extends ConsumerWidget {
+  final VoidCallback? onRetry;
+  final String message;
+  const CachedDataBanner({
+    super.key,
+    this.onRetry,
+    this.message = 'Showing saved copy. Pull down or retry for latest updates.',
+  });
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final isDark = ref.watch(isDarkProvider);
+    final bg = isDark ? const Color.fromRGBO(245, 158, 11, 0.14) : Palette.amber[50]!;
+    final border = isDark ? const Color.fromRGBO(245, 158, 11, 0.35) : Palette.amber[200]!;
+    final fg = isDark ? Palette.amber[200]! : Palette.amber[900]!;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: Spacing.md, vertical: Spacing.sm),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(Radii.md),
+        border: Border.all(color: border),
+      ),
+      child: Row(
+        spacing: Spacing.sm,
+        children: [
+          Icon(LucideIcons.wifiOff, size: 15, color: fg),
+          Expanded(child: AppText(message, variant: TextVariant.small, color: fg)),
+          if (onRetry != null)
+            TextButton(
+              onPressed: onRetry,
+              style: TextButton.styleFrom(
+                minimumSize: const Size(48, 36),
+                padding: const EdgeInsets.symmetric(horizontal: Spacing.sm),
+                foregroundColor: fg,
+              ),
+              child: const Text('Retry'),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
 /// Renders loading / error / empty / content in the standard order.
 class DataState<T> extends StatelessWidget {
   final bool loading;
   final Object? error;
   final T? data;
+  final bool fromCache;
   final bool Function(T data)? isEmpty;
   final Widget? empty;
   final VoidCallback? onRetry;
@@ -221,6 +266,7 @@ class DataState<T> extends StatelessWidget {
     required this.loading,
     this.error,
     required this.data,
+    this.fromCache = false,
     this.isEmpty,
     this.empty,
     this.onRetry,
@@ -237,6 +283,15 @@ class DataState<T> extends StatelessWidget {
     if (error != null && _blank(d)) return ErrorState(error: error, onRetry: onRetry);
     final emptyNow = d == null ? isEmpty == null : (isEmpty != null ? isEmpty!(d) : (d is List && d.isEmpty));
     if (emptyNow || d == null) return empty ?? const EmptyState(title: 'Nothing here yet');
-    return builder(d);
+    final body = builder(d);
+    if (!fromCache) return body;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: Spacing.sm,
+      children: [
+        CachedDataBanner(onRetry: onRetry),
+        body,
+      ],
+    );
   }
 }

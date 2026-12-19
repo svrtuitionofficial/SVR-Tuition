@@ -5,15 +5,17 @@ library;
 import 'dart:io';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart';
 import 'package:intl/intl.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../core/env.dart';
 import '../core/storage.dart';
 
 class UpiConfig {
-  static const merchantId = '9344628724@ybl';
-  static const merchantPhone = '9344628724';
-  static const merchantName = 'SVR Tuition';
+  static String get merchantId => Env.isStaging ? 'staging-test@upi' : '9344628724@ybl';
+  static String get merchantPhone => Env.isStaging ? '0000000000' : '9344628724';
+  static String get merchantName => Env.isStaging ? 'SVR Tuition (Staging)' : 'SVR Tuition';
   static const currency = 'INR';
 }
 
@@ -44,12 +46,16 @@ class PaymentGatewaysConfig {
       PaymentGatewaysConfig(accounts: ((j['accounts'] as List?) ?? const []).map((a) => UpiAccount.fromJson((a as Map).cast<String, dynamic>())).toList());
 }
 
-const defaultUpiAccounts = <UpiAccount>[
-  UpiAccount(id: 'primary', label: 'Primary UPI (PhonePe / YBL)', upiId: '9344628724@ybl', phone: '9344628724', merchantName: 'SVR Tuition', isDefault: true),
-  UpiAccount(id: 'backup', label: 'Backup UPI (Paytm / GPay)', upiId: '9344628724@paytm', phone: '9344628724', merchantName: 'SVR Tuition', isDefault: false),
-];
+List<UpiAccount> get defaultUpiAccounts => Env.isStaging
+    ? const <UpiAccount>[
+        UpiAccount(id: 'staging-primary', label: 'Staging Test UPI (Sandboxed)', upiId: 'staging-test@upi', phone: '0000000000', merchantName: 'SVR Tuition (Staging)', isDefault: true),
+      ]
+    : const <UpiAccount>[
+        UpiAccount(id: 'primary', label: 'Primary UPI (PhonePe / YBL)', upiId: '9344628724@ybl', phone: '9344628724', merchantName: 'SVR Tuition', isDefault: true),
+        UpiAccount(id: 'backup', label: 'Backup UPI (Paytm / GPay)', upiId: '9344628724@paytm', phone: '9344628724', merchantName: 'SVR Tuition', isDefault: false),
+      ];
 
-const defaultUpiConfig = PaymentGatewaysConfig(accounts: defaultUpiAccounts);
+PaymentGatewaysConfig get defaultUpiConfig => PaymentGatewaysConfig(accounts: defaultUpiAccounts);
 
 const upiConfigSettingKey = 'payment_upi_config';
 
@@ -139,8 +145,12 @@ Future<bool> isUpiAppInstalled(String link) async {
 }
 
 /// Open a UPI deep link (replaces `window.location.href = gpay://…`).
-/// Tries the GPay scheme, then the generic upi:// app chooser. Returns false if nothing opened.
+/// Tries the GPay scheme, then the generic upi:// app chooser. Returns false if nothing opened or sandboxed in staging.
 Future<bool> openUpiLink(String gpayLink) async {
+  if (Env.isUpiSandboxed) {
+    debugPrint('[STAGING SANDBOX] Blocked outbound UPI launch');
+    return false;
+  }
   final generic = gpayLink.replaceFirst(RegExp(r'^gpay://upi/pay'), 'upi://pay');
   for (final url in [gpayLink, generic]) {
     try {

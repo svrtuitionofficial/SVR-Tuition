@@ -1,4 +1,5 @@
 import { createAdminClient } from './supabase/admin'
+import { isGoogleConfigured } from './google-auth'
 import { ensureSheets, writeSheetWithFormat, SheetRow } from './google-sheets'
 import { isPaidLikePaymentStatus } from './payment-status'
 import { getDaysAgoIST } from './date-utils'
@@ -462,6 +463,10 @@ async function syncHomework(): Promise<SyncResult> {
 // ─── Main sync orchestrator ──────────────────────────────────────────────────
 
 export async function runSync(type: SyncType): Promise<SyncResult[]> {
+  if (!isGoogleConfigured()) {
+    return [{ sheet: type, rowCount: 0, success: false, error: 'Google Sheets sync is disabled or not configured' }]
+  }
+
   // Ensure all required sheets exist first
   await ensureSheets(ALL_SHEETS)
 

@@ -4,6 +4,7 @@ import Link from 'next/link'
 import { useCallback, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { createClient } from '@/lib/supabase/client'
+import { isStagingWhatsAppBlocked } from '@/lib/staging-guard'
 import { CHANNELS, renderTemplate, SEND_TO, TEMPLATE_CATEGORIES, type TemplateVars } from '@/lib/ops/template'
 import { MessagingSettings, WhatsAppQueue } from './MessagingSettings'
 import { api, batches, dateTime, Field, fieldClass, formClass, Panel, Picker, read, ResourceStatus, roster, rowClass, Status, useAction, useResource, userId, Workspace } from './shared'
@@ -66,7 +67,9 @@ function LeadEditor({ lead, close }: { lead: Lead | null; close: () => void }) {
   ) : Promise.resolve([]), [id]))
   return <>
     <div className={rowClass}><Button variant="outline" onClick={close}>Back to enquiries</Button>
-      {current?.parent_phone && <Button asChild variant="outline"><a href={`tel:${current.parent_phone.replace(/[^+\d]/g, '')}`}>Call parent</a></Button>}
+      {current?.parent_phone && (isStagingWhatsAppBlocked()
+        ? <Button variant="outline" disabled title="Outbound calls are sandboxed in staging">Call parent (Sandboxed)</Button>
+        : <Button asChild variant="outline"><a href={`tel:${current.parent_phone.replace(/[^+\d]/g, '')}`}>Call parent</a></Button>)}
     </div>
     <Status message={action.message} error={action.failed} />
     <Panel title={current ? current.name : 'New enquiry'}>

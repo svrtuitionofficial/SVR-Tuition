@@ -88,8 +88,11 @@ export function toWhatsAppNumber(raw: string | null | undefined): string | null 
   return digits.length >= 11 ? digits : null
 }
 
-/** `https://wa.me/<number>?text=…`, or null when the number is unusable. */
+import { isStagingWhatsAppBlocked } from '@/lib/staging-guard'
+
+/** `https://wa.me/<number>?text=…`, or null when the number is unusable or blocked in staging. */
 export function whatsAppLink(phone: string | null | undefined, text: string): string | null {
+  if (isStagingWhatsAppBlocked()) return null
   const n = toWhatsAppNumber(phone)
   return n ? `https://wa.me/${n}?text=${encodeURIComponent(text)}` : null
 }

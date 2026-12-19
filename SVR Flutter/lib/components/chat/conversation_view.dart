@@ -7,6 +7,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../core/supabase.dart';
 import '../../lib/device_profile.dart';
+import '../../lib/file_validation.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
 import 'chat_composer.dart';
@@ -67,6 +68,7 @@ class ConversationView extends HookConsumerWidget {
   final EmptyCopy emptyCopy;
   final Future<void> Function(String text) onSendText;
   final Future<void> Function() onPickAttachment;
+  final Future<void> Function(PickedFile file)? onSendVoiceNote;
   final void Function(ChatMessage msg) onRetry;
   final void Function(ChatMessage msg) onDiscard;
   final VoidCallback onRefresh;
@@ -98,6 +100,7 @@ class ConversationView extends HookConsumerWidget {
     required this.emptyCopy,
     required this.onSendText,
     required this.onPickAttachment,
+    this.onSendVoiceNote,
     required this.onRetry,
     required this.onDiscard,
     required this.onRefresh,
@@ -474,6 +477,7 @@ class ConversationView extends HookConsumerWidget {
       sending: sending,
       onSend: () => send(textController.text),
       onAttach: () => onPickAttachment(),
+      onSendVoiceNote: onSendVoiceNote == null ? null : (f) => onSendVoiceNote!(f),
       enabled: canSend,
       disabledHint: restrictionReason,
     );

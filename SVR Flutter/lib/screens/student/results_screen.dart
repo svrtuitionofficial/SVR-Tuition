@@ -358,7 +358,13 @@ class StudentResultsScreen extends HookConsumerWidget {
           itemCount: rows.length,
           separatorBuilder: (_, _) => const SizedBox(height: Spacing.md),
           itemBuilder: (context, i) => switch (rows[i]) {
-            _HeaderRow() => header(),
+            _HeaderRow() => d.staleFallback
+                ? Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    spacing: Spacing.sm,
+                    children: [CachedDataBanner(onRetry: d.refresh), header()],
+                  )
+                : header(),
             _SectionRow(:final title) => ResultSectionHeader(title: title),
             _ItemRow(:final item) => ResultCard(key: ValueKey(item.id), r: item, onOpen: () => showResultDetailSheet(context, item)),
             _EmptyRow() => empty(),

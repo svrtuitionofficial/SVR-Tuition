@@ -3,15 +3,24 @@
  * Free alternative to Stripe - Direct UPI deep linking
  * Supports GPay, PhonePe, Paytm, and generic UPI apps
  */
+import { isStaging } from '@/lib/staging-guard'
 
 // SVR Tuition UPI details. Fallback only — loadUpiConfig() overwrites these from the
 // admin-managed chat_settings row that the mobile apps already read.
-export const UPI_CONFIG = {
-  merchantId: '9344628724@ybl', // UPI ID format: phone@ybl (PhonePe), phone@gpay, etc.
-  merchantPhone: '9344628724',
-  merchantName: 'SVR Tuition',
-  currency: 'INR',
-}
+// In staging, use synthetic placeholder UPI values so production merchant VPA is never used.
+export const UPI_CONFIG = isStaging()
+  ? {
+      merchantId: process.env.NEXT_PUBLIC_STAGING_UPI_ID || 'staging-test@upi',
+      merchantPhone: '0000000000',
+      merchantName: process.env.NEXT_PUBLIC_STAGING_UPI_NAME || 'SVR Tuition (Staging)',
+      currency: 'INR',
+    }
+  : {
+      merchantId: '9344628724@ybl', // UPI ID format: phone@ybl (PhonePe), phone@gpay, etc.
+      merchantPhone: '9344628724',
+      merchantName: 'SVR Tuition',
+      currency: 'INR',
+    }
 
 /** chat_settings.setting_key holding `{ accounts: [{ upiId, merchantName, phone, isDefault }] }`. */
 export const UPI_CONFIG_SETTING_KEY = 'payment_upi_config'
@@ -245,6 +254,11 @@ export function getMobilePlatform(): 'ios' | 'android' | 'other' {
  * Open UPI payment with best available app
  */
 export function openUPIPayment(payment: PaymentDetails): void {
+  if (isStaging()) {
+    console.info('[STAGING SANDBOX] Blocked real UPI app launch for amount:', payment.amount)
+    return
+  }
+
   const platform = getMobilePlatform()
   const links = getAllPaymentLinks(payment)
   

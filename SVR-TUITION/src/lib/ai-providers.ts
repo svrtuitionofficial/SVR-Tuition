@@ -31,6 +31,7 @@
  */
 import Anthropic from '@anthropic-ai/sdk'
 import type { TutorTurn } from '@/lib/ai-tutor'
+import { isStagingAiEnabled } from '@/lib/staging-guard'
 
 export type ProviderId = 'gemini' | 'groq' | 'openrouter' | 'ollama' | 'xai' | 'anthropic'
 export type AiProvider = {
@@ -61,8 +62,9 @@ const MIN_ATTEMPT_MS = 3_000
 const USER_AGENT = 'svr-tuition-backend/1.0'
 const PHOTO_UNSEEN = '(The student attached a photo of the question, which you cannot see.)'
 
-/** Configured providers in try order; [] when the kill switch is off or nothing is configured. */
+/** Configured providers in try order; [] when the kill switch is off, blocked in staging, or nothing is configured. */
 export function aiProviders(env: Record<string, string | undefined>): AiProvider[] {
+  if (!isStagingAiEnabled(env)) return []
   if (env.AI_DOUBTS_ENABLED?.trim().toLowerCase() === 'false') return []
   const v = (name: string) => env[name]?.trim() || undefined
   const cloud = { timeoutMs: CLOUD_TIMEOUT_MS }

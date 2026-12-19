@@ -1,0 +1,405 @@
+name: Promote Tested Revision to Production
+
+# Guarded one-click promotion workflow for SVR PWA (Vercel) + SVR Flutter (signed Android AAB).
+# Never triggers automatically on push, PR, or schedule.
+#
+# CRITICAL REALITY CHECK (do not assume enforced GitHub gates on private Free repos):
+# - On GitHub Free for private repos (such as svrtuitionofficial/SVR-Tuition without Team),
+#   repository rulesets, classic branch protection, and Environment Required Reviewers are NOT enforced.
+# - Both existing official Vercel projects currently track `main` for Production and all other branches
+#   for Preview, sharing production credentials with Preview.
+# - Therefore this workflow FAILS CLOSED unless run on `svrtuitionofficial/SVR-Tuition` with an
+#   enforced `production` Environment Required Reviewers gate AND `VERCEL_DISABLE_GIT_AUTODEPLOY=1`
+#   verified on the target production Vercel project. Until hosted controls are provisioned, use the
+#   manual guarded local checklist in docs/STAGING_RUNBOOK.md instead of claiming automated gating.
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: 'Exact commit SHA tested on staging (7-40 hex chars)'
+        required: true
+        type: string
+      source_branch:
+        description: 'Tested source branch containing source_sha (staging or main)'
+        required: true
+        default: 'staging'
+        type: string
+      expected_base_sha:
+        description: 'Expected live production base SHA (e.g. current prod tag or svrtuitionofficial/main; prevents promoting unrelated history)'
+        required: true
+        type: string
+      expected_commit_count:
+        description: 'Exact number of commits between expected_base_sha and source_sha (prevents silently promoting extra commits)'
+        required: true
+        type: string
+      confirm_promote:
+        description: 'Type PROMOTE_TO_PRODUCTION to authorize production promotion'
+        required: true
+        type: string
+      deploy_pwa:
+        description: 'Deploy SVR-TUITION PWA to Vercel production'
+        required: true
+        default: true
+        type: boolean
+      build_flutter_release:
+        description: 'Build & verify signed SVR Flutter production AAB artifact'
+        required: true
+        default: true
+        type: boolean
+      confirm_db_migrations_applied:
+        description: 'Confirm any new SVR-TUITION/supabase/migrations/* files have already been applied to production Supabase'
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  preflight-gate:
+    name: Verify Repository, Revision Scope, CI & Gate
+    runs-on: ubuntu-latest
+    outputs:
+      resolved_sha: ${{ steps.resolve.outputs.sha }}
+      short_sha: ${{ steps.resolve.outputs.short_sha }}
+      last_prod_tag: ${{ steps.tags.outputs.last_prod_tag }}
+    steps:
+      - name: Verify official repository (fail closed on forks)
+        env:
+          GITHUB_REPO: ${{ github.repository }}
+        run: |
+          if [ "$GITHUB_REPO" != "svrtuitionofficial/SVR-Tuition" ]; then
+            printf '::error::Refusing promotion from non-official repo %s (must be svrtuitionofficial/SVR-Tuition).\n' "$GITHUB_REPO" >&2
+            exit 1
+          fi
+
+      - name: Checkout repository history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate inputs and resolve exact canonical SHA and base on tested source_branch
+        id: resolve
+        env:
+          GITHUB_REPO: ${{ github.repository }}
+          INPUT_SOURCE_BRANCH: ${{ inputs.source_branch }}
+          INPUT_SOURCE_SHA: ${{ inputs.source_sha }}
+          INPUT_EXPECTED_BASE_SHA: ${{ inputs.expected_base_sha }}
+          INPUT_EXPECTED_COMMIT_COUNT: ${{ inputs.expected_commit_count }}
+          INPUT_CONFIRM_PROMOTE: ${{ inputs.confirm_promote }}
+        run: |
+          set -euo pipefail
+          case "$INPUT_SOURCE_BRANCH" in
+            staging|main) ;;
+            *)
+              printf '::error::source_branch must be staging or main\n' >&2
+              exit 1
+              ;;
+          esac
+          if [ "$INPUT_CONFIRM_PROMOTE" != "PROMOTE_TO_PRODUCTION" ]; then
+            echo "::error::confirm_promote must equal PROMOTE_TO_PRODUCTION" >&2
+            exit 1
+          fi
+          if ! [[ "$INPUT_SOURCE_SHA" =~ ^[0-9a-fA-F]{7,40}$ ]]; then
+            echo "::error::source_sha must be 7-40 hex chars" >&2
+            exit 1
+          fi
+          if ! [[ "$INPUT_EXPECTED_BASE_SHA" =~ ^[0-9a-fA-F]{7,40}$ ]]; then
+            echo "::error::expected_base_sha must be 7-40 hex chars" >&2
+            exit 1
+          fi
+          if ! [[ "$INPUT_EXPECTED_COMMIT_COUNT" =~ ^(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::expected_commit_count must be a non-negative base-10 integer" >&2
+            exit 1
+          fi
+          if ! git show-ref --verify --quiet "refs/remotes/origin/${INPUT_SOURCE_BRANCH}"; then
+            printf '::error::Remote branch origin/%s does not exist yet on %s.\n' "$INPUT_SOURCE_BRANCH" "$GITHUB_REPO" >&2
+            exit 1
+          fi
+          SHA="$(git rev-parse --verify --end-of-options "${INPUT_SOURCE_SHA}^{commit}")"
+          BASE_SHA="$(git rev-parse --verify --end-of-options "${INPUT_EXPECTED_BASE_SHA}^{commit}")"
+          if ! [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || ! [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Resolved commit SHAs must be canonical 40-char lowercase hex" >&2
+            exit 1
+          fi
+          SHORT="$(git rev-parse --short=7 --end-of-options "$SHA")"
+          {
+            printf 'sha=%s\n' "$SHA"
+            printf 'base_sha=%s\n' "$BASE_SHA"
+            printf 'short_sha=%s\n' "$SHORT"
+          } >> "$GITHUB_OUTPUT"
+          if ! git merge-base --is-ancestor "$SHA" "refs/remotes/origin/${INPUT_SOURCE_BRANCH}"; then
+            printf '::error::Commit %s is not on origin/%s.\n' "$SHA" "$INPUT_SOURCE_BRANCH" >&2
+            exit 1
+          fi
+          printf '=== Exact commits in promotion scope (%s..%s) ===\n' "$BASE_SHA" "$SHA"
+          git log --oneline "${BASE_SHA}..${SHA}" || true
+          printf '=== Changed files in promotion scope ===\n'
+          git diff --stat "${BASE_SHA}..${SHA}" || true
+
+      - name: Verify GitHub production environment has enforced Required Reviewers gate (fail closed)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          STATUS="$(curl -sS -o env.json -w '%{http_code}' \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPO}/environments/production")"
+          if [ "$STATUS" -ge 400 ]; then
+            printf '::error::Cannot verify GitHub production environment protection rules (HTTP %s). Private Free repos cannot enforce Required Reviewers without GitHub Team; failing closed.\n' "$STATUS" >&2
+            exit 1
+          fi
+          node SVR-TUITION/scripts/check-promotion-readiness.mjs --check-env-json env.json
+
+      - name: Find latest production promotion tag
+        id: tags
+        run: |
+          TAG="$(git tag -l 'prod-*' --sort=-creatordate | head -n 1 || true)"
+          printf 'last_prod_tag=%s\n' "$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Verify confirmation, exact commit count, and pending migration gate
+        env:
+          GITHUB_REPO: ${{ github.repository }}
+          RESOLVED_SHA: ${{ steps.resolve.outputs.sha }}
+          BASE_SHA: ${{ steps.resolve.outputs.base_sha }}
+          LAST_PROD_TAG: ${{ steps.tags.outputs.last_prod_tag }}
+          INPUT_EXPECTED_COMMIT_COUNT: ${{ inputs.expected_commit_count }}
+          INPUT_CONFIRM_PROMOTE: ${{ inputs.confirm_promote }}
+          INPUT_CONFIRM_DB_MIGRATIONS: ${{ inputs.confirm_db_migrations_applied }}
+        run: |
+          set -euo pipefail
+          args=(
+            --repo "$GITHUB_REPO"
+            --source-sha "$RESOLVED_SHA"
+            --expected-base-sha "$BASE_SHA"
+            --expected-commit-count "$INPUT_EXPECTED_COMMIT_COUNT"
+            --confirm "$INPUT_CONFIRM_PROMOTE"
+            --require-full-sha
+          )
+          if [ -n "$LAST_PROD_TAG" ]; then
+            args+=(--last-prod-tag "$LAST_PROD_TAG")
+          fi
+          if [ "$INPUT_CONFIRM_DB_MIGRATIONS" = "true" ]; then
+            args+=(--confirm-db-migrations)
+          fi
+          node SVR-TUITION/scripts/check-promotion-readiness.mjs "${args[@]}"
+
+      - name: Verify exact Staging CI workflow (.github/workflows/staging-ci.yml) succeeded on this exact SHA
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPO: ${{ github.repository }}
+          RESOLVED_SHA: ${{ steps.resolve.outputs.sha }}
+        run: |
+          set -euo pipefail
+          WF_STATUS="$(curl -sS -o workflow.json -w '%{http_code}' \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPO}/actions/workflows/staging-ci.yml")"
+          if [ "$WF_STATUS" -ge 400 ]; then
+            printf '::error::Cannot look up .github/workflows/staging-ci.yml workflow definition (HTTP %s); failing closed.\n' "$WF_STATUS" >&2
+            exit 1
+          fi
+          RUNS_STATUS="$(curl -sS -o runs.json -w '%{http_code}' \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPO}/actions/workflows/staging-ci.yml/runs?head_sha=${RESOLVED_SHA}&status=completed&per_page=50")"
+          if [ "$RUNS_STATUS" -ge 400 ]; then
+            printf '::error::Cannot query workflow runs for .github/workflows/staging-ci.yml (HTTP %s); failing closed.\n' "$RUNS_STATUS" >&2
+            exit 1
+          fi
+          node SVR-TUITION/scripts/check-promotion-readiness.mjs \
+            --check-ci-runs runs.json \
+            --workflow-json workflow.json \
+            --workflow-path ".github/workflows/staging-ci.yml" \
+            --source-sha "$RESOLVED_SHA" \
+            --repo "$GITHUB_REPO"
+
+  promote-pwa-vercel:
+    name: Deploy PWA to Vercel Production
+    needs: preflight-gate
+    if: ${{ inputs.deploy_pwa }}
+    runs-on: ubuntu-latest
+    environment: production
+    defaults:
+      run:
+        working-directory: SVR-TUITION
+    steps:
+      - name: Checkout exact tested revision
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.preflight-gate.outputs.resolved_sha }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: SVR-TUITION/package-lock.json
+
+      - name: Verify Vercel production secrets are provisioned (fail closed)
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+        run: |
+          set -euo pipefail
+          for v in VERCEL_TOKEN VERCEL_ORG_ID VERCEL_PROJECT_ID; do
+            eval val=\$$v
+            if [ -z "$val" ]; then
+              echo "::error::Missing production Environment secret $v"
+              exit 1
+            fi
+          done
+
+      - name: Install & run final production unit/type/lint checks on exact SHA
+        run: |
+          npm ci
+          npx tsc --noEmit
+          npm run lint
+          npm test
+
+      - name: Pull Vercel production env, validate isolation, build & deploy prebuilt artifact
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+          STAGING_VERCEL_PROJECT_ID: ${{ vars.STAGING_VERCEL_PROJECT_ID }}
+          SECONDARY_VERCEL_PROJECT_ID: ${{ vars.SECONDARY_VERCEL_PROJECT_ID }}
+        run: |
+          set -euo pipefail
+          npx --yes vercel@latest pull --yes --environment=production --token="$VERCEL_TOKEN"
+          node scripts/check-promotion-readiness.mjs \
+            --verify-vercel-env .vercel/.env.production.local \
+            --prod-project-id "$VERCEL_PROJECT_ID" \
+            --staging-project-id "${STAGING_VERCEL_PROJECT_ID:-}" \
+            --excluded-project-ids "${SECONDARY_VERCEL_PROJECT_ID:-}" \
+            --require-autodeploy-disabled
+          npx --yes vercel@latest build --prod --token="$VERCEL_TOKEN"
+          DEPLOY_URL=$(npx --yes vercel@latest deploy --prebuilt --prod --token="$VERCEL_TOKEN")
+          echo "Deployed production URL: $DEPLOY_URL"
+
+  build-flutter-production-aab:
+    name: Build & Verify Signed Flutter Production AAB
+    needs: preflight-gate
+    if: ${{ inputs.build_flutter_release }}
+    runs-on: ubuntu-latest
+    environment: production
+    defaults:
+      run:
+        working-directory: SVR Flutter
+    steps:
+      - name: Checkout exact tested revision
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.preflight-gate.outputs.resolved_sha }}
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Verify Flutter production release secrets are provisioned (fail closed)
+        env:
+          PROD_FLUTTER_ENV_JSON: ${{ secrets.PROD_FLUTTER_ENV_JSON }}
+          PROD_GOOGLE_SERVICES_JSON: ${{ secrets.PROD_GOOGLE_SERVICES_JSON }}
+          PROD_ANDROID_KEYSTORE_BASE64: ${{ secrets.PROD_ANDROID_KEYSTORE_BASE64 }}
+          PROD_ANDROID_KEY_PROPERTIES: ${{ secrets.PROD_ANDROID_KEY_PROPERTIES }}
+          PROD_UPLOAD_CERT_SHA256: ${{ secrets.PROD_UPLOAD_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          for v in PROD_FLUTTER_ENV_JSON PROD_GOOGLE_SERVICES_JSON PROD_ANDROID_KEYSTORE_BASE64 PROD_ANDROID_KEY_PROPERTIES PROD_UPLOAD_CERT_SHA256; do
+            eval val=\$$v
+            if [ -z "$val" ]; then
+              echo "::error::Missing production Environment secret $v"
+              exit 1
+            fi
+          done
+
+      - name: Materialize ephemeral signing & define files
+        env:
+          PROD_FLUTTER_ENV_JSON: ${{ secrets.PROD_FLUTTER_ENV_JSON }}
+          PROD_GOOGLE_SERVICES_JSON: ${{ secrets.PROD_GOOGLE_SERVICES_JSON }}
+          PROD_ANDROID_KEYSTORE_BASE64: ${{ secrets.PROD_ANDROID_KEYSTORE_BASE64 }}
+          PROD_ANDROID_KEY_PROPERTIES: ${{ secrets.PROD_ANDROID_KEY_PROPERTIES }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$PROD_FLUTTER_ENV_JSON" > env.prod.json
+          printf '%s' "$PROD_GOOGLE_SERVICES_JSON" > android/app/google-services.json
+          printf '%s' "$PROD_ANDROID_KEYSTORE_BASE64" | base64 -d > android/upload.keystore
+          printf '%s' "$PROD_ANDROID_KEY_PROPERTIES" > android/key.properties
+
+      - name: Analyze, test, build signed prod AAB, and verify upload certificate
+        env:
+          PROD_UPLOAD_CERT_SHA256: ${{ secrets.PROD_UPLOAD_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          flutter pub get --enforce-lockfile
+          flutter analyze --no-pub
+          flutter test --no-pub
+          flutter build appbundle --release --flavor prod --dart-define-from-file=env.prod.json
+          AAB="build/app/outputs/bundle/prodRelease/app-prod-release.aab"
+          jarsigner -J-Duser.language=en -verify "$AAB" | grep -q 'jar verified\.'
+          CERT=$(keytool -J-Duser.language=en -printcert -jarfile "$AAB" | tr -d ': ' | tr '[:upper:]' '[:lower:]')
+          EXPECTED=$(printf '%s' "$PROD_UPLOAD_CERT_SHA256" | tr -d ': ' | tr '[:upper:]' '[:lower:]')
+          echo "$CERT" | grep -q "sha256$EXPECTED"
+          sha256sum "$AAB" > "${AAB}.sha256"
+
+      - name: Upload signed production AAB artifact (manual Play Console rollout)
+        uses: actions/upload-artifact@v4
+        with:
+          name: svr-tuition-prod-aab-${{ needs.preflight-gate.outputs.short_sha }}
+          path: |
+            SVR Flutter/build/app/outputs/bundle/prodRelease/app-prod-release.aab
+            SVR Flutter/build/app/outputs/bundle/prodRelease/app-prod-release.aab.sha256
+          retention-days: 30
+
+      - name: Cleanup ephemeral production secrets
+        if: always()
+        run: |
+          rm -f env.prod.json android/app/google-services.json android/upload.keystore android/key.properties
+
+  record-promotion-tag:
+    name: Record Promotion Tag & Manual Sync Notice
+    needs: [preflight-gate, promote-pwa-vercel, build-flutter-production-aab]
+    if: ${{ !failure() && !cancelled() && (needs.promote-pwa-vercel.result == 'success' || needs.build-flutter-production-aab.result == 'success') }}
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ needs.preflight-gate.outputs.resolved_sha }}
+
+      - name: Create annotated production promotion tag
+        env:
+          RESOLVED_SHA: ${{ needs.preflight-gate.outputs.resolved_sha }}
+          SHORT_SHA: ${{ needs.preflight-gate.outputs.short_sha }}
+        run: |
+          set -euo pipefail
+          TAG="prod-$(date -u +%Y%m%d-%H%M%S)-${SHORT_SHA}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$TAG" "$RESOLVED_SHA" -m "Promoted tested staging revision ${RESOLVED_SHA}"
+          git push origin "$TAG"
+
+      - name: Emit manual sync instructions (GitHub Actions PR creation is disabled)
+        if: ${{ inputs.source_branch != 'main' }}
+        env:
+          RESOLVED_SHA: ${{ needs.preflight-gate.outputs.resolved_sha }}
+          INPUT_SOURCE_BRANCH: ${{ inputs.source_branch }}
+          GITHUB_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if ! git merge-base --is-ancestor "$RESOLVED_SHA" "refs/remotes/origin/main"; then
+            printf '::notice::Revision %s is not yet on main. Because Allow GitHub Actions to create and approve pull requests is disabled, open the sync PR manually (confirming BOTH official Vercel projects still suppress main auto-deploys): https://github.com/%s/compare/main...%s\n' "$RESOLVED_SHA" "$GITHUB_REPO" "$INPUT_SOURCE_BRANCH"
+          fi

@@ -1,5 +1,6 @@
 import { createServerClient } from '@supabase/ssr'
 import { NextResponse, type NextRequest } from 'next/server'
+import { assertStagingServerConfig, shouldEnforceFailClosedConfig } from '@/lib/staging-guard'
 
 const AUTH_COOKIE_MAX_AGE = 60 * 60 * 24 * 180
 
@@ -7,6 +8,13 @@ export async function updateSession(request: NextRequest) {
   let supabaseResponse = NextResponse.next({
     request,
   })
+
+  if (shouldEnforceFailClosedConfig()) {
+    const check = assertStagingServerConfig()
+    if (!check.ok) {
+      return { supabaseResponse, user: null, supabase: null }
+    }
+  }
 
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
   const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY

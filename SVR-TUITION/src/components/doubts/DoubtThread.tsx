@@ -19,6 +19,8 @@ import { uploadFile } from '@/lib/upload-file'
 import { validateFile } from '@/lib/file-validation'
 import { cn } from '@/lib/utils'
 import { chatRestriction, doubtStatus, errorMessage, formatDateTime, type BatchFaq, type Doubt, type DoubtReply, type DoubtStatus } from '@/lib/doubts'
+import { isAudioAttachment } from '@/lib/chat-thread'
+import { VoiceNoteButton } from '@/components/chat/VoiceNoteButton'
 import { FaqEditorDialog, UnpinFaqDialog, fetchDoubtFaq, type FaqEditorConfig } from './BatchFaq'
 import { DoubtStatusBadge } from './DoubtStatusBadge'
 import { loadDeskProfile, type DeskProfile, type DoubtRole } from './DoubtsDesk'
@@ -240,12 +242,20 @@ export default function DoubtThread({ role, id }: { role: DoubtRole; id: string 
     }
   }
 
-  const attachmentButton = (url: string, name: string | null, fallback: string) => (
-    <Button type="button" variant="outline" size="sm" onClick={() => open(url)} className="max-w-full gap-1.5 rounded-xl">
-      <Paperclip className="h-3.5 w-3.5 shrink-0" />
-      <span className="truncate">{name ?? fallback}</span>
-    </Button>
-  )
+  const attachmentButton = (url: string, name: string | null, fallback: string) =>
+    isAudioAttachment(name, url) ? (
+      <div className="max-w-full min-w-[220px] rounded-xl border border-border/60 bg-background/70 p-2 space-y-1">
+        <p className="text-[11px] font-semibold truncate text-foreground">{name ?? 'Voice note'}</p>
+        <audio controls preload="none" src={url} className="w-full h-8">
+          Your browser does not support audio playback.
+        </audio>
+      </div>
+    ) : (
+      <Button type="button" variant="outline" size="sm" onClick={() => open(url)} className="max-w-full gap-1.5 rounded-xl">
+        <Paperclip className="h-3.5 w-3.5 shrink-0" />
+        <span className="truncate">{name ?? fallback}</span>
+      </Button>
+    )
 
   const header = (
     <div className="flex items-center justify-between gap-3">
@@ -398,7 +408,7 @@ export default function DoubtThread({ role, id }: { role: DoubtRole; id: string 
           disabled={sending}
           aria-label={isStaff ? 'Write the explanation' : 'Add a follow-up'}
         />
-        <input ref={fileInputRef} type="file" accept=".pdf,.jpg,.jpeg,.png,image/jpeg,image/png,application/pdf" className="hidden" onChange={pick} />
+        <input ref={fileInputRef} type="file" accept=".pdf,.jpg,.jpeg,.png,.webm,.m4a,.ogg,.mp3,.wav,image/jpeg,image/png,application/pdf,audio/*" className="hidden" onChange={pick} />
         {file && (
           <div className="flex items-center gap-2 rounded-lg border border-border p-1.5">
             <p className="min-w-0 flex-1 truncate text-xs text-foreground">{file.name}</p>
@@ -408,10 +418,24 @@ export default function DoubtThread({ role, id }: { role: DoubtRole; id: string 
           </div>
         )}
         <div className="flex items-center justify-between gap-2">
-          <Button type="button" variant="outline" size="sm" onClick={() => fileInputRef.current?.click()} disabled={sending} className="gap-1.5 rounded-xl">
-            <Paperclip className="h-3.5 w-3.5" />
-            Attach
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button type="button" variant="outline" size="sm" onClick={() => fileInputRef.current?.click()} disabled={sending} className="gap-1.5 rounded-xl">
+              <Paperclip className="h-3.5 w-3.5" />
+              Attach
+            </Button>
+            <VoiceNoteButton
+              compact={false}
+              disabled={sending}
+              onRecorded={(recorded) => {
+                const v = validateFile(recorded, 'chat_attachment')
+                if (!v.valid) {
+                  toast.error(v.error || 'Voice note could not be attached')
+                  return
+                }
+                setFile(recorded)
+              }}
+            />
+          </div>
           <Button type="button" size="sm" onClick={send} disabled={!canSend} className="gap-1.5 rounded-xl bg-teal-600 text-white hover:bg-teal-600/90 dark:bg-teal-500">
             <Send className="h-3.5 w-3.5" />
             {sending ? 'Sending…' : 'Send'}

@@ -4,6 +4,7 @@ import {
   buildThreadRows,
   chatDayLabel,
   chatRestriction,
+  isAudioAttachment,
   isImageAttachment,
   lastMessagePreview,
   mergeNewestPage,
@@ -55,6 +56,16 @@ describe('isImageAttachment', () => {
     expect(isImageAttachment(null, 'https://x/y.png?token=1')).toBe(true)
     expect(isImageAttachment('notes.pdf', 'https://x/y.png')).toBe(false)
     expect(isImageAttachment(null, null)).toBe(false)
+  })
+})
+
+describe('isAudioAttachment', () => {
+  it('matches voice note extensions by name or url, ignoring query strings', () => {
+    expect(isAudioAttachment('voice-note-1.webm', null)).toBe(true)
+    expect(isAudioAttachment('clip.M4A', null)).toBe(true)
+    expect(isAudioAttachment(null, 'https://x/y.ogg?token=1')).toBe(true)
+    expect(isAudioAttachment('notes.pdf', 'https://x/y.webm')).toBe(false)
+    expect(isAudioAttachment(null, null)).toBe(false)
   })
 })
 

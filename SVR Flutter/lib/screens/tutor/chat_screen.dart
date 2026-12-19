@@ -15,6 +15,7 @@ import '../../lib/chat_presence.dart';
 import '../../lib/device_profile.dart';
 import '../../lib/haptics.dart';
 import '../../lib/offline_queue.dart';
+import '../../lib/file_validation.dart' show PickedFile;
 import '../../lib/upload.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
@@ -220,10 +221,8 @@ class TutorChatScreen extends HookConsumerWidget {
       setMessages((prev) => prev.where((m) => m.id != message.id).toList());
     }
 
-    Future<void> handleAttachment() async {
+    Future<void> sendFile(PickedFile file) async {
       if (blocked()) return;
-      final file = await pickAttachment(context, documentExtensions: const ['pdf', 'doc', 'docx', 'jpg', 'jpeg', 'png', 'webp']);
-      if (file == null) return;
       uploading.value = true;
       haptics.lightClick();
       final tempId = _createTempMessageId();
@@ -246,6 +245,13 @@ class TutorChatScreen extends HookConsumerWidget {
       }
     }
 
+    Future<void> handleAttachment() async {
+      if (blocked()) return;
+      final file = await pickAttachment(context, documentExtensions: const ['pdf', 'doc', 'docx', 'jpg', 'jpeg', 'png', 'webp']);
+      if (file == null) return;
+      await sendFile(file);
+    }
+
     return Scaffold(
       backgroundColor: c.background,
       body: ConversationView(
@@ -263,6 +269,7 @@ class TutorChatScreen extends HookConsumerWidget {
         emptyCopy: EmptyCopy(title: 'Start a conversation', subtitle: 'Send a message or study resource to $firstName.'),
         onSendText: sendMessage,
         onPickAttachment: handleAttachment,
+        onSendVoiceNote: sendFile,
         onRetry: retryMessage,
         onDiscard: discardFailedMessage,
         onDeleteForEveryone: deleteForEveryone,

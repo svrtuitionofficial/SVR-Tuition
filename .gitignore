@@ -46,8 +46,18 @@ local.properties
 **/local.properties
 env.json
 **/env.json
+env.staging.json
+**/env.staging.json
+staging.target.json
+**/staging.target.json
 !env.example.json
 !**/env.example.json
+!env.staging.example.json
+!**/env.staging.example.json
+!staging.target.example.json
+!**/staging.target.example.json
+.vercel/
+**/.vercel/
 
 # Keystores & Credentials
 *.jks

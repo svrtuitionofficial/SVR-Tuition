@@ -632,6 +632,7 @@ class StudentPaymentsScreen extends HookConsumerWidget {
           children: [
             // Say why chat/downloads are locked; the Pay buttons below are the way out.
             ?accountNotice(paymentRestriction(profile)),
+            if (d.staleFallback) CachedDataBanner(onRetry: d.refresh),
 
             if (d.loading && data == null)
               const SkeletonPayments()

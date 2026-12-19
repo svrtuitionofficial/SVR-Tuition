@@ -29,6 +29,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { UserAvatar } from '@/components/ui/UserAvatar'
 import { buildThreadRows, isMessageDeleted, type ChatMessage } from '@/lib/chat-thread'
 import { ACCENT, MessageBubble, type ChatAccent, type ConversationPeer } from './MessageBubble'
+import { VoiceNoteButton } from './VoiceNoteButton'
 
 export const DEFAULT_QUICK_DOUBTS = [
   "⏰ What is today's tuition timing?",
@@ -39,7 +40,7 @@ export const DEFAULT_QUICK_DOUBTS = [
   '✅ Thank you for your help!',
 ]
 
-export const CHAT_ATTACHMENT_ACCEPT = '.pdf,.doc,.docx,.jpg,.jpeg,.png,.webp'
+export const CHAT_ATTACHMENT_ACCEPT = '.pdf,.doc,.docx,.jpg,.jpeg,.png,.webp,.webm,.m4a,.ogg,.mp3,.wav,audio/*'
 
 export interface EmptyCopy {
   title: string
@@ -496,6 +497,10 @@ export function ConversationView({
           >
             {sending ? <RefreshCw className={cn('w-4 h-4 animate-spin', a.text)} /> : <Paperclip className="w-4 h-4" />}
           </Button>
+          <VoiceNoteButton
+            disabled={!canSend || sending}
+            onRecorded={(file) => onPickAttachment(file)}
+          />
           <div className="flex-1 min-w-0 rounded-[20px] bg-slate-50 dark:bg-white/5 border border-slate-200/80 dark:border-slate-700/80 px-3.5 py-2 focus-within:ring-1 focus-within:ring-indigo-500">
             <textarea
               ref={inputRef}

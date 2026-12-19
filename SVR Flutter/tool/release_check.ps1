@@ -1,14 +1,14 @@
 # Run in a dedicated release checkout with the approved mobile-only defines.
 param([Parameter(Mandatory)][string]$Defines, [Parameter(Mandatory)][string]$UploadSha256)
 $ErrorActionPreference = 'Stop'
-if (Test-Path build/app/outputs/bundle/release/app-release.aab) { throw 'Preserve existing bundle and use a clean build directory.' }
+if (Test-Path build/app/outputs/bundle/prodRelease/app-prod-release.aab) { throw 'Preserve existing bundle and use a clean build directory.' }
 flutter analyze --no-pub
 if ($LASTEXITCODE) { throw 'Analysis failed' }
 flutter test --no-pub
 if ($LASTEXITCODE) { throw 'Tests failed' }
-flutter build appbundle --release "--dart-define-from-file=$Defines"
+flutter build appbundle --release --flavor prod "--dart-define-from-file=$Defines"
 if ($LASTEXITCODE) { throw 'Bundle failed' }
-$aab = 'build/app/outputs/bundle/release/app-release.aab'
+$aab = 'build/app/outputs/bundle/prodRelease/app-prod-release.aab'
 $verification = jarsigner -J-Duser.language=en -verify $aab
 if ($LASTEXITCODE -or -not ($verification -match 'jar verified\.') -or ($verification -match 'unsigned entries')) { throw 'Signature verification failed' }
 $cert = keytool -J-Duser.language=en -printcert -jarfile $aab

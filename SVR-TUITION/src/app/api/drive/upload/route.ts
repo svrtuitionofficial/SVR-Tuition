@@ -11,13 +11,13 @@ import {
   getTestPapersFolderId,
 } from '@/lib/google-config'
 import { tutorManagesStudent } from '@/lib/tutor-scope'
-import { createClient } from '@supabase/supabase-js'
-import type { Database } from '@/types/database'
+import { createAdminClient } from '@/lib/supabase/admin'
 import { createClient as createServerClient } from '@/lib/supabase/server'
 import { getRateLimitIdentity, getRetryAfterSeconds, ratelimit } from '@/lib/rate-limit'
 import { generateFileAccessToken } from '@/lib/secure-file-access'
 import { sanitizeFilename } from '@/lib/sanitize'
 import { logFileUploadEvent } from '@/lib/google-events'
+import { isStaging } from '@/lib/staging-guard'
 
 function isStorageQuotaExceededError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false
@@ -51,10 +51,10 @@ async function uploadToSupabase(
   entityType: string,
   subPath: string
 ): Promise<string> {
-  const supabase = createClient<Database>(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.SUPABASE_SERVICE_ROLE_KEY!
-  )
+  const supabase = createAdminClient()
+  if (!supabase) {
+    throw new Error('Supabase admin client unavailable for storage upload')
+  }
 
   const bucketMap: Record<string, string> = {
     test_paper: 'test-papers',
@@ -213,8 +213,9 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       }
     }
 
-    // Question papers and answer sheets must always be stored in Google Drive.
-    if (DRIVE_REQUIRED_ENTITY_TYPES.has(entityType) && !isDriveConfigured()) {
+    // Question papers and answer sheets must always be stored in Google Drive outside staging.
+    // In staging, when Google Drive is intentionally disabled, route to staging Supabase Storage.
+    if (DRIVE_REQUIRED_ENTITY_TYPES.has(entityType) && !isDriveConfigured() && !isStaging()) {
       return NextResponse.json(
         {
           error: 'Google Drive is required for homework, question papers, answer sheets, and marksheets. Please configure Drive integration.',

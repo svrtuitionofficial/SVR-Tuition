@@ -14,6 +14,7 @@ import { getDaysAgoIST, getTodayIST, formatDisplayDateIST } from '@/lib/date-uti
 import { readOfflineCache, writeOfflineCache } from '@/lib/offline-store'
 import { createClient } from '@/lib/supabase/client'
 import { isMissingSchema } from '@/lib/payment-activity'
+import { isStagingWhatsAppBlocked } from '@/lib/staging-guard'
 import { cn } from '@/lib/utils'
 import {
   aggregateScorecard,
@@ -510,18 +511,32 @@ function TutorScoreDetails({ tutor: t }: { tutor: TutorScore }) {
 
       {phone && (
         <div className="flex flex-wrap gap-2">
-          <Button asChild variant="outline">
-            <a href={`tel:+${phone}`}>
+          {isStagingWhatsAppBlocked() ? (
+            <Button disabled variant="outline" title="Outbound phone calls are sandboxed in staging">
               <Phone className="h-4 w-4" />
-              Call
-            </a>
-          </Button>
-          <Button asChild className="bg-emerald-600 text-white hover:bg-emerald-600/90 shadow-emerald-600/25">
-            <a href={`https://wa.me/${phone}?text=${encodeURIComponent(`Hello ${t.name}, this is SVR Tuition.`)}`} target="_blank" rel="noopener noreferrer">
+              Call (Sandboxed)
+            </Button>
+          ) : (
+            <Button asChild variant="outline">
+              <a href={`tel:+${phone}`}>
+                <Phone className="h-4 w-4" />
+                Call
+              </a>
+            </Button>
+          )}
+          {isStagingWhatsAppBlocked() ? (
+            <Button disabled variant="outline" title="WhatsApp handoff is sandboxed in staging">
               <MessageCircle className="h-4 w-4" />
-              WhatsApp
-            </a>
-          </Button>
+              WhatsApp (Sandboxed)
+            </Button>
+          ) : (
+            <Button asChild className="bg-emerald-600 text-white hover:bg-emerald-600/90 shadow-emerald-600/25">
+              <a href={`https://wa.me/${phone}?text=${encodeURIComponent(`Hello ${t.name}, this is SVR Tuition.`)}`} target="_blank" rel="noopener noreferrer">
+                <MessageCircle className="h-4 w-4" />
+                WhatsApp
+              </a>
+            </Button>
+          )}
         </div>
       )}
     </div>

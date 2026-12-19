@@ -5,6 +5,7 @@
  */
 
 import { createHmac, randomBytes } from 'crypto'
+import { getEnvironmentDiagnostics, isStaging } from '@/lib/staging-guard'
 
 const TOKEN_EXPIRY_MINUTES = 30 // Tokens expire after 30 minutes
 
@@ -15,6 +16,15 @@ function getFileAccessSecret(): string {
   const configuredSecret = process.env.FILE_ACCESS_SECRET?.trim()
   if (configuredSecret) {
     return configuredSecret
+  }
+
+  const envErrors = getEnvironmentDiagnostics()
+  if (envErrors.length > 0) {
+    throw new Error(`Invalid environment configuration: ${envErrors.join('; ')}`)
+  }
+
+  if (isStaging()) {
+    throw new Error('FILE_ACCESS_SECRET must be configured in staging')
   }
 
   if (process.env.NODE_ENV === 'production') {

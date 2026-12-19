@@ -17,6 +17,7 @@ import 'package:home_widget/home_widget.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../auth/auth_provider.dart';
+import '../core/env.dart';
 import '../core/storage.dart';
 import '../core/supabase.dart';
 import '../models/profile.dart';
@@ -87,7 +88,7 @@ Map<String, String> widgetPayload({
   final fee = feeDuePaise > 0 ? '${formatRupees(feeDuePaise)} fee due' : (feeVerifying ? 'Payment being verified' : 'Fees paid ✓');
   return {
     'svr_signed_in': '1',
-    'svr_base': 'svrtuition://$role',
+    'svr_base': '${Env.deepLinkScheme}://$role',
     'svr_title': '${name.isEmpty ? 'Today' : name} · ${formatDisplayDateIST(now, 'EEE d MMM')}',
     'svr_classes': classText,
     'svr_homework': hwText,
@@ -126,7 +127,7 @@ Future<void> syncHomeWidget(WidgetRef ref, {bool force = false}) async {
       student = kids.where((k) => k.id == picked).firstOrNull ?? kids.firstOrNull;
     }
     if (student == null) {
-      await _write({'svr_signed_in': '1', 'svr_base': 'svrtuition://${role!.name}', 'svr_title': 'SVR Tuition', 'svr_classes': 'No student linked yet', 'svr_homework': '', 'svr_fee': '', 'svr_streak': ''});
+      await _write({'svr_signed_in': '1', 'svr_base': '${Env.deepLinkScheme}://${role!.name}', 'svr_title': Env.appLabel, 'svr_classes': 'No student linked yet', 'svr_homework': '', 'svr_fee': '', 'svr_streak': ''});
       return;
     }
     final payload = await _load(student, role!, now);
@@ -144,7 +145,7 @@ Future<void> clearHomeWidget() async {
   if (!_supported) return;
   _lastSync = 0;
   try {
-    await _write({'svr_signed_in': '0', 'svr_base': 'svrtuition://', 'svr_title': 'SVR Tuition', 'svr_classes': '', 'svr_homework': '', 'svr_fee': '', 'svr_streak': ''});
+    await _write({'svr_signed_in': '0', 'svr_base': '${Env.deepLinkScheme}://', 'svr_title': Env.appLabel, 'svr_classes': '', 'svr_homework': '', 'svr_fee': '', 'svr_streak': ''});
   } catch (_) {}
 }
 

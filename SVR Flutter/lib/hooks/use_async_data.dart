@@ -72,12 +72,24 @@ class AsyncData<T> {
   final Object? error;
   /// true when data came from the offline cache because the network fetch failed.
   final bool fromCache;
+  /// true only when a live network fetch failed and fell back to the cached copy.
+  final bool staleFallback;
   final Future<void> Function() refetch;
   final Future<void> Function() refresh;
   /// Optimistic edits write through to the cache so leaving and returning does not flash the pre-edit data.
   final void Function(T? Function(T? prev)) setData;
 
-  const AsyncData({required this.data, required this.loading, required this.refreshing, required this.error, required this.fromCache, required this.refetch, required this.refresh, required this.setData});
+  const AsyncData({
+    required this.data,
+    required this.loading,
+    required this.refreshing,
+    required this.error,
+    required this.fromCache,
+    this.staleFallback = false,
+    required this.refetch,
+    required this.refresh,
+    required this.setData,
+  });
 
   bool get hasData => data != null;
 }
@@ -116,6 +128,7 @@ AsyncData<T> useAsyncData<T>(
   final refreshing = useState<bool>(false);
   final error = useState<Object?>(null);
   final fromCache = useState<bool>(initial != null);
+  final staleFallback = useState<bool>(false);
   final ctx = useContext();
   bool mounted() => ctx.mounted;
   final fetcherRef = useRef(fetcher);
@@ -147,6 +160,7 @@ AsyncData<T> useAsyncData<T>(
       data.value = result;
       error.value = null;
       fromCache.value = false;
+      staleFallback.value = false;
       hydrated.value = true;
       if (cacheKey != null) persist(cacheKey, result);
     } catch (e) {
@@ -162,6 +176,7 @@ AsyncData<T> useAsyncData<T>(
           if (v != null) {
             data.value = v;
             fromCache.value = true;
+            staleFallback.value = true;
             hydrated.value = true;
             error.value = null;
             return;
@@ -187,6 +202,7 @@ AsyncData<T> useAsyncData<T>(
       data.value = hit != null ? dec(hit.value) : null;
       error.value = null;
       fromCache.value = hit != null;
+      staleFallback.value = false;
       if (hit != null) loading.value = false;
     }
     () async {
@@ -262,6 +278,7 @@ AsyncData<T> useAsyncData<T>(
     refreshing: refreshing.value,
     error: error.value,
     fromCache: fromCache.value,
+    staleFallback: staleFallback.value,
     refetch: () => run(false),
     refresh: () => run(true),
     setData: setData,

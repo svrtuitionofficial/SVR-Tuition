@@ -11,6 +11,7 @@ class TestPaper {
   final TestPaperType testType;
   final String testDate;
   final String? uploadedBy;
+  final int? totalMarks;
   final bool isLocked;
   final String? lockedAt;
   final String? lockedBy;
@@ -28,6 +29,7 @@ class TestPaper {
     this.testType = TestPaperType.tuition,
     required this.testDate,
     this.uploadedBy,
+    this.totalMarks,
     this.isLocked = false,
     this.lockedAt,
     this.lockedBy,
@@ -46,6 +48,7 @@ class TestPaper {
         testType: TestPaperType.parse(j['test_type'] as String?) ?? TestPaperType.tuition,
         testDate: (j['test_date'] as String?) ?? '',
         uploadedBy: j['uploaded_by'] as String?,
+        totalMarks: asInt(j['total_marks']),
         isLocked: (j['is_locked'] as bool?) ?? false,
         lockedAt: j['locked_at'] as String?,
         lockedBy: j['locked_by'] as String?,
@@ -64,6 +67,7 @@ class TestPaper {
         'test_type': testType.name,
         'test_date': testDate,
         'uploaded_by': uploadedBy,
+        if (totalMarks != null) 'total_marks': totalMarks,
         'is_locked': isLocked,
         'locked_at': lockedAt,
         'locked_by': lockedBy,

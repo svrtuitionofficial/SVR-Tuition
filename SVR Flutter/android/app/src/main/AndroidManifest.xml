@@ -7,6 +7,7 @@
     <uses-permission android:name="android.permission.USE_BIOMETRIC"/>
     <uses-permission android:name="android.permission.USE_FINGERPRINT"/>
     <uses-permission android:name="android.permission.CAMERA"/>
+    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
 
     <!-- Remove broad media permissions injected by open_filex so Google Play does not require policy declaration -->
@@ -15,7 +16,7 @@
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" tools:node="remove"/>
 
     <application
-        android:label="SVR Tuition"
+        android:label="@string/app_name"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
         android:allowBackup="false"
@@ -42,22 +43,22 @@
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
-            <!-- svrtuition://student/... role deep links -->
+            <!-- <appAuthScheme>://student/... role deep links -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW"/>
                 <category android:name="android.intent.category.DEFAULT"/>
                 <category android:name="android.intent.category.BROWSABLE"/>
-                <data android:scheme="svrtuition"/>
+                <data android:scheme="${appAuthScheme}"/>
             </intent-filter>
-            <!-- Verified App Link: https://svr-tuition.vercel.app/auth/callback (Google sign-in, password recovery) -->
+            <!-- Verified App Link: https://<appLinkHost>/auth/callback (Google sign-in, password recovery) -->
             <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW"/>
                 <category android:name="android.intent.category.DEFAULT"/>
                 <category android:name="android.intent.category.BROWSABLE"/>
-                <data android:scheme="https" android:host="svr-tuition.vercel.app" android:pathPrefix="/auth/callback"/>
+                <data android:scheme="https" android:host="${appLinkHost}" android:pathPrefix="/auth/callback"/>
             </intent-filter>
         </activity>
-        <!-- flutter_web_auth_2: svrtuition://auth/callback?code=... returns to the in-app OAuth flow -->
+        <!-- flutter_web_auth_2: <appAuthScheme>://auth/callback?code=... returns to the in-app OAuth flow -->
         <activity
             android:name="com.linusu.flutter_web_auth_2.CallbackActivity"
             android:exported="true">
@@ -65,7 +66,7 @@
                 <action android:name="android.intent.action.VIEW"/>
                 <category android:name="android.intent.category.DEFAULT"/>
                 <category android:name="android.intent.category.BROWSABLE"/>
-                <data android:scheme="svrtuition" android:host="auth" android:path="/callback"/>
+                <data android:scheme="${appAuthScheme}" android:host="auth" android:path="/callback"/>
             </intent-filter>
         </activity>
         <!-- "SVR Today" home-screen widget (data written by lib/lib/home_widget_sync.dart via home_widget). -->

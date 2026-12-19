@@ -23,7 +23,7 @@ android {
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
-        isCoreLibraryDesugaringEnabled = true
+        isCoreLibraryDesugarEnabled = true
         sourceCompatibility = JavaVersion.VERSION_21
         targetCompatibility = JavaVersion.VERSION_21
     }
@@ -60,6 +60,41 @@ android {
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
+
+    flavorDimensions += "env"
+    productFlavors {
+        create("prod") {
+            dimension = "env"
+            resValue("string", "app_name", "SVR Tuition")
+            manifestPlaceholders["appAuthScheme"] = "svrtuition"
+            manifestPlaceholders["appLinkHost"] = "svr-tuition.vercel.app"
+        }
+        create("staging") {
+            dimension = "env"
+            applicationIdSuffix = ".staging"
+            versionNameSuffix = "-staging"
+            resValue("string", "app_name", "SVR Tuition (Staging)")
+            manifestPlaceholders["appAuthScheme"] = "svrtuition-staging"
+            manifestPlaceholders["appLinkHost"] = resolveStagingApiHost()
+        }
+    }
+}
+
+fun parseDartDefines(): Map<String, String> =
+    providers.gradleProperty("dart-defines").orNull.orEmpty()
+        .split(",").filter { it.isNotEmpty() }.associate {
+            val entry = String(Base64.getDecoder().decode(it), Charsets.UTF_8)
+            entry.substringBefore("=") to entry.substringAfter("=", "")
+        }
+
+fun resolveStagingApiHost(): String {
+    val raw = parseDartDefines()["API_URL"].orEmpty().trim()
+    val host = runCatching { java.net.URI(raw).host }.getOrNull()?.lowercase().orEmpty()
+    return if (host.isNotBlank() && host != "svr-tuition.vercel.app" && host != "www.svr-tuition.vercel.app") {
+        host
+    } else {
+        "staging.invalid"
+    }
 }
 
 flutter {
@@ -67,20 +102,16 @@ flutter {
 }
 
 dependencies {
-    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
+    coreLibraryDesugar("com.android.tools:desugar_jdk_libs:2.1.5")
 }
 
-tasks.matching { it.name == "preReleaseBuild" }.configureEach {
+tasks.matching { it.name == "preProdReleaseBuild" }.configureEach {
     doFirst {
         val signing = android.signingConfigs.getByName("release")
         check(signing.storeFile?.isFile == true) {
             "Release requires android/key.properties with all four signing fields and an existing upload keystore."
         }
-        val config = providers.gradleProperty("dart-defines").orNull.orEmpty()
-            .split(",").filter { it.isNotEmpty() }.associate {
-                val entry = String(Base64.getDecoder().decode(it), Charsets.UTF_8)
-                entry.substringBefore("=") to entry.substringAfter("=", "")
-            }
+        val config = parseDartDefines()
         val project = "vgdlqzytxbgphqfkqfyl"
         check(config["SUPABASE_URL"] == "https://$project.supabase.co" &&
               config["API_URL"]?.removeSuffix("/") == "https://svr-tuition.vercel.app") {
@@ -102,5 +133,35 @@ tasks.matching { it.name == "preReleaseBuild" }.configureEach {
             val info = (it as Map<*, *>)["client_info"] as Map<*, *>
             (info["android_client_info"] as? Map<*, *>)?.get("package_name") == "com.svrtuition.app"
         }) { "Firebase client must match com.svrtuition.app." }
+    }
+}
+
+tasks.matching { it.name.startsWith("preStaging") && it.name.endsWith("Build") }.configureEach {
+    doFirst {
+        val config = parseDartDefines()
+        check(config["APP_ENV"]?.trim()?.lowercase() == "staging") {
+            "Staging Android builds require APP_ENV=staging via --dart-define-from-file=env.staging.json."
+        }
+        val supabaseUrl = config["SUPABASE_URL"].orEmpty().trim()
+        val apiUrl = config["API_URL"].orEmpty().trim()
+        val anonKey = config["SUPABASE_ANON_KEY"].orEmpty().trim()
+        check(supabaseUrl.startsWith("http") && !supabaseUrl.contains("vgdlqzytxbgphqfkqfyl") && !supabaseUrl.contains("YOUR-STAGING-PROJECT-REF")) {
+            "Staging build requires a non-production, non-placeholder SUPABASE_URL."
+        }
+        check(anonKey.length > 20 && !anonKey.startsWith("your_")) {
+            "Staging build requires a valid staging SUPABASE_ANON_KEY."
+        }
+        check(apiUrl.startsWith("http") && !apiUrl.contains("svr-tuition.vercel.app")) {
+            "Staging build requires a non-production API_URL."
+        }
+        val stagingGoogleServices = file("src/staging/google-services.json")
+        check(stagingGoogleServices.isFile) {
+            "Staging Android builds require android/app/src/staging/google-services.json configured for com.svrtuition.app.staging."
+        }
+        val firebase = JsonSlurper().parse(stagingGoogleServices) as Map<*, *>
+        check((firebase["client"] as List<*>).any {
+            val info = (it as Map<*, *>)["client_info"] as Map<*, *>
+            (info["android_client_info"] as? Map<*, *>)?.get("package_name") == "com.svrtuition.app.staging"
+        }) { "Staging google-services.json must match com.svrtuition.app.staging." }
     }
 }

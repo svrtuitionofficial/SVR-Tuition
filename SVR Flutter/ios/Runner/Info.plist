@@ -30,6 +30,8 @@
 	<string>Allow SVR Tuition to access photos to upload homework and answer sheets.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Allow SVR Tuition to use the camera to scan homework and answer sheets.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Allow SVR Tuition to use the microphone to record voice notes in Chat and Doubt Desk.</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>UIBackgroundModes</key>

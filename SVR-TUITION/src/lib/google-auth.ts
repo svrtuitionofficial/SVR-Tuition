@@ -1,7 +1,9 @@
 import { google } from 'googleapis'
 import { getConfiguredSpreadsheetId } from './google-config'
+import { isStaging, isStagingGoogleSyncEnabled, StagingConfigurationError } from '@/lib/staging-guard'
 
 export function hasGoogleServiceAccountConfig(): boolean {
+  if (isStaging() && !isStagingGoogleSyncEnabled()) return false
   return !!(
     process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL &&
     process.env.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY
@@ -9,6 +11,12 @@ export function hasGoogleServiceAccountConfig(): boolean {
 }
 
 export function getGoogleAuth(scopes: string[]) {
+  if (isStaging() && !isStagingGoogleSyncEnabled()) {
+    throw new StagingConfigurationError([
+      'Google Drive/Sheets calls are disabled in staging unless STAGING_ALLOW_GOOGLE_SYNC=true with isolated staging IDs',
+    ])
+  }
+
   const email = process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL
   const key = (process.env.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY || '').replace(/\\n/g, '\n')
 
@@ -24,6 +32,7 @@ export function getGoogleAuth(scopes: string[]) {
 }
 
 export function hasGoogleDriveOAuthConfig(): boolean {
+  if (isStaging() && !isStagingGoogleSyncEnabled()) return false
   return !!(
     process.env.GOOGLE_DRIVE_OAUTH_CLIENT_ID &&
     process.env.GOOGLE_DRIVE_OAUTH_CLIENT_SECRET &&
@@ -32,6 +41,12 @@ export function hasGoogleDriveOAuthConfig(): boolean {
 }
 
 function getGoogleDriveOAuthAuth(scopes: string[]) {
+  if (isStaging() && !isStagingGoogleSyncEnabled()) {
+    throw new StagingConfigurationError([
+      'Google Drive OAuth calls are disabled in staging unless STAGING_ALLOW_GOOGLE_SYNC=true',
+    ])
+  }
+
   const clientId = process.env.GOOGLE_DRIVE_OAUTH_CLIENT_ID
   const clientSecret = process.env.GOOGLE_DRIVE_OAUTH_CLIENT_SECRET
   const refreshToken = process.env.GOOGLE_DRIVE_OAUTH_REFRESH_TOKEN
@@ -66,6 +81,7 @@ export function getGoogleDriveAuth(scopes: string[]) {
 }
 
 export function isGoogleConfigured(): boolean {
+  if (isStaging() && !isStagingGoogleSyncEnabled()) return false
   const spreadsheetId = getConfiguredSpreadsheetId()
 
   return !!(
@@ -76,5 +92,6 @@ export function isGoogleConfigured(): boolean {
 }
 
 export function isDriveConfigured(): boolean {
+  if (isStaging() && !isStagingGoogleSyncEnabled()) return false
   return hasGoogleDriveOAuthConfig() || hasGoogleServiceAccountConfig()
 }

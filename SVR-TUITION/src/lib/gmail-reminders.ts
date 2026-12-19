@@ -1,4 +1,5 @@
 import nodemailer from 'nodemailer'
+import { isStagingEmailBlocked } from '@/lib/staging-guard'
 
 interface PaymentReminderEmailInput {
   to: string
@@ -36,10 +37,15 @@ function getMailerPassword(): string {
 }
 
 export function isPaymentReminderMailerConfigured(): boolean {
+  if (isStagingEmailBlocked()) return false
   return Boolean(getMailerUser() && getMailerPassword())
 }
 
 function getTransporter(): nodemailer.Transporter {
+  if (isStagingEmailBlocked()) {
+    throw new Error('Outbound email is blocked in staging sandbox')
+  }
+
   if (cachedTransporter) {
     return cachedTransporter
   }
@@ -63,6 +69,10 @@ function getTransporter(): nodemailer.Transporter {
 }
 
 export async function sendPaymentReminderEmail(input: PaymentReminderEmailInput): Promise<void> {
+  if (isStagingEmailBlocked()) {
+    console.info(`[STAGING SANDBOX] Blocked payment reminder email for ${input.studentName}`)
+    return
+  }
   const transporter = getTransporter()
   const from = getMailerUser()
 
@@ -163,6 +173,10 @@ const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', 
 
 /** Plain notice (announcements, late-arrival alerts) from the same Gmail account; the body is escaped. */
 export async function sendNoticeEmail(input: { to: string; subject: string; text: string; appUrl?: string | null }): Promise<void> {
+  if (isStagingEmailBlocked()) {
+    console.info(`[STAGING SANDBOX] Blocked notice email (${input.subject.slice(0, 80)})`)
+    return
+  }
   const from = getMailerUser()
   const paragraphs = input.text.split(/\n{2,}/).map((p) => `<p>${escapeHtml(p).replace(/\n/g, '<br />')}</p>`).join('')
   const button = input.appUrl

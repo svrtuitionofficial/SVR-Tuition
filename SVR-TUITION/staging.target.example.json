@@ -1,0 +1,24 @@
+{
+  "vercelProjectName": "svr-tuition-staging",
+  "vercelProjectId": "prj_REPLACE_WITH_DEDICATED_UNLINKED_STAGING_PROJECT_ID",
+  "vercelOrgId": "REPLACE_WITH_STAGING_ORG_OR_TEAM_ID",
+  "forbiddenVercelProjectIds": [
+    "prj_REPLACE_WITH_PROD_APP_PROJECT_ID",
+    "prj_REPLACE_WITH_SECONDARY_LINKED_PROJECT_ID"
+  ],
+  "forbiddenVercelProjectNames": [
+    "svr-tuition-app",
+    "svr-tuition"
+  ],
+  "expectedSupabaseRef": "REPLACE_WITH_SVR_STAGING_SUPABASE_REF",
+  "forbiddenSupabaseRefs": [
+    "vgdlqzytxbgphqfkqfyl"
+  ],
+  "expectedAppUrl": "https://svr-tuition-staging.vercel.app",
+  "forbiddenAppHosts": [
+    "svr-tuition.vercel.app",
+    "www.svr-tuition.vercel.app"
+  ],
+  "requireUnlinkedGitRepo": true,
+  "requireEmptyCrons": true
+}

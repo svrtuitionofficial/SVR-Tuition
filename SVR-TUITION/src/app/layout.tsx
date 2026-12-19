@@ -1,8 +1,10 @@
 import { publicAppUrl } from '@/lib/app-url'
+import { isStaging } from '@/lib/staging-guard'
 import type { Metadata, Viewport } from "next";
 import "./globals.css";
 import { PwaInstallPrompt } from "@/components/ui/pwa-install-prompt";
 import { ClientMetrics } from "@/components/ui/ClientMetrics";
+import { StagingBanner } from "@/components/ui/StagingBanner";
 import { Toaster } from "sonner";
 import { MotionProvider } from "@/lib/motion";
 
@@ -21,10 +23,12 @@ const supabaseOrigin = (() => {
   }
 })();
 
+const stagingEnv = isStaging()
+
 export const metadata: Metadata = {
   title: {
-    default: "SVR Tuition - Excellence in Education",
-    template: "%s | SVR Tuition",
+    default: stagingEnv ? "[STAGING] SVR Tuition - Excellence in Education" : "SVR Tuition - Excellence in Education",
+    template: stagingEnv ? "[STAGING] %s | SVR Tuition" : "%s | SVR Tuition",
   },
   description: "Premium tuition management platform for students, tutors, parents, and administrators. Track attendance, grades, payments, and more.",
   keywords: ["tuition", "education", "learning", "students", "tutors", "attendance", "grades", "online classes", "coaching"],
@@ -49,17 +53,26 @@ export const metadata: Metadata = {
     title: "SVR Tuition - Excellence in Education",
     description: "Premium tuition management platform for students, tutors, parents, and administrators.",
   },
-  robots: {
-    index: true,
-    follow: true,
-    googleBot: {
-      index: true,
-      follow: true,
-      "max-video-preview": -1,
-      "max-image-preview": "large",
-      "max-snippet": -1,
-    },
-  },
+  robots: stagingEnv
+    ? {
+        index: false,
+        follow: false,
+        googleBot: {
+          index: false,
+          follow: false,
+        },
+      }
+    : {
+        index: true,
+        follow: true,
+        googleBot: {
+          index: true,
+          follow: true,
+          "max-video-preview": -1,
+          "max-image-preview": "large",
+          "max-snippet": -1,
+        },
+      },
   manifest: "/manifest.json",
   icons: {
     icon: [
@@ -137,6 +150,7 @@ export default function RootLayout({
         >
           <MotionProvider>
             <DownloadProvider>
+              <StagingBanner />
               <ClientMetrics />
               {children}
               <Toaster position="top-center" richColors />

@@ -5,6 +5,8 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../auth/auth_provider.dart';
 import '../../auth/roles.dart';
+import '../../components/chat/chat_message.dart' show isAudioAttachment;
+import '../../components/chat/voice_note_widgets.dart';
 import '../../components/doubts/batch_faq.dart';
 import '../../core/api.dart';
 import '../../core/supabase.dart';
@@ -13,7 +15,7 @@ import '../../lib/date_utils.dart';
 import '../../lib/file_validation.dart';
 import '../../lib/files.dart';
 import '../../lib/upload.dart';
-import '../../models/models.dart';
+import '../../models/models.dart' hide FileEntityType;
 import '../../shell/role_shell.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
@@ -208,10 +210,12 @@ class DoubtThreadScreen extends HookConsumerWidget {
     final accent = isDark ? Palette.teal[500]! : Palette.teal[600]!;
     final subjectLine = [doubt.subject, doubt.chapter].where((s) => s != null && s.isNotEmpty).join(' · ');
 
-    Widget attachmentButton(String url, String? name, String fallback) => Align(
-          alignment: Alignment.centerLeft,
-          child: AppButton(title: name ?? fallback, size: ButtonSize.sm, variant: ButtonVariant.outline, onPressed: () => open(url), icon: Icon(LucideIcons.paperclip, size: 14, color: c.foreground)),
-        );
+    Widget attachmentButton(String url, String? name, String fallback) => isAudioAttachment(name, url)
+        ? VoiceNotePlayer(url: url, name: name ?? fallback)
+        : Align(
+            alignment: Alignment.centerLeft,
+            child: AppButton(title: name ?? fallback, size: ButtonSize.sm, variant: ButtonVariant.outline, onPressed: () => open(url), icon: Icon(LucideIcons.paperclip, size: 14, color: c.foreground)),
+          );
 
     return Scaffold(
       appBar: appBar,
@@ -308,16 +312,35 @@ class DoubtThreadScreen extends HookConsumerWidget {
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     spacing: Spacing.sm,
                     children: [
-                      AppButton(
-                        title: 'Attach',
-                        size: ButtonSize.sm,
-                        variant: ButtonVariant.outline,
-                        disabled: sending.value,
-                        onPressed: () async {
-                          final f = await pickAttachment(context, allowDocuments: true, documentExtensions: const ['pdf']);
-                          if (f != null) file.value = f;
-                        },
-                        icon: Icon(LucideIcons.paperclip, size: 14, color: c.foreground),
+                      Wrap(
+                        spacing: Spacing.sm,
+                        runSpacing: Spacing.xs,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          AppButton(
+                            title: 'Attach',
+                            size: ButtonSize.sm,
+                            variant: ButtonVariant.outline,
+                            disabled: sending.value,
+                            onPressed: () async {
+                              final f = await pickAttachment(context, allowDocuments: true, documentExtensions: const ['pdf']);
+                              if (f != null) file.value = f;
+                            },
+                            icon: Icon(LucideIcons.paperclip, size: 14, color: c.foreground),
+                          ),
+                          VoiceNoteRecorderButton(
+                            compact: false,
+                            enabled: !sending.value,
+                            onRecorded: (recorded) {
+                              final v = validateFile(recorded, FileEntityType.chatAttachment);
+                              if (!v.valid) {
+                                toast.error(v.error ?? 'Voice note could not be attached');
+                                return;
+                              }
+                              file.value = recorded;
+                            },
+                          ),
+                        ],
                       ),
                       AppButton(
                         title: sending.value ? 'Sending…' : 'Send',

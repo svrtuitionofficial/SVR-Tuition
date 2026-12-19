@@ -1,4 +1,7 @@
+import 'package:flutter/foundation.dart';
 import 'package:url_launcher/url_launcher.dart';
+
+import '../core/env.dart';
 
 /// Normalise an Indian mobile number to E.164 digits (no plus). Returns null if unusable.
 String? toWhatsAppNumber(String? raw) {
@@ -10,7 +13,12 @@ String? toWhatsAppNumber(String? raw) {
 }
 
 /// Open WhatsApp chat with a prefilled message. Falls back to wa.me in the browser.
+/// Sandboxed in staging unless STAGING_ALLOW_REAL_WHATSAPP=true.
 Future<bool> openWhatsApp(String? phone, String text) async {
+  if (Env.isWhatsAppSandboxed) {
+    debugPrint('[STAGING SANDBOX] Blocked outbound WhatsApp launch');
+    return false;
+  }
   final num = toWhatsAppNumber(phone);
   if (num == null) return false;
   final q = Uri.encodeComponent(text);

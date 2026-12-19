@@ -14,18 +14,20 @@ import 'dart:ui' show Color;
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:http/http.dart' as http;
 import 'package:uuid/uuid.dart';
 
 import '../core/api.dart';
+import '../core/env.dart';
 import '../core/storage.dart';
 import 'monitoring.dart';
 
 const expoPushEndpoint = 'https://exp.host/--/api/v2/push/send';
 const _expoTokenExchange = 'https://exp.host/--/api/v2/push/getExpoPushToken';
-const _appId = 'com.svrtuition.app';
-const _easProjectId = 'cea35bea-f41e-488f-8bb4-07434bb6c21f';
+String get _appId => Env.androidPackageName;
+String get _easProjectId => Env.easProjectId;
 const _kDeviceId = 'svr:device-id';
 
 const _channel = AndroidNotificationChannel(
@@ -73,6 +75,7 @@ Future<bool> _ensureFirebase() async {
 }
 
 Future<PushStatus> getPermissionStatus() async {
+  if (Env.isPushSandboxed) return PushStatus.unsupported;
   if (!await _physicalDevice()) return PushStatus.unsupported;
   if (!await _ensureFirebase()) return PushStatus.unsupported;
   try {
@@ -129,6 +132,7 @@ Future<({String type, String token})?> _nativeToken() async {
 
 /// Exchange the native token for an ExponentPushToken via Expo's push service.
 Future<String?> _exchangeForExpoToken(String type, String deviceToken) async {
+  if (Env.isPushSandboxed || _easProjectId.isEmpty) return null;
   final res = await http
       .post(
         Uri.parse(_expoTokenExchange),
@@ -151,8 +155,9 @@ Future<String?> _exchangeForExpoToken(String type, String deviceToken) async {
   return null;
 }
 
-/// Ask permission + fetch the Expo push token. Returns null when unavailable.
+/// Ask permission + fetch the Expo push token. Returns null when unavailable or sandboxed in staging.
 Future<String?> subscribeToPush() async {
+  if (Env.isPushSandboxed) return null;
   if (!await _physicalDevice()) return null;
   if (!await _ensureFirebase()) return null;
   await _ensureAndroidChannel();
@@ -310,6 +315,10 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
 /// Call once at app start. Never requests permission (PushPrompt does that lazily via [subscribeToPush]).
 Future<void> initPush({void Function(String url)? onOpened}) async {
   if (onOpened != null) _opened.stream.listen(onOpened);
+  if (Env.isPushSandboxed) {
+    debugPrint('[STAGING SANDBOX] Push registration disabled in staging sandbox');
+    return;
+  }
   if (!await _ensureFirebase()) return;
   try {
     FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);

@@ -3,6 +3,7 @@ import { updateSession } from '@/lib/supabase/middleware'
 import { checkApiRateLimit, getClientIdentifier, ratelimit, tooManyRequests } from '@/lib/rate-limit'
 import { canRoleAccessPath, getDashboardPathForRole } from '@/lib/role-permissions'
 import { adminCanOpen, parseAdminSections, type AdminSection } from '@/lib/admin-scope'
+import { assertStagingServerConfig, shouldEnforceFailClosedConfig } from '@/lib/staging-guard'
 
 // Routes that need stricter rate limiting
 const strictRateLimitRoutes = [
@@ -87,6 +88,21 @@ function buildUnavailableResponse(request: NextRequest, pathname: string) {
 
 export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl
+  if (shouldEnforceFailClosedConfig()) {
+    const stagingCheck = assertStagingServerConfig()
+    if (!stagingCheck.ok) {
+      if (pathname.startsWith('/api/')) {
+        return NextResponse.json(
+          { error: 'staging_misconfigured', details: stagingCheck.errors },
+          { status: 503, headers: { 'Cache-Control': 'no-store' } }
+        )
+      }
+      return new NextResponse(
+        `Staging configuration error (fail-closed):\n${stagingCheck.errors.join('\n')}`,
+        { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' } }
+      )
+    }
+  }
   const publicRoutes = [
     '/',
     '/login',
@@ -107,6 +123,7 @@ export async function proxy(request: NextRequest) {
     // v4 public pages: admission enquiry form, toppers board, certificate verification.
     '/enquire',
     '/toppers',
+    '/share-target',
   ]
   const isAuthFlowRoute = pathname.startsWith('/auth/')
   const isPublicRoute = publicRoutes.some(route => matchesRoute(pathname, route)) || isAuthFlowRoute || pathname.startsWith('/verify/')

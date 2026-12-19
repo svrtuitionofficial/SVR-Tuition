@@ -1,6 +1,6 @@
 -- Review against deployed function before staging. Requires the v4 schema.
 begin;
-create table public.fee_submission_receipts (
+create table if not exists public.fee_submission_receipts (
   fingerprint bytea primary key,
   payment_ids uuid[] not null,
   created_at timestamptz not null default now()

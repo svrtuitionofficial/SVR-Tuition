@@ -228,6 +228,7 @@ class StudentAttendanceScreen extends HookConsumerWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       spacing: Spacing.md,
       children: [
+        if (res.staleFallback) CachedDataBanner(onRetry: res.refresh),
         Reveal(
           child: Container(
             padding: const EdgeInsets.all(Spacing.xl),

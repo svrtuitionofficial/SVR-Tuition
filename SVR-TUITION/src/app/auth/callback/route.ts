@@ -1,5 +1,6 @@
 import { createClient } from '@/lib/supabase/server'
 import { getDashboardPathForRole, canRoleAccessPath } from '@/lib/role-permissions'
+import { isStaging } from '@/lib/staging-guard'
 import { NextResponse } from 'next/server'
 
 function isProfileComplete(profile: any): boolean {
@@ -35,7 +36,8 @@ export async function GET(request: Request) {
 
   // If OAuth was initiated by the native Android APK, hand control back via custom deep link
   if (source === 'android' && code) {
-    const appRedirectUrl = `svrtuition://auth/callback?code=${encodeURIComponent(code)}${next ? `&next=${encodeURIComponent(next)}` : ''}`
+    const scheme = isStaging() ? 'svrtuition-staging' : 'svrtuition'
+    const appRedirectUrl = `${scheme}://auth/callback?code=${encodeURIComponent(code)}${next ? `&next=${encodeURIComponent(next)}` : ''}`
     return new Response(
       `<!DOCTYPE html>
 <html>

@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { m, AnimatePresence } from '@/lib/motion'
+import { isStagingWhatsAppBlocked } from '@/lib/staging-guard'
 import {
   Award,
   TrendingUp,
@@ -361,6 +362,10 @@ export default function StudentResultsPage() {
       if (e instanceof Error && e.name === 'AbortError') return
     }
     // WhatsApp fallback when the Web Share API is unavailable (desktop browsers).
+    if (isStagingWhatsAppBlocked()) {
+      console.info('[STAGING SANDBOX] Blocked WhatsApp result share')
+      return
+    }
     window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank', 'noopener,noreferrer')
   }
 

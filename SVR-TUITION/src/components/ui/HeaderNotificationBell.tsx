@@ -7,6 +7,7 @@ import { Bell } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { createClient } from '@/lib/supabase/client'
 import { useVibration } from '@/hooks/use-vibration'
+import { syncAppBadge } from '@/lib/pwa-badge'
 
 interface HeaderNotificationBellProps {
   role?: 'admin' | 'tutor' | 'student' | 'parent'
@@ -45,6 +46,7 @@ export function HeaderNotificationBell({
 
       const total = (notifCount || 0) + (msgCount || 0)
       setUnreadCount(total)
+      void syncAppBadge(total)
     } catch (err) {
       console.error('Error fetching unread count:', err)
     }

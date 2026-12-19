@@ -1,5 +1,8 @@
+import { isProductionGoogleResourceId, isStaging, StagingConfigurationError } from '@/lib/staging-guard'
+
 // Defaults requested by SVR Tuition deployment.
 // Environment variables still take priority when present.
+// In staging, production defaults are NEVER returned (fail closed if staging IDs are absent or match prod).
 
 export const DEFAULT_GOOGLE_SHEETS_SPREADSHEET_ID = '1_RCGOfbmk8AAw_Zgr5N12fvEQWQbLGM-1NqOg4JlVZY'
 export const DEFAULT_GOOGLE_DRIVE_ROOT_FOLDER_ID = '1GFTHUjBpVD1Kua-ReIf6yhDmX0n5MtSl'
@@ -20,51 +23,64 @@ export const DEFAULT_MARKSHEETS_FOLDER_ID = '16iOdVjXcbCrykSKQYMsvd9ZPkZi8eTsG'
 export const DEFAULT_PAYMENT_PROOFS_FOLDER_ID = '145jchqwhdcLY0zKcURf0fnHQJP9k3EUL'
 export const DEFAULT_QUESTION_PAPERS_FOLDER_ID = '121nyXd4VHJ_0sYRgaPHo12LAuPs6EMf1'
 
+function resolveGoogleResourceId(envNames: string[], productionDefault: string): string {
+  for (const name of envNames) {
+    const val = process.env[name]?.trim()
+    if (val) {
+      if (isStaging() && isProductionGoogleResourceId(val)) {
+        throw new StagingConfigurationError([`${name} must not reference a production Google Drive/Sheets resource`])
+      }
+      return val
+    }
+  }
+  if (isStaging()) return ''
+  return productionDefault
+}
+
 export function getConfiguredSpreadsheetId(): string {
-  return process.env.GOOGLE_SHEETS_SPREADSHEET_ID || DEFAULT_GOOGLE_SHEETS_SPREADSHEET_ID
+  return resolveGoogleResourceId(['GOOGLE_SHEETS_SPREADSHEET_ID'], DEFAULT_GOOGLE_SHEETS_SPREADSHEET_ID)
 }
 
 export function getConfiguredDriveRootFolderId(): string {
-  return process.env.GOOGLE_DRIVE_ROOT_FOLDER_ID || DEFAULT_GOOGLE_DRIVE_ROOT_FOLDER_ID
+  return resolveGoogleResourceId(['GOOGLE_DRIVE_ROOT_FOLDER_ID'], DEFAULT_GOOGLE_DRIVE_ROOT_FOLDER_ID)
 }
 
 export function getHomeworkDocumentsFolderId(): string {
-  return process.env.GOOGLE_DRIVE_HOMEWORK_FOLDER_ID || DEFAULT_HOMEWORK_DOCUMENTS_FOLDER_ID
+  return resolveGoogleResourceId(['GOOGLE_DRIVE_HOMEWORK_FOLDER_ID'], DEFAULT_HOMEWORK_DOCUMENTS_FOLDER_ID)
 }
 
 export function getHomeworkSubmissionsFolderId(): string {
-  return process.env.GOOGLE_DRIVE_HOMEWORK_SUBMISSIONS_FOLDER_ID || DEFAULT_HOMEWORK_SUBMISSIONS_FOLDER_ID
+  return resolveGoogleResourceId(['GOOGLE_DRIVE_HOMEWORK_SUBMISSIONS_FOLDER_ID'], DEFAULT_HOMEWORK_SUBMISSIONS_FOLDER_ID)
 }
 
 export function getAnswerSubmissionsFolderId(): string {
-  return process.env.GOOGLE_DRIVE_ANSWER_SUBMISSIONS_FOLDER_ID || DEFAULT_ANSWER_SUBMISSIONS_FOLDER_ID
+  return resolveGoogleResourceId(['GOOGLE_DRIVE_ANSWER_SUBMISSIONS_FOLDER_ID'], DEFAULT_ANSWER_SUBMISSIONS_FOLDER_ID)
 }
 
 export function getQuestionPapersFolderId(): string {
-  return process.env.GOOGLE_DRIVE_QUESTION_PAPERS_FOLDER_ID || DEFAULT_QUESTION_PAPERS_FOLDER_ID
+  return resolveGoogleResourceId(['GOOGLE_DRIVE_QUESTION_PAPERS_FOLDER_ID'], DEFAULT_QUESTION_PAPERS_FOLDER_ID)
 }
 
 export function getChatAttachmentsFolderId(): string {
-  return (
-    process.env.GOOGLE_DRIVE_CHAT_FOLDER_ID ||
-    process.env.GOOGLE_DRIVE_CHAT_ATTACHMENTS_FOLDER_ID ||
+  return resolveGoogleResourceId(
+    ['GOOGLE_DRIVE_CHAT_FOLDER_ID', 'GOOGLE_DRIVE_CHAT_ATTACHMENTS_FOLDER_ID'],
     DEFAULT_CHAT_ATTACHMENTS_FOLDER_ID
   )
 }
 
 export function getAvatarsFolderId(): string {
-  return process.env.GOOGLE_DRIVE_AVATARS_FOLDER_ID || DEFAULT_AVATARS_FOLDER_ID
+  return resolveGoogleResourceId(['GOOGLE_DRIVE_AVATARS_FOLDER_ID'], DEFAULT_AVATARS_FOLDER_ID)
 }
 
 export function getMarksheetsFolderId(): string {
-  return process.env.GOOGLE_DRIVE_MARKSHEETS_FOLDER_ID || DEFAULT_MARKSHEETS_FOLDER_ID
+  return resolveGoogleResourceId(['GOOGLE_DRIVE_MARKSHEETS_FOLDER_ID'], DEFAULT_MARKSHEETS_FOLDER_ID)
 }
 
 export function getPaymentProofsFolderId(): string {
-  return process.env.GOOGLE_DRIVE_PAYMENT_PROOFS_FOLDER_ID || DEFAULT_PAYMENT_PROOFS_FOLDER_ID
+  return resolveGoogleResourceId(['GOOGLE_DRIVE_PAYMENT_PROOFS_FOLDER_ID'], DEFAULT_PAYMENT_PROOFS_FOLDER_ID)
 }
 
 export function getTestPapersFolderId(): string {
-  return process.env.GOOGLE_DRIVE_TEST_PAPERS_FOLDER_ID || DEFAULT_TEST_PAPERS_FOLDER_ID
+  return resolveGoogleResourceId(['GOOGLE_DRIVE_TEST_PAPERS_FOLDER_ID'], DEFAULT_TEST_PAPERS_FOLDER_ID)
 }
 

@@ -1,0 +1,104 @@
+name: Staging CI Checks
+
+on:
+  pull_request:
+    branches: [main, staging]
+  push:
+    branches: [staging]
+  workflow_dispatch:
+
+concurrency:
+  group: staging-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pwa-staging:
+    name: PWA Staging Checks & Isolation
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: SVR-TUITION
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: SVR-TUITION/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck
+        run: npx tsc --noEmit
+
+      - name: ESLint
+        run: npm run lint
+
+      - name: Vitest suite (including staging-guard tests)
+        run: npm test
+
+      - name: Verify staging isolation & promotion readiness scripts fail closed on placeholders
+        run: |
+          if node scripts/check-staging-isolation.mjs --env-file .env.staging.example; then
+            echo "::error::Expected check-staging-isolation to fail closed on placeholder template"
+            exit 1
+          fi
+          if node scripts/check-promotion-readiness.mjs --source-sha abc1234 --confirm WRONG; then
+            echo "::error::Expected check-promotion-readiness to fail closed on bad confirmation"
+            exit 1
+          fi
+          if node scripts/check-promotion-readiness.mjs --repo fork/SVR-Tuition --source-sha abc1234 --confirm PROMOTE_TO_PRODUCTION; then
+            echo "::error::Expected check-promotion-readiness to fail closed on non-official repository"
+            exit 1
+          fi
+
+      - name: Verify staging Next.js build with synthetic non-prod config
+        env:
+          APP_ENV: staging
+          NEXT_PUBLIC_APP_ENV: staging
+          NEXT_PUBLIC_SUPABASE_URL: https://ci-staging-synthetic.supabase.co
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: ci-synthetic-staging-anon-key-0123456789
+          SUPABASE_SERVICE_ROLE_KEY: ci-synthetic-staging-service-role-key-0123456789
+          NEXT_PUBLIC_APP_URL: https://ci-staging-synthetic.vercel.app
+          CRON_SECRET: ci-synthetic-staging-cron-secret-012345
+          FILE_ACCESS_SECRET: ci-synthetic-staging-file-secret-012345
+          STAGING_ALLOW_REAL_EMAIL: 'false'
+          STAGING_ALLOW_REAL_PUSH: 'false'
+          STAGING_ALLOW_REAL_WHATSAPP: 'false'
+          NEXT_PUBLIC_STAGING_ALLOW_REAL_WHATSAPP: 'false'
+          STAGING_ALLOW_GOOGLE_SYNC: 'false'
+          STAGING_ALLOW_AI: 'false'
+        run: |
+          npm run check:staging
+          npm run build
+
+  flutter-staging:
+    name: Flutter Staging Checks & Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: SVR Flutter
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install Dart dependencies
+        run: flutter pub get --enforce-lockfile
+
+      - name: Flutter static analysis
+        run: flutter analyze --no-pub
+
+      - name: Flutter unit & widget tests
+        run: flutter test --no-pub
+
+      - name: Verify Flutter staging define validation tests
+        run: |
+          flutter test --no-pub test/staging_env_test.dart \
+            --dart-define=APP_ENV=staging \
+            --dart-define=SUPABASE_URL=https://ci-staging-synthetic.supabase.co \
+            --dart-define=SUPABASE_ANON_KEY=ci-synthetic-staging-anon-key-0123456789 \
+            --dart-define=API_URL=https://ci-staging-synthetic.vercel.app

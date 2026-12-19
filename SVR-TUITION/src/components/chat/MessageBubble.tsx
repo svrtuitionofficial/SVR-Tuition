@@ -4,7 +4,7 @@ import React, { useRef } from 'react'
 import { AlertCircle, Ban, Check, CheckCheck, Clock, CornerUpLeft, Download, Eye, FileText, Info, RefreshCw, Trash2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { UserAvatar } from '@/components/ui/UserAvatar'
-import { chatTime, isImageAttachment, isMessageDeleted, isMessageDelivered, type ChatMessage } from '@/lib/chat-thread'
+import { chatTime, isAudioAttachment, isImageAttachment, isMessageDeleted, isMessageDelivered, type ChatMessage } from '@/lib/chat-thread'
 
 export interface ConversationPeer {
   id: string
@@ -85,6 +85,7 @@ export function MessageBubble({
 }: MessageBubbleProps) {
   const a = ACCENT[accent]
   const isImage = Boolean(m.attachment_url) && isImageAttachment(m.attachment_name, m.attachment_url)
+  const isAudio = Boolean(m.attachment_url) && isAudioAttachment(m.attachment_name, m.attachment_url)
   const deleted = isMessageDeleted(m)
   const delivered = isMessageDelivered(m)
   const hasText = Boolean(m.text && m.text.trim().length > 0)
@@ -133,6 +134,20 @@ export function MessageBubble({
           <Eye className="w-3 h-3" /> View Photo
         </span>
       </button>
+    ) : isAudio ? (
+      <div
+        className={cn(
+          'rounded-xl p-2 mb-1 border min-w-[220px] max-w-[260px] space-y-1',
+          mine ? 'bg-white/15 border-white/25 text-white' : 'bg-slate-50 dark:bg-white/5 border-slate-200/80 dark:border-slate-700/80 text-slate-800 dark:text-slate-200'
+        )}
+      >
+        <p className={cn('text-[10.5px] font-bold truncate', mine ? 'text-white/90' : 'text-slate-600 dark:text-slate-300')}>
+          {m.attachment_name || 'Voice note'}
+        </p>
+        <audio controls preload="none" src={m.attachment_url} className="w-full h-8">
+          Your browser does not support audio playback.
+        </audio>
+      </div>
     ) : (
       <div
         className={cn(

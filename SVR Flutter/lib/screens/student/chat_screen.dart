@@ -12,6 +12,7 @@ import '../../core/api.dart';
 import '../../core/supabase.dart';
 import '../../lib/device_profile.dart';
 import '../../lib/offline_queue.dart';
+import '../../lib/file_validation.dart' show PickedFile;
 import '../../lib/upload.dart';
 import '../../navigation/role_nav.dart';
 import '../../lib/chat_presence.dart';
@@ -205,14 +206,12 @@ class StudentChatScreen extends HookConsumerWidget {
     }
 
     final uploading = useState(false);
-    Future<void> pickFile() async {
+    Future<void> sendFile(PickedFile file) async {
       final restricted = chatRestriction(profile);
       if (restricted != null) {
         toast.error(restricted);
         return;
       }
-      final file = await pickAttachment(context, documentExtensions: const ['pdf', 'doc', 'docx', 'jpg', 'jpeg', 'png', 'webp']);
-      if (file == null) return;
       if ((file.size ?? 0) > 15 * 1024 * 1024) {
         toast.error('File size exceeds 15MB');
         return;
@@ -231,6 +230,17 @@ class StudentChatScreen extends HookConsumerWidget {
           uploading.value = false;
         }
       }
+    }
+
+    Future<void> pickFile() async {
+      final restricted = chatRestriction(profile);
+      if (restricted != null) {
+        toast.error(restricted);
+        return;
+      }
+      final file = await pickAttachment(context, documentExtensions: const ['pdf', 'doc', 'docx', 'jpg', 'jpeg', 'png', 'webp']);
+      if (file == null) return;
+      await sendFile(file);
     }
 
     return PopScope(
@@ -258,6 +268,7 @@ class StudentChatScreen extends HookConsumerWidget {
           emptyCopy: const EmptyCopy(title: 'Start a conversation', subtitle: 'Ask questions about homework, test prep, or class schedules.'),
           onSendText: (text) => send(text: text),
           onPickAttachment: pickFile,
+          onSendVoiceNote: sendFile,
           onRetry: (m) => send(text: m.text, attachmentUrl: m.attachmentUrl, attachmentName: m.attachmentName, existingId: m.id),
           onDiscard: (m) => thread.messages = thread.messages.where((x) => x.id != m.id).toList(),
           onRefresh: thread.reload,

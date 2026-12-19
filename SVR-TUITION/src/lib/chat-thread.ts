@@ -86,11 +86,18 @@ export function isMessageDelivered(m: Pick<ChatMessage, 'delivered_at' | 'is_rea
 }
 
 const IMAGE_RE = /\.(png|jpe?g|webp|gif|svg)$/i
+const AUDIO_RE = /\.(webm|m4a|ogg|mp3|wav)$/i
 
 export function isImageAttachment(name: string | null | undefined, url: string | null | undefined): boolean {
   const target = ((name && name.length > 0 ? name : url) || '').split('?')[0].toLowerCase()
   if (!target) return false
   return IMAGE_RE.test(target)
+}
+
+export function isAudioAttachment(name: string | null | undefined, url: string | null | undefined): boolean {
+  const target = ((name && name.length > 0 ? name : url) || '').split('?')[0].toLowerCase()
+  if (!target) return false
+  return AUDIO_RE.test(target)
 }
 
 function sameDay(a: Date, b: Date): boolean {

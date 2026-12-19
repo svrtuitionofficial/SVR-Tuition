@@ -122,10 +122,16 @@ class ConversationPeer {
 }
 
 final _imageRe = RegExp(r'\.(png|jpe?g|webp|gif|svg)$', caseSensitive: false);
+final _audioRe = RegExp(r'\.(webm|m4a|ogg|mp3|wav)$', caseSensitive: false);
 
 bool isImageAttachment(String? name, String? url) {
   final target = ((name != null && name.isNotEmpty) ? name : (url ?? '')).split('?')[0].toLowerCase();
   return _imageRe.hasMatch(target);
+}
+
+bool isAudioAttachment(String? name, String? url) {
+  final target = ((name != null && name.isNotEmpty) ? name : (url ?? '')).split('?')[0].toLowerCase();
+  return _audioRe.hasMatch(target);
 }
 
 bool _sameDay(DateTime a, DateTime b) => a.year == b.year && a.month == b.month && a.day == b.day;

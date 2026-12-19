@@ -2,14 +2,18 @@ import nodemailer from 'nodemailer'
 import { buildReportCardPdf } from './pdf'
 import { loadReportCardData, type Db, type ReportCardData } from './data'
 import { dedupeRecipients, isDailyLimitError, isDeliverableEmail } from '@/lib/gmail-reminders'
+import { isStagingEmailBlocked } from '@/lib/staging-guard'
 
 /** Same Gmail SMTP account as the fee reminders (src/lib/gmail-reminders.ts). */
 const mailUser = () => process.env.GMAIL_USER || ''
 const mailPass = () => process.env.GMAIL_APP_PASSWORD || ''
-export const isReportCardMailerConfigured = () => Boolean(mailUser() && mailPass())
+export const isReportCardMailerConfigured = () => !isStagingEmailBlocked() && Boolean(mailUser() && mailPass())
 
 let transporter: nodemailer.Transporter | null = null
 function getTransporter() {
+  if (isStagingEmailBlocked()) {
+    throw new Error('Outbound report card email is blocked in staging sandbox')
+  }
   transporter ??= nodemailer.createTransport({ service: 'gmail', auth: { user: mailUser(), pass: mailPass() } })
   return transporter
 }
@@ -45,6 +49,10 @@ export function reportCardFileName(d: Pick<ReportCardData, 'studentName' | 'mont
 }
 
 export async function sendReportCardEmail(to: string[], d: ReportCardData, pdf: Uint8Array): Promise<void> {
+  if (isStagingEmailBlocked()) {
+    console.info(`[STAGING SANDBOX] Blocked report card email for ${d.studentName} (${d.monthLabel})`)
+    return
+  }
   const from = mailUser()
   const text = [
     'Dear Parent / Student,',

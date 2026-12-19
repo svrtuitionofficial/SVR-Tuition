@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { usePathname } from 'next/navigation'
 import { Download, Smartphone, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { isStaging } from '@/lib/staging-guard'
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>
@@ -137,7 +138,8 @@ export function PwaInstallPrompt() {
     }
 
     if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {
+      const swUrl = isStaging() ? '/sw.js?env=staging' : '/sw.js'
+      navigator.serviceWorker.register(swUrl, { scope: '/' }).catch(() => {
         // SW registration handled gracefully
       })
     }

@@ -11,6 +11,7 @@ import webpush from 'web-push'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { categoryFor, shouldPush } from '@/lib/notification-prefs'
 import { runPool, withBackoff } from '@/lib/cron'
+import { isStagingPushBlocked } from '@/lib/staging-guard'
 
 // Configure VAPID details
 const VAPID_PUBLIC_KEY = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY || ''
@@ -126,6 +127,9 @@ type ExpoTicket = { status?: string; message?: string; details?: { error?: strin
 
 /** One Expo request for up to 100 messages; tickets come back in request order. Retries 429/5xx. */
 async function sendExpoBatch(messages: ExpoMessage[]): Promise<Outcome[]> {
+  if (isStagingPushBlocked()) {
+    return messages.map(() => ({ success: false, error: 'Suppressed in staging sandbox' }))
+  }
   try {
     const tickets = await withBackoff(
       async () => {
@@ -160,6 +164,7 @@ const webPushRetryable = (e: unknown) => {
 }
 
 async function sendWebPush(sub: Sub, payload: PushPayload): Promise<Outcome> {
+  if (isStagingPushBlocked()) return { success: false, error: 'Suppressed in staging sandbox' }
   if (!ensureVapidConfigured()) return { success: false, error: 'VAPID not configured' }
   try {
     await withBackoff(
@@ -203,6 +208,10 @@ async function loadSubscriptions(adminClient: Db, userIds: string[]): Promise<Ma
 
 async function deliverMany(messages: Array<{ userId: string; payload: PushPayload }>): Promise<PushResult[]> {
   if (messages.length === 0) return []
+  if (isStagingPushBlocked()) {
+    console.info(`[STAGING SANDBOX] Suppressed outbound push batch (${messages.length} recipient(s))`)
+    return messages.map(({ userId }) => ({ userId, success: false, suppressed: true, error: 'Suppressed in staging sandbox' }))
+  }
   const adminClient = createAdminClient() as Db
   if (!adminClient) return messages.map(({ userId }) => ({ userId, success: false, error: 'Admin client unavailable' }))
 
@@ -290,6 +299,10 @@ function pushCategory(payload: PushPayload) {
  */
 export async function sendPushBatch(messages: Array<{ userId: string; payload: PushPayload }>): Promise<PushResult[]> {
   if (messages.length === 0) return []
+  if (isStagingPushBlocked()) {
+    console.info(`[STAGING SANDBOX] Suppressed outbound push batch (${messages.length} recipient(s))`)
+    return messages.map(({ userId }) => ({ userId, success: false, suppressed: true, error: 'Suppressed in staging sandbox' }))
+  }
   const needPrefs = messages.some((m) => pushCategory(m.payload) !== 'critical')
   const prefs = needPrefs ? await loadPrefs([...new Set(messages.map((m) => m.userId))]) : null
   const now = new Date()

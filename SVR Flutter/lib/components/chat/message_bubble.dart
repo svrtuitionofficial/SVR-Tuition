@@ -16,6 +16,7 @@ import '../../lib/images.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
 import 'chat_message.dart';
+import 'voice_note_widgets.dart';
 
 const kChatAccent = Color(0xff5B4DF0);
 const _white75 = Color.fromRGBO(255, 255, 255, 0.75);
@@ -211,7 +212,14 @@ class MessageBubble extends ConsumerWidget {
     final bubbleText = TextStyle(fontSize: 13.5, height: 19 / 13.5, fontWeight: FontWeight.w400, color: mine ? Palette.white : c.foreground);
 
     final hasText = (m.text ?? '').trim().isNotEmpty;
-    final attachment = m.attachmentUrl == null ? null : (isImage ? _imagePreview(context, c, isDark) : _fileCard(c, isDark));
+    final isAudio = m.attachmentUrl != null && isAudioAttachment(m.attachmentName, m.attachmentUrl);
+    final attachment = m.attachmentUrl == null
+        ? null
+        : isImage
+            ? _imagePreview(context, c, isDark)
+            : isAudio
+                ? VoiceNotePlayer(url: m.attachmentUrl!, name: m.attachmentName, mine: mine, authHeaders: authHeaders)
+                : _fileCard(c, isDark);
     final meta = Padding(
       padding: const EdgeInsets.only(top: 1.5),
       child: Row(

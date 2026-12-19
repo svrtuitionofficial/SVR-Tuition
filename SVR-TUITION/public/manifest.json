@@ -132,8 +132,20 @@
     {
       "name": "Dashboard",
       "short_name": "Home",
-      "description": "Go to your dashboard",
-      "url": "/login",
+      "description": "Go to your student dashboard",
+      "url": "/student",
+      "icons": [
+        {
+          "src": "/icon-96.png",
+          "sizes": "96x96"
+        }
+      ]
+    },
+    {
+      "name": "Homework",
+      "short_name": "Homework",
+      "description": "View and submit homework",
+      "url": "/student/homework",
       "icons": [
         {
           "src": "/icon-96.png",
@@ -144,8 +156,20 @@
     {
       "name": "Attendance",
       "short_name": "Attendance",
-      "description": "Mark or view attendance",
-      "url": "/login",
+      "description": "View attendance records",
+      "url": "/student/attendance",
+      "icons": [
+        {
+          "src": "/icon-96.png",
+          "sizes": "96x96"
+        }
+      ]
+    },
+    {
+      "name": "Fees & Receipts",
+      "short_name": "Fees",
+      "description": "Pay fees and view receipts",
+      "url": "/student/payments",
       "icons": [
         {
           "src": "/icon-96.png",
@@ -157,7 +181,7 @@
       "name": "Messages",
       "short_name": "Chat",
       "description": "View your messages",
-      "url": "/login",
+      "url": "/student/chat",
       "icons": [
         {
           "src": "/icon-96.png",
@@ -166,6 +190,15 @@
       ]
     }
   ],
+  "share_target": {
+    "action": "/share-target",
+    "method": "GET",
+    "params": {
+      "title": "title",
+      "text": "text",
+      "url": "url"
+    }
+  },
   "related_applications": [],
   "prefer_related_applications": false
 }

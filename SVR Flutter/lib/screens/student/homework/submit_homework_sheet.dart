@@ -4,6 +4,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../../core/retry.dart';
+import '../../../lib/document_scanner.dart';
 import '../../../lib/file_validation.dart';
 import '../../../lib/upload.dart';
 import '../../../theme/theme.dart';
@@ -54,6 +55,22 @@ class _SubmitBody extends HookConsumerWidget {
         return;
       }
       file.value = f;
+    }
+
+    Future<void> scan() async {
+      if (busy.value) return;
+      try {
+        final scanned = await scanAnswerScriptPdf();
+        if (scanned == null) return;
+        final v = validateFile(scanned, FileEntityType.homeworkSubmission);
+        if (!v.valid) {
+          toast.error(v.error ?? 'Scanned PDF exceeds upload limit');
+          return;
+        }
+        file.value = scanned;
+      } catch (_) {
+        toast.error('Camera permission is needed to scan answer scripts.');
+      }
     }
 
     Future<void> confirm() async {
@@ -142,6 +159,17 @@ class _SubmitBody extends HookConsumerWidget {
                   ],
                 ),
               ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(top: Spacing.sm),
+            child: AppButton(
+              title: 'Scan Answer Script (PDF)',
+              variant: ButtonVariant.outline,
+              fullWidth: true,
+              disabled: busy.value,
+              onPressed: scan,
+              icon: Icon(LucideIcons.scanLine, size: 16, color: c.foreground),
             ),
           ),
           if (busy.value)

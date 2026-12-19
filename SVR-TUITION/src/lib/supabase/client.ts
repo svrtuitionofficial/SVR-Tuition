@@ -1,8 +1,11 @@
 import { createBrowserClient } from '@supabase/ssr'
+import { requireValidStagingClientConfig } from '@/lib/staging-guard'
 
 let client: ReturnType<typeof createBrowserClient> | null = null
 
 export function createClient() {
+  requireValidStagingClientConfig()
+
   if (client) return client
   
   client = createBrowserClient(

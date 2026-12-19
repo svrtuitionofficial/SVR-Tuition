@@ -5,8 +5,8 @@ import '../core/env.dart';
 import 'device_tier.dart';
 import 'error_reporter.dart';
 
-/// Crash + error reporting. No-op when SENTRY_DSN is empty, so dev builds and forks run exactly as before.
-bool get monitoringEnabled => Env.sentryDsn.startsWith('https://');
+/// Crash + error reporting. No-op when SENTRY_DSN is empty or env config is invalid.
+bool get monitoringEnabled => Env.isValidForEnvironment && Env.sentryDsn.startsWith('https://');
 
 /// Wrap `runApp` so native + Dart errors are captured. Identity when disabled.
 Future<void> runWithMonitoring(Future<void> Function() appRunner) async {
@@ -14,6 +14,7 @@ Future<void> runWithMonitoring(Future<void> Function() appRunner) async {
   await SentryFlutter.init(
     (o) {
       o.dsn = Env.sentryDsn;
+      o.environment = Env.appEnv;
       o.tracesSampleRate = 0.2;
       // Never ship request bodies / headers: student and payment data live in them.
       o.sendDefaultPii = false;

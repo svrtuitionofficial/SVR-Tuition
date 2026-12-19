@@ -51,9 +51,9 @@ class SvrApp extends ConsumerWidget {
 
     final liteMotion = ref.watch(perfProvider.select((b) => b.level == PerfLevel.lite));
     final materialTheme = buildMaterialTheme(c, theme.isDark, liteMotion: liteMotion);
-    if (!configured) {
+    if (!configured || !Env.isValidForEnvironment) {
       return MaterialApp(
-        title: 'SVR Tuition',
+        title: Env.appLabel,
         theme: materialTheme,
         home: Scaffold(
           body: Center(
@@ -61,7 +61,7 @@ class SvrApp extends ConsumerWidget {
               padding: const EdgeInsets.all(24),
               child: ErrorState(
                 title: 'Configuration Required',
-                error: 'Supabase project credentials are not configured. Please supply SUPABASE_URL and SUPABASE_ANON_KEY via --dart-define-from-file=env.json.',
+                error: Env.configurationError,
               ),
             ),
           ),
@@ -70,7 +70,7 @@ class SvrApp extends ConsumerWidget {
     }
 
     return MaterialApp.router(
-      title: 'SVR Tuition',
+      title: Env.appLabel,
       debugShowCheckedModeBanner: false,
       theme: materialTheme,
       themeMode: theme.isDark ? ThemeMode.dark : ThemeMode.light,
@@ -114,10 +114,12 @@ class _ShellState extends ConsumerState<_Shell> with WidgetsBindingObserver {
     // Push notification taps → navigate by the payload url (same deep links the web push used).
     _pushSub = pushOpenedUrls.listen((url) => openWebPath(ref, url));
 
-    // svrtuition://student/... and https://svr-tuition.vercel.app/<role>/... role deep links.
+    // <deepLinkScheme>://student/... and <apiUrl>/<role>/... role deep links.
     final links = AppLinks();
     void handle(Uri uri) {
-      final path = uri.scheme == 'svrtuition' ? '/${uri.host}${uri.path}${uri.hasQuery ? '?${uri.query}' : ''}' : '${uri.path}${uri.hasQuery ? '?${uri.query}' : ''}';
+      final path = uri.scheme == Env.deepLinkScheme || uri.scheme == 'svrtuition'
+          ? '/${uri.host}${uri.path}${uri.hasQuery ? '?${uri.query}' : ''}'
+          : '${uri.path}${uri.hasQuery ? '?${uri.query}' : ''}';
       if (RegExp(r'^/(student|tutor|parent|admin)(?:[/?]|$)').hasMatch(path)) openWebPath(ref, path);
     }
 
@@ -186,6 +188,7 @@ class _ShellState extends ConsumerState<_Shell> with WidgetsBindingObserver {
         children: [
           Column(
             children: [
+              if (Env.isStaging) const _StagingBanner(),
               if (session != null) const RepaintBoundary(child: OfflineBanner()),
               Expanded(child: widget.child),
             ],
@@ -194,6 +197,26 @@ class _ShellState extends ConsumerState<_Shell> with WidgetsBindingObserver {
           const UploadProgressBanner(),
           const ToastHost(),
         ],
+      ),
+    );
+  }
+}
+
+class _StagingBanner extends StatelessWidget {
+  const _StagingBanner();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      color: const Color(0xFFF59E0B),
+      padding: EdgeInsets.only(top: MediaQuery.paddingOf(context).top + 2, bottom: 3, left: 12, right: 12),
+      child: const Text(
+        'STAGING · Synthetic data only · Outbound sandboxed',
+        textAlign: TextAlign.center,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(color: Color(0xFF451A03), fontSize: 11, fontWeight: FontWeight.w700),
       ),
     );
   }

@@ -334,14 +334,22 @@ class TutorMarksScreen extends HookConsumerWidget {
 
       List<Map<String, dynamic>>? testPaperData;
       try {
-        var tpQuery = supabase
-            .from('test_papers')
-            .select('id, title, description, batch_id, student_id, test_date, test_type')
-            .inFilter('batch_id', batchIds)
-            .isFilter('student_id', null)
-            .lte('test_date', today);
-        if (selectedBatch.value != 'all') tpQuery = tpQuery.eq('batch_id', selectedBatch.value);
-        testPaperData = await tpQuery.order('test_date', ascending: false);
+        Future<List<Map<String, dynamic>>> runTp(String cols) {
+          var tpQuery = supabase
+              .from('test_papers')
+              .select(cols)
+              .inFilter('batch_id', batchIds)
+              .isFilter('student_id', null)
+              .lte('test_date', today);
+          if (selectedBatch.value != 'all') tpQuery = tpQuery.eq('batch_id', selectedBatch.value);
+          return tpQuery.order('test_date', ascending: false);
+        }
+        try {
+          testPaperData = await runTp('id, title, description, batch_id, student_id, test_date, test_type, total_marks');
+        } catch (_) {
+          // Older schemas without test_papers.total_marks fall back to the legacy column list.
+          testPaperData = await runTp('id, title, description, batch_id, student_id, test_date, test_type');
+        }
       } catch (_) {
         testPaperData = null;
       }
@@ -365,9 +373,11 @@ class TutorMarksScreen extends HookConsumerWidget {
                   'batch_id': p['batch_id'],
                   'category': p['test_type'] == 'tuition' ? 'tuition' : 'school',
                   'exam_date': p['test_date'],
-                  // `test_papers` carries no total-marks column, so 100 is the only default available; the
-                  // tutor corrects a 20-mark paper once via "Total Marks" in the exam header below.
-                  'total_marks': 100,
+                  // Use the paper's max marks when available; fall back to 100 on legacy rows/schemas.
+                  'total_marks': (() {
+                    final m = (p['total_marks'] as num?)?.toInt();
+                    return (m != null && m > 0) ? m : 100;
+                  })(),
                   'created_by': userId,
                 },
             ]);

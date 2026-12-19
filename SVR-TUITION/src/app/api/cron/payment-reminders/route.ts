@@ -2,28 +2,11 @@ import { NextRequest, NextResponse } from 'next/server'
 import { runPaymentReminderDispatch } from '@/lib/payment-reminders'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { acquireCronLock, deadlineFor, logCronSummary } from '@/lib/cron'
+import { isAuthorizedCronRequest } from '@/lib/cron-auth'
 import { getTodayIST } from '@/lib/date-utils'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
-
-function isAuthorizedCronRequest(request: NextRequest): boolean {
-  const secret = process.env.CRON_SECRET
-
-  if (!secret) {
-    // Allow local manual testing when CRON_SECRET is not configured.
-    return process.env.NODE_ENV !== 'production'
-  }
-
-  const authorizationHeader = request.headers.get('authorization')
-  const bearerToken = authorizationHeader?.startsWith('Bearer ')
-    ? authorizationHeader.slice('Bearer '.length)
-    : null
-
-  const alternateSecret = request.headers.get('x-cron-secret')
-
-  return bearerToken === secret || alternateSecret === secret
-}
 
 /**
  * Monthly fee reminder emails. Vercel cron "0 3 10-12 * *" (08:30 IST on the 10th–12th): the first run sends,

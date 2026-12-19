@@ -1,5 +1,13 @@
 import type { NextConfig } from "next";
 
+const resolvedAppEnv = (() => {
+  const raw = (process.env.APP_ENV || process.env.NEXT_PUBLIC_APP_ENV || '').trim().toLowerCase()
+  if (raw) return raw
+  if (process.env.VERCEL_ENV?.trim().toLowerCase() === 'preview') return 'staging'
+  return ''
+})()
+const isStagingBuild = resolvedAppEnv === 'staging' || resolvedAppEnv === 'stage' || resolvedAppEnv === 'preview'
+
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
 const supabaseConnectSources = (() => {
   if (!supabaseUrl) return ''
@@ -47,6 +55,8 @@ const supabaseRemotePatterns: RemotePattern[] = supabaseHost
   : []
 
 const nextConfig: NextConfig = {
+  ...(isStagingBuild ? { env: { NEXT_PUBLIC_APP_ENV: 'staging' } } : {}),
+
   turbopack: {
     root: process.cwd(),
   },
@@ -121,6 +131,9 @@ const nextConfig: NextConfig = {
             key: 'Permissions-Policy',
             value: 'camera=(self), microphone=(), geolocation=(), interest-cohort=()',
           },
+          ...(isStagingBuild
+            ? [{ key: 'X-Robots-Tag', value: 'noindex, nofollow, noarchive' }]
+            : []),
           {
             // Content Security Policy
             key: 'Content-Security-Policy',

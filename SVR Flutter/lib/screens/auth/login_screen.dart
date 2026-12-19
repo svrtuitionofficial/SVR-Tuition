@@ -8,6 +8,7 @@ import '../../auth/auth_provider.dart';
 import '../../components/auth/auth_bits.dart';
 import '../../components/auth/google_button.dart';
 import '../../components/brand/logo.dart';
+import '../../lib/saved_accounts.dart';
 import '../../shell/role_shell.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
@@ -36,11 +37,21 @@ class LoginScreen extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final emailCtl = useTextEditingController();
     final email = useState('');
     final password = useState('');
     final loading = useState(false);
     final err = useState<String?>(null);
     final info = useState<String?>(null);
+    final savedAccounts = useState<List<SavedAccountHint>>(const []);
+
+    useEffect(() {
+      var alive = true;
+      loadSavedAccounts().then((list) {
+        if (alive) savedAccounts.value = list;
+      });
+      return () => alive = false;
+    }, const []);
 
     useEffect(() {
       if (error != null) err.value = _errorMessage(error!);
@@ -53,10 +64,23 @@ class LoginScreen extends HookConsumerWidget {
       err.value = null;
       info.value = null;
       final r = await ref.read(authProvider.notifier).login(email.value, password.value);
+      if (r.error == null) {
+        await rememberSavedAccount(email.value);
+      }
       if (!context.mounted) return;
       if (r.error != null) err.value = r.error;
       loading.value = false;
       // On success AuthProvider updates the session and the router redirects to the role stack.
+    }
+
+    void pickSaved(SavedAccountHint hint) {
+      email.value = hint.email;
+      emailCtl.text = hint.email;
+      err.value = null;
+    }
+
+    Future<void> removeSaved(SavedAccountHint hint) async {
+      savedAccounts.value = await forgetSavedAccount(hint.email);
     }
 
     return Scaffold(
@@ -84,9 +108,30 @@ class LoginScreen extends HookConsumerWidget {
                   ),
                   if (err.value != null) AuthBanner(kind: BannerKind.error, message: err.value!),
                   if (info.value != null) AuthBanner(kind: BannerKind.success, message: info.value!),
+                  if (savedAccounts.value.isNotEmpty)
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      spacing: Spacing.xs,
+                      children: [
+                        const AppText('Recent accounts on this device', variant: TextVariant.small, tone: TextTone.muted),
+                        Wrap(
+                          spacing: Spacing.xs,
+                          runSpacing: Spacing.xs,
+                          children: [
+                            for (final hint in savedAccounts.value)
+                              InputChip(
+                                label: Text(hint.email, overflow: TextOverflow.ellipsis),
+                                onPressed: loading.value ? null : () => pickSaved(hint),
+                                onDeleted: loading.value ? null : () => removeSaved(hint),
+                                deleteButtonTooltipMessage: 'Remove saved email',
+                              ),
+                          ],
+                        ),
+                      ],
+                    ),
                   AppInput(
                     label: 'Email address',
-                    value: email.value,
+                    controller: emailCtl,
                     onChanged: (v) => email.value = v,
                     placeholder: 'you@example.com',
                     keyboardType: TextInputType.emailAddress,

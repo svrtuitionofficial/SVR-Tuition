@@ -4,6 +4,7 @@
  */
 
 import { toast } from 'sonner'
+import { isStaging, isStagingPushBlocked } from '@/lib/staging-guard'
 
 // VAPID keys would be generated once and stored in env
 // Generate with: npx web-push generate-vapid-keys
@@ -119,7 +120,8 @@ export async function registerServiceWorker(): Promise<ServiceWorkerRegistration
   }
 
   try {
-    const registration = await navigator.serviceWorker.register('/sw.js', {
+    const swUrl = isStaging() ? '/sw.js?env=staging' : '/sw.js'
+    const registration = await navigator.serviceWorker.register(swUrl, {
       scope: '/',
     })
 
@@ -160,6 +162,10 @@ export async function registerServiceWorker(): Promise<ServiceWorkerRegistration
  * Throws descriptive errors so the caller can display them to the user.
  */
 export async function subscribeToPush(): Promise<PushSubscription | null> {
+  if (isStagingPushBlocked()) {
+    console.info('[STAGING SANDBOX] Blocked browser Web Push subscription')
+    return null
+  }
   if (!isPushSupported()) {
     throw new Error('Push notifications are not supported in this browser.')
   }

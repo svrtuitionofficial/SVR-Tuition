@@ -1307,7 +1307,7 @@ export const ALLOWED_EXTENSIONS = {
   homework_submission: ['pdf', 'doc', 'docx', 'jpg', 'jpeg', 'png'],
   test_paper: ['pdf'],
   test_submission: ['pdf', 'jpg', 'jpeg', 'png'],
-  chat_attachment: ['pdf', 'jpg', 'jpeg', 'png', 'doc', 'docx'],
+  chat_attachment: ['pdf', 'jpg', 'jpeg', 'png', 'doc', 'docx', 'webm', 'm4a', 'ogg', 'mp3', 'wav'],
   avatar: ['jpg', 'jpeg', 'png', 'webp'],
   corrected_submission: [] as readonly string[],
 } as const

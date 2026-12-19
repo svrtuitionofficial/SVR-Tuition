@@ -46,6 +46,10 @@ Future<void> logLeadActivity(String leadId, String kind, {String? note, String? 
 
 /// One-tap call: opens the dialer and logs the call.
 Future<void> callLead(BuildContext context, WidgetRef ref, Lead lead) async {
+  if (Env.isWhatsAppSandboxed) {
+    ref.read(toastProvider).info('Staging sandbox', 'Outbound phone calls are blocked in staging.');
+    return;
+  }
   final phone = lead.contactPhone;
   if (phone == null) {
     ref.read(toastProvider).error('No phone number saved for this lead');

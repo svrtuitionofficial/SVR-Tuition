@@ -20,7 +20,7 @@ const allowedExtensions = <FileEntityType, List<String>>{
   FileEntityType.homeworkSubmission: ['pdf', 'doc', 'docx', 'jpg', 'jpeg', 'png'],
   FileEntityType.testPaper: ['pdf'],
   FileEntityType.testSubmission: ['pdf', 'jpg', 'jpeg', 'png'],
-  FileEntityType.chatAttachment: ['pdf', 'jpg', 'jpeg', 'png', 'doc', 'docx'],
+  FileEntityType.chatAttachment: ['pdf', 'jpg', 'jpeg', 'png', 'doc', 'docx', 'webm', 'm4a', 'ogg', 'mp3', 'wav'],
   FileEntityType.avatar: ['jpg', 'jpeg', 'png', 'webp'],
   FileEntityType.correctedSubmission: [],
 };
