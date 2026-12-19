@@ -116,9 +116,20 @@ export function VoiceNoteButton({ disabled, onRecorded, className, compact = tru
           return prev + 1
         })
       }, 1000)
-    } catch {
+    } catch (err) {
       cleanup()
-      toast.error('Microphone permission denied or unavailable.')
+      const name = err instanceof DOMException || err instanceof Error ? err.name : ''
+      if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+        toast.error('Microphone access was blocked. Allow microphone permission in your browser/app settings and try again.')
+      } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+        toast.error('No microphone found on this device.')
+      } else if (name === 'NotReadableError' || name === 'TrackStartError') {
+        toast.error('Microphone is busy or could not be started. Close other apps using the mic and try again.')
+      } else if (name === 'SecurityError') {
+        toast.error('Microphone access requires a secure (HTTPS) connection and allowed site policy.')
+      } else {
+        toast.error('Could not access microphone. Please check your device settings and try again.')
+      }
     }
   }
 

@@ -73,10 +73,19 @@ public class MainActivity extends AppCompatActivity {
 
     private ValueCallback<Uri[]> fileUploadCallback;
     private Uri cameraPhotoUri;
+    private PermissionRequest pendingWebPermissionRequest;
 
     private final ActivityResultLauncher<String[]> permissionLauncher =
             registerForActivityResult(new ActivityResultContracts.RequestMultiplePermissions(), result -> {
                 // Permissions handled by OS dialog
+            });
+
+    private final ActivityResultLauncher<String[]> webMediaPermissionLauncher =
+            registerForActivityResult(new ActivityResultContracts.RequestMultiplePermissions(), result -> {
+                PermissionRequest request = pendingWebPermissionRequest;
+                pendingWebPermissionRequest = null;
+                if (request == null) return;
+                resolveWebPermissionRequest(request);
             });
 
     private final ActivityResultLauncher<Intent> fileChooserLauncher =
@@ -466,6 +475,39 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private boolean isTrustedWebOrigin(Uri origin) {
+        if (origin == null) return false;
+        String scheme = origin.getScheme();
+        String host = origin.getHost();
+        return "https".equalsIgnoreCase(scheme)
+                && host != null
+                && (host.equalsIgnoreCase(HOST_NAME) || host.toLowerCase(Locale.ROOT).endsWith("." + HOST_NAME));
+    }
+
+    private void resolveWebPermissionRequest(PermissionRequest request) {
+        List<String> grantedResources = new ArrayList<>();
+        for (String resource : request.getResources()) {
+            if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(resource)) {
+                if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
+                        == PackageManager.PERMISSION_GRANTED) {
+                    grantedResources.add(resource);
+                }
+            } else if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resource)) {
+                if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+                        == PackageManager.PERMISSION_GRANTED) {
+                    grantedResources.add(resource);
+                }
+            } else {
+                grantedResources.add(resource);
+            }
+        }
+        if (!grantedResources.isEmpty()) {
+            request.grant(grantedResources.toArray(new String[0]));
+        } else {
+            request.deny();
+        }
+    }
+
     private class CustomWebChromeClient extends WebChromeClient {
         @Override
         public void onProgressChanged(WebView view, int newProgress) {
@@ -523,29 +565,45 @@ public class MainActivity extends AppCompatActivity {
         @Override
         public void onPermissionRequest(final PermissionRequest request) {
             runOnUiThread(() -> {
-                String[] resources = request.getResources();
-                List<String> grantedResources = new ArrayList<>();
-                for (String resource : resources) {
-                    if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(resource)) {
-                        if (ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.CAMERA)
-                                == PackageManager.PERMISSION_GRANTED) {
-                            grantedResources.add(resource);
+                if (!isTrustedWebOrigin(request.getOrigin())) {
+                    request.deny();
+                    return;
+                }
+
+                List<String> missingPermissions = new ArrayList<>();
+                for (String resource : request.getResources()) {
+                    if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(resource)
+                            && ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.CAMERA)
+                            != PackageManager.PERMISSION_GRANTED) {
+                        if (!missingPermissions.contains(Manifest.permission.CAMERA)) {
+                            missingPermissions.add(Manifest.permission.CAMERA);
                         }
-                    } else if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resource)) {
-                        if (ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.RECORD_AUDIO)
-                                == PackageManager.PERMISSION_GRANTED) {
-                            grantedResources.add(resource);
+                    } else if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resource)
+                            && ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.RECORD_AUDIO)
+                            != PackageManager.PERMISSION_GRANTED) {
+                        if (!missingPermissions.contains(Manifest.permission.RECORD_AUDIO)) {
+                            missingPermissions.add(Manifest.permission.RECORD_AUDIO);
                         }
-                    } else {
-                        grantedResources.add(resource);
                     }
                 }
-                if (!grantedResources.isEmpty()) {
-                    request.grant(grantedResources.toArray(new String[0]));
+
+                if (missingPermissions.isEmpty()) {
+                    resolveWebPermissionRequest(request);
                 } else {
-                    request.deny();
+                    if (pendingWebPermissionRequest != null) {
+                        pendingWebPermissionRequest.deny();
+                    }
+                    pendingWebPermissionRequest = request;
+                    webMediaPermissionLauncher.launch(missingPermissions.toArray(new String[0]));
                 }
             });
+        }
+
+        @Override
+        public void onPermissionRequestCanceled(PermissionRequest request) {
+            if (pendingWebPermissionRequest == request) {
+                pendingWebPermissionRequest = null;
+            }
         }
 
         @Override
@@ -627,6 +685,10 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        if (pendingWebPermissionRequest != null) {
+            pendingWebPermissionRequest.deny();
+            pendingWebPermissionRequest = null;
+        }
         if (webView != null) {
             webView.loadUrl("about:blank");
             webView.stopLoading();
