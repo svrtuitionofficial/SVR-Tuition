@@ -15,6 +15,18 @@ class DiskCache {
   DiskCache._();
 
   static Directory? _dir;
+  static final _pending = <String, Future<void>>{};
+  static Future<void> _cleared = Future.value();
+
+  // Order mutations per key without making unrelated screens wait on large encodes.
+  static Future<void> _enqueue(String key, Future<void> Function() action) {
+    final previous = _pending[key] ?? _cleared;
+    late final Future<void> task;
+    task = previous.then((_) => action()).whenComplete(() {
+      if (identical(_pending[key], task)) _pending.remove(key);
+    });
+    return _pending[key] = task;
+  }
 
   static Future<Directory> get _d async => _dir ??= await Directory('${(await getApplicationSupportDirectory()).path}/svr-cache').create(recursive: true);
 
@@ -23,6 +35,7 @@ class DiskCache {
 
   static Future<Object?> get(String key) async {
     try {
+      await _cleared;
       final f = await _file(key);
       if (!await f.exists()) return null;
       // Big payloads parse off the UI isolate (threshold from the device budget).
@@ -32,7 +45,7 @@ class DiskCache {
     }
   }
 
-  static Future<void> set(String key, Object? value) async {
+  static Future<void> set(String key, Object? value) => _enqueue(key, () async {
     try {
       final f = await _file(key);
       // Write-then-rename so a kill mid-write leaves the previous good entry, never a truncated file.
@@ -40,17 +53,23 @@ class DiskCache {
       await tmp.writeAsString(await encodeJson(value));
       await tmp.rename(f.path);
     } catch (_) {}
-  }
+  });
 
-  static Future<void> remove(String key) async {
+  static Future<void> remove(String key) => _enqueue(key, () async {
     try {
       final f = await _file(key);
       if (await f.exists()) await f.delete();
     } catch (_) {}
-  }
+  });
 
   /// Sign-out: the next account must not read the previous account's screens.
-  static Future<void> clear() async {
+  static Future<void> clear() {
+    final prior = Future.wait([_cleared, ..._pending.values]);
+    _pending.clear();
+    return _cleared = prior.then((_) => _deleteDirectory());
+  }
+
+  static Future<void> _deleteDirectory() async {
     try {
       final d = await _d;
       if (await d.exists()) await d.delete(recursive: true);

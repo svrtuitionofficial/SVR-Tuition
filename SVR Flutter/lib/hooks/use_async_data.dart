@@ -16,7 +16,7 @@ class _Entry {
   Map<String, dynamic> toJson() => {'at': at, 'value': value};
 }
 
-// Process-lifetime layer over SharedPreferences: revisiting a screen paints synchronously, no disk read, no spinner.
+// Process-lifetime layer over DiskCache: revisiting a screen paints synchronously, no disk read, no spinner.
 // Bounded LRU (LinkedHashMap keeps insertion order): admin payloads are tens of MB; a 2 GB phone cannot hold every screen ever visited.
 final _mem = <String, _Entry>{};
 final int _memMax = {DeviceTier.high: 120, DeviceTier.mid: 60, DeviceTier.low: 25}[deviceTier]!;
@@ -28,18 +28,25 @@ void _memSet(String key, _Entry entry) {
 }
 
 /// Sign-out: the next account must not paint the previous account's screens.
-void clearMemoryCache() => _mem.clear();
+int _session = 0;
+
+void clearMemoryCache() {
+  _session++;
+  _mem.clear();
+  _inflight.clear();
+}
 
 /// Warms the in-memory LRU cache from DiskCache in the background.
 /// Calling this on parent screens (e.g. Dashboard) ensures that when the user
 /// navigates to a child screen (e.g. Payments), the screen paints instantly
 /// on frame 1 from memory with zero disk read and zero skeleton flash.
 Future<void> warmMemoryCache(String cacheKey) async {
+  final session = _session;
   final mk = _memKey(cacheKey);
   if (_mem.containsKey(mk)) return;
   try {
     final raw = await DiskCache.get(mk);
-    if (raw is Map) {
+    if (session == _session && !_mem.containsKey(mk) && raw is Map) {
       final entry = _Entry((raw['at'] as num?)?.toInt() ?? 0, raw['value']);
       _memSet(mk, entry);
     }
@@ -54,8 +61,9 @@ final _inflight = <String, Future<Object?>>{};
 Future<T> sharedInflight<T>(String key, Future<T> Function() fetch) {
   // Block body on purpose: `() => _inflight.remove(key)` would hand whenComplete the very future being
   // completed (Map.remove returns it), and whenComplete waits on a returned future — a self-deadlock.
+  final session = _session;
   return (_inflight[key] ??= fetch().whenComplete(() {
-    _inflight.remove(key);
+    if (session == _session) _inflight.remove(key);
   })).then((v) => v as T);
 }
 
@@ -130,7 +138,8 @@ AsyncData<T> useAsyncData<T>(
   final fromCache = useState<bool>(initial != null);
   final staleFallback = useState<bool>(false);
   final ctx = useContext();
-  bool mounted() => ctx.mounted;
+  final session = _session;
+  bool mounted() => ctx.mounted && session == _session;
   final fetcherRef = useRef(fetcher);
   fetcherRef.value = fetcher;
   final hydrated = useRef<bool>(initial != null);
@@ -147,7 +156,7 @@ AsyncData<T> useAsyncData<T>(
   Future<T> fetchShared() => cacheKey == null ? fetcherRef.value() : sharedInflight(cacheKey, fetcherRef.value);
 
   final run = useCallback((bool isRefresh) async {
-    if (!enabled) return;
+    if (!enabled || !mounted()) return;
     final id = ++runId.value;
     if (isRefresh) {
       refreshing.value = true;
@@ -169,6 +178,7 @@ AsyncData<T> useAsyncData<T>(
         var cached = _mem[_memKey(cacheKey)];
         if (cached == null) {
           final raw = await DiskCache.get(_memKey(cacheKey));
+          if (!mounted() || id != runId.value) return;
           if (raw is Map) cached = _Entry((raw['at'] as num?)?.toInt() ?? 0, raw['value']);
         }
         if (cached != null) {
@@ -190,11 +200,11 @@ AsyncData<T> useAsyncData<T>(
         refreshing.value = false;
       }
     }
-  }, [enabled, cacheKey, ...keys]);
+  }, [session, enabled, cacheKey, ...keys]);
 
   // Initial: hydrate from memory (sync) or disk (async) for an instant paint, then fetch.
   useEffect(() {
-    var cancelled = false;
+    final hydration = ++runId.value;
     final hit = cacheKey != null ? _mem[_memKey(cacheKey)] : null;
     // deps/cacheKey changed after a previous load: show the new key's cached data, or nothing, never the old key's.
     if (hydrated.value || hit != null) {
@@ -208,7 +218,7 @@ AsyncData<T> useAsyncData<T>(
     () async {
       if (cacheKey != null && hit == null) {
         final raw = await DiskCache.get(_memKey(cacheKey));
-        if (raw is Map && !cancelled && mounted()) {
+        if (raw is Map && hydration == runId.value && mounted()) {
           final entry = _Entry((raw['at'] as num?)?.toInt() ?? 0, raw['value']);
           final v = dec(entry.value);
           if (v != null) {
@@ -220,9 +230,9 @@ AsyncData<T> useAsyncData<T>(
           }
         }
       }
-      if (!cancelled) run(false);
+      if (hydration == runId.value && mounted()) run(false);
     }();
-    return () => cancelled = true;
+    return () { runId.value++; };
   }, [run, cacheKey]);
 
   // Skip the round trip when the cached copy is seconds old (tab A → B → A, or a notification-shade dismiss
@@ -264,13 +274,14 @@ AsyncData<T> useAsyncData<T>(
   });
 
   final setData = useCallback((T? Function(T? prev) next) {
+    if (!mounted()) return;
     final value = next(data.value);
     // Patchers return the same instance when nothing changed: skip the rebuild and the disk write.
     if (identical(value, data.value)) return;
     data.value = value;
     final key = cacheKeyRef.value;
     if (key != null && value != null) persist(key, value);
-  }, const []);
+  }, [session]);
 
   return AsyncData<T>(
     data: data.value,

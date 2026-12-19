@@ -1,3 +1,4 @@
+import java.net.URI
 import java.util.Base64
 import groovy.json.JsonSlurper
 import java.util.Properties
@@ -14,7 +15,7 @@ plugins {
 val keystoreProperties = Properties()
 val keystorePropertiesFile = rootProject.file("key.properties")
 if (keystorePropertiesFile.exists()) {
-    keystoreProperties.load(FileInputStream(keystorePropertiesFile))
+    FileInputStream(keystorePropertiesFile).use { keystoreProperties.load(it) }
 }
 
 android {
@@ -22,8 +23,10 @@ android {
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
 
+    buildFeatures { resValues = true }
+
     compileOptions {
-        isCoreLibraryDesugarEnabled = true
+        isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_21
         targetCompatibility = JavaVersion.VERSION_21
     }
@@ -89,7 +92,7 @@ fun parseDartDefines(): Map<String, String> =
 
 fun resolveStagingApiHost(): String {
     val raw = parseDartDefines()["API_URL"].orEmpty().trim()
-    val host = runCatching { java.net.URI(raw).host }.getOrNull()?.lowercase().orEmpty()
+    val host = runCatching { URI(raw).host }.getOrNull()?.lowercase().orEmpty()
     return if (host.isNotBlank() && host != "svr-tuition.vercel.app" && host != "www.svr-tuition.vercel.app") {
         host
     } else {
@@ -102,7 +105,7 @@ flutter {
 }
 
 dependencies {
-    coreLibraryDesugar("com.android.tools:desugar_jdk_libs:2.1.5")
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
 }
 
 tasks.matching { it.name == "preProdReleaseBuild" }.configureEach {

@@ -196,9 +196,11 @@ Future<bool> saveSubscriptionToServer(String token) async {
 Future<bool> disablePushOnServer() async {
   try {
     final token = await Storage.getJSON<String?>(StorageKeys.pushToken, null);
-    await api<Object?>('/api/push/subscribe', body: {
+    // A missing local token must never disable the user's other devices.
+    if (token == null || token.isEmpty) return true;
+    await api<Object?>('/api/push/subscribe', timeout: const Duration(seconds: 5), body: {
       'enabled': false,
-      if (token != null) 'subscription': {'endpoint': '$expoPushEndpoint#$token'},
+      'subscription': {'endpoint': '$expoPushEndpoint#$token'},
     });
     await Storage.remove(StorageKeys.pushToken);
     return true;

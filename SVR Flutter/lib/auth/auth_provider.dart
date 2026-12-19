@@ -376,12 +376,12 @@ class AuthNotifier extends Notifier<AuthState> {
     } catch (_) {}
     // Whole read cache, not just the profile: a shared phone must not show the next user this account's data.
     await Storage.removeByPrefix(StorageKeys.cachePrefix);
+    clearMemoryCache();
     await DiskCache.clear();
     // Drafts and device records keyed outside the cache prefix would otherwise surface for the next account.
     for (final prefix in ['svr-quiz-attempt:', 'svr-quiz-builder-draft', 'absent-alerts:', 'svr:parent:', 'svr:pending-upi', 'user_gender_']) {
       await Storage.removeByPrefix(prefix);
     }
-    clearMemoryCache();
     invalidateMyBatches();
     await Storage.remove(StorageKeys.offlineQueue);
     // The home-screen widget must never show the previous account's classes or fees.

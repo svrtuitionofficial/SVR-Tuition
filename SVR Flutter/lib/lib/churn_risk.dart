@@ -48,13 +48,13 @@ Future<List<StudentRisk>> loadChurnRisk([List<String>? studentIds]) async {
   // ponytail: .in() lists are fine for a tutor's roster; chunk them if one tutor ever has several hundred students.
   PostgrestFilterBuilder<List<_Row>> scoped(PostgrestFilterBuilder<List<_Row>> q) => studentIds != null ? q.inFilter('student_id', studentIds) : q;
 
-  final enrollments = await _all((f, t) => scoped(supabase.from('enrollments').select('student_id, batch_id').eq('is_active', true)).range(f, t));
+  final enrollments = await _all((f, t) => scoped(supabase.from('enrollments').select('student_id, batch_id').eq('is_active', true)).order('id').range(f, t));
   final ids = studentIds ?? enrollments.map((e) => e['student_id'] as String).toSet().toList();
   if (ids.isEmpty) return [];
   final batchIds = enrollments.map((e) => e['batch_id'] as String).toSet().toList();
 
   final results = await Future.wait<List<_Row>>([
-    _all((f, t) => scoped(supabase.from('attendance').select('student_id, date, status').gte('date', d42).lte('date', today)).range(f, t)),
+    _all((f, t) => scoped(supabase.from('attendance').select('student_id, date, status').gte('date', d42).lte('date', today)).order('id').range(f, t)),
     batchIds.isNotEmpty
         ? _all((f, t) => supabase
             .from('homework')
@@ -63,23 +63,25 @@ Future<List<StudentRisk>> loadChurnRisk([List<String>? studentIds]) async {
             .inFilter('batch_id', batchIds)
             .gte('due_date', '${d42}T00:00:00+05:30')
             .lte('due_date', DateTime.now().toUtc().toIso8601String())
-            .range(f, t))
+            .order('id').range(f, t))
         : Future.value(<_Row>[]),
     _all((f, t) => scoped(supabase.from('marks').select('student_id, score, updated_at, exam:exam_id(total_marks)').gte('updated_at', '${getDaysAgoIST(120)}T00:00:00+05:30'))
         .order('updated_at', ascending: false)
-        .range(f, t)),
-    _all((f, t) => scoped(supabase.from('payments').select('student_id, due_date, month, year').eq('status', 'pending')).range(f, t)).catchError((_) => <_Row>[]),
+        .order('id').range(f, t)),
+    _all((f, t) => scoped(supabase.from('payments').select('student_id, due_date, month, year').eq('status', 'pending')).order('id').range(f, t)).catchError((_) => <_Row>[]),
   ]);
   final attendance = results[0], homework = results[1], marks = results[2], payments = results[3];
 
   final submitted = <String>{};
   final hwIds = homework.map((h) => h['id'] as String).toList();
-  for (var i = 0; i < hwIds.length; i += 200) {
-    final chunk = hwIds.sublist(i, i + 200 > hwIds.length ? hwIds.length : i + 200);
-    final rows = await _all((f, t) => scoped(supabase.from('homework_submissions').select('homework_id, student_id').inFilter('homework_id', chunk)).range(f, t));
-    for (final r in rows) {
-      submitted.add('${r['homework_id']}:${r['student_id']}');
-    }
+  // Keep at most three chunks in flight, with sequential pagination inside each.
+  for (final group in hwIds.slices(600)) {
+    await Future.wait(group.slices(200).map((chunk) async {
+      final rows = await _all((f, t) => scoped(supabase.from('homework_submissions').select('homework_id, student_id').inFilter('homework_id', chunk)).order('id').range(f, t));
+      for (final r in rows) {
+        submitted.add('${r['homework_id']}:${r['student_id']}');
+      }
+    }));
   }
 
   final batchesOf = <String, Set<String>>{};
@@ -102,8 +104,15 @@ Future<List<StudentRisk>> loadChurnRisk([List<String>? studentIds]) async {
     final id = (h['student_id'] ?? h['batch_id']) as String;
     (key[id] ??= []).add(h);
   }
+  int newestFirst(_Row a, _Row b) => (b['due_date'] as String).compareTo(a['due_date'] as String);
+  for (final rows in hwByBatch.values) {
+    mergeSort(rows, compare: newestFirst);
+  }
   final attBy = byStudent(attendance);
-  final marksBy = byStudent(marks);
+  final latestByStudent = <String, _Row>{};
+  for (final row in marks) {
+    latestByStudent.putIfAbsent(row['student_id'] as String, () => row);
+  }
   final payBy = byStudent(payments);
 
   final result = <StudentRisk>[];
@@ -125,8 +134,13 @@ Future<List<StudentRisk>> loadChurnRisk([List<String>? studentIds]) async {
     }
 
     final batches = batchesOf[id] ?? const <String>{};
-    final due = [...(hwByStudent[id] ?? const <_Row>[]), ...batches.expand((b) => hwByBatch[b] ?? const <_Row>[])];
-    mergeSort(due, compare: (a, b) => (b['due_date'] as String).compareTo(a['due_date'] as String));
+    final List<_Row> due;
+    if (batches.length == 1 && !hwByStudent.containsKey(id)) {
+      due = hwByBatch[batches.single] ?? const [];
+    } else {
+      due = [...?hwByStudent[id], ...batches.expand((b) => hwByBatch[b] ?? const <_Row>[])];
+      mergeSort(due, compare: newestFirst);
+    }
     var missed = 0;
     for (final h in due) {
       if (submitted.contains('${h['id']}:$id')) break;
@@ -137,7 +151,7 @@ Future<List<StudentRisk>> loadChurnRisk([List<String>? studentIds]) async {
       reasons.add('$missed homework missed in a row');
     }
 
-    final latest = (marksBy[id] ?? const <_Row>[]).firstOrNull;
+    final latest = latestByStudent[id];
     final totalMarks = latest == null ? null : ((latest['exam'] as Map?)?['total_marks'] as num?);
     if (totalMarks != null && totalMarks != 0) {
       final pct = (((latest!['score'] as num?) ?? 0) / totalMarks * 100).round();

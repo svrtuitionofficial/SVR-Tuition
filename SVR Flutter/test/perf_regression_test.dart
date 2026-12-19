@@ -35,6 +35,21 @@ void main() {
   group('DiskCache', () {
     setUp(DiskCache.clear);
 
+    test('overlapping writes commit in order and clear fences older writes', () async {
+      await Future.wait([
+        DiskCache.set('k', List.filled(100000, 1)),
+        DiskCache.set('k', 'latest'),
+      ]);
+      expect(await DiskCache.get('k') == 'latest', isTrue);
+      await Future.wait([
+        DiskCache.set('k', List.filled(100000, 1)),
+        DiskCache.clear(),
+        DiskCache.set('new', 'next'),
+      ]);
+      expect(await DiskCache.get('k') == null, isTrue);
+      expect(await DiskCache.get('new'), 'next');
+    });
+
     test('round-trips JSON under a filesystem-safe name, prunes by age, clears', () async {
       const key = 'svr:cache:admin-payments-data';
       await DiskCache.set(key, {'at': 1, 'value': [1, 2, 3]});
@@ -51,6 +66,20 @@ void main() {
       await DiskCache.clear();
       expect(await DiskCache.get(key), isNull);
     });
+  });
+
+  test('a previous session cannot share or evict the next session request', () async {
+    final old = Completer<int>();
+    final current = Completer<int>();
+    final first = sharedInflight('same', () => old.future);
+    clearMemoryCache();
+    final second = sharedInflight('same', () => current.future);
+    old.complete(1);
+    expect(await first, 1);
+    final third = sharedInflight('same', () async => 3);
+    current.complete(2);
+    expect(await second, 2);
+    expect(await third, 2);
   });
 
   test('sharedInflight issues one request per key while it is pending', () async {
