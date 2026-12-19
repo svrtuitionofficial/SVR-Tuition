@@ -78,16 +78,11 @@ export function PushNotificationProvider({ userId: _userId }: { userId?: string 
     if (permission === 'granted') {
       setShowPrompt(false)
       try {
-        const existing = await getCurrentSubscription()
-        if (existing) {
-          await saveSubscriptionToServer(existing)
+        const sub = await getCurrentSubscription() ?? await subscribeToPush()
+        if (sub && await saveSubscriptionToServer(sub)) {
           localStorage.setItem(PUSH_SUBSCRIBED_KEY, 'true')
         } else {
-          const sub = await subscribeToPush()
-          if (sub) {
-            await saveSubscriptionToServer(sub)
-            localStorage.setItem(PUSH_SUBSCRIBED_KEY, 'true')
-          }
+          localStorage.removeItem(PUSH_SUBSCRIBED_KEY)
         }
       } catch (err) {
         console.warn('Background push sync failed:', err)
@@ -144,7 +139,7 @@ export function PushNotificationProvider({ userId: _userId }: { userId?: string 
 
       if (subscription) {
         // Save to server
-        await saveSubscriptionToServer(subscription)
+        if (!await saveSubscriptionToServer(subscription)) throw new Error('Device registration failed')
         localStorage.setItem(PUSH_SUBSCRIBED_KEY, 'true')
         setShowPrompt(false)
 

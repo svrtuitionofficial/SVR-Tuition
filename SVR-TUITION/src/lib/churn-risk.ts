@@ -11,6 +11,7 @@
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { idChunks } from '@/lib/select-all'
 import { getDaysAgoIST, getTodayIST } from '@/lib/date-utils'
 
 export type RiskFlag = 'attendance' | 'homework' | 'scores' | 'fees'
@@ -87,8 +88,14 @@ export function computeChurnRisk(input: ChurnInputs): StudentRisk[] {
     if (!key.has(id)) key.set(id, [])
     key.get(id)!.push(h)
   }
+  const newestFirst = (a: Row, b: Row) => String(b.due_date).localeCompare(String(a.due_date))
+  for (const rows of hwByBatch.values()) rows.sort(newestFirst)
   const attBy = byStudent(attendance)
-  const marksBy = byStudent(marks)
+  const latestByStudent = new Map<string, Row>()
+  for (const row of marks) {
+    const id = String(row.student_id ?? '')
+    if (!latestByStudent.has(id)) latestByStudent.set(id, row)
+  }
   const payBy = byStudent(payments)
 
   const result: StudentRisk[] = []
@@ -110,8 +117,10 @@ export function computeChurnRisk(input: ChurnInputs): StudentRisk[] {
     }
 
     const batches = batchesOf.get(id) ?? new Set<string>()
-    const due = [...(hwByStudent.get(id) ?? []), ...[...batches].flatMap((b) => hwByBatch.get(b) ?? [])]
-    due.sort((a, b) => String(b.due_date).localeCompare(String(a.due_date)))
+    // Reuse the batch order for the common single-class case. Stable ties keep personal work first.
+    const due = batches.size === 1 && !hwByStudent.has(id)
+      ? hwByBatch.get(batches.values().next().value!) ?? []
+      : [...(hwByStudent.get(id) ?? []), ...[...batches].flatMap(b => hwByBatch.get(b) ?? [])].sort(newestFirst)
     let missed = 0
     for (const h of due) {
       if (submitted.has(`${h.id}:${id}`)) break
@@ -122,7 +131,7 @@ export function computeChurnRisk(input: ChurnInputs): StudentRisk[] {
       reasons.push(`${missed} homework missed in a row`)
     }
 
-    const latest = (marksBy.get(id) ?? [])[0]
+    const latest = latestByStudent.get(id)
     const totalMarks = latest ? Number(examOf(latest)?.total_marks ?? 0) : 0
     if (latest && totalMarks) {
       const pct = Math.round((Number(latest.score ?? 0) / totalMarks) * 100)
@@ -178,13 +187,13 @@ export async function loadChurnRisk(supabase: SupabaseClient, studentIds?: strin
   // The untyped browser client makes the builder generics explode (TS2589); `any` keeps the chain readable.
   const scoped = (q: any): any => (studentIds ? q.in('student_id', studentIds) : q)
 
-  const enrollments = await all((f, t) => scoped(supabase.from('enrollments').select('student_id, batch_id').eq('is_active', true)).range(f, t))
+  const enrollments = await all((f, t) => scoped(supabase.from('enrollments').select('student_id, batch_id').eq('is_active', true)).order('id').range(f, t))
   const ids = studentIds ?? [...new Set(enrollments.map((e) => String(e.student_id)))]
   if (ids.length === 0) return []
   const batchIds = [...new Set(enrollments.map((e) => String(e.batch_id)))]
 
   const [attendance, homework, marks, payments] = await Promise.all([
-    all((f, t) => scoped(supabase.from('attendance').select('student_id, date, status').gte('date', d42).lte('date', today)).range(f, t)),
+    all((f, t) => scoped(supabase.from('attendance').select('student_id, date, status').gte('date', d42).lte('date', today)).order('id').range(f, t)),
     batchIds.length
       ? all((f, t) =>
           supabase
@@ -194,23 +203,25 @@ export async function loadChurnRisk(supabase: SupabaseClient, studentIds?: strin
             .in('batch_id', batchIds)
             .gte('due_date', `${d42}T00:00:00+05:30`)
             .lte('due_date', new Date().toISOString())
-            .range(f, t)
+            .order('id').range(f, t)
         )
       : Promise.resolve([] as Row[]),
     all((f, t) =>
       scoped(supabase.from('marks').select('student_id, score, updated_at, exam:exam_id(total_marks)').gte('updated_at', `${getDaysAgoIST(120)}T00:00:00+05:30`))
         .order('updated_at', { ascending: false })
-        .range(f, t)
+        .order('id').range(f, t)
     ),
-    all((f, t) => scoped(supabase.from('payments').select('student_id, due_date, month, year').eq('status', 'pending')).range(f, t)).catch(() => [] as Row[]),
+    all((f, t) => scoped(supabase.from('payments').select('student_id, due_date, month, year').eq('status', 'pending')).order('id').range(f, t)).catch(() => [] as Row[]),
   ])
 
   const submitted = new Set<string>()
   const hwIds = homework.map((h) => String(h.id))
-  for (let i = 0; i < hwIds.length; i += 200) {
-    const chunk = hwIds.slice(i, i + 200)
-    const rows = await all((f, t) => scoped(supabase.from('homework_submissions').select('homework_id, student_id').in('homework_id', chunk)).range(f, t))
-    for (const r of rows) submitted.add(`${r.homework_id}:${r.student_id}`)
+  // Three independent pages at most. Keep pagination within each chunk sequential.
+  for (let i = 0; i < hwIds.length; i += 600) {
+    await Promise.all(idChunks(hwIds.slice(i, i + 600)).map(async chunk => {
+      const rows = await all((f, t) => scoped(supabase.from('homework_submissions').select('homework_id, student_id').in('homework_id', chunk)).order('id').range(f, t))
+      for (const r of rows) submitted.add(`${r.homework_id}:${r.student_id}`)
+    }))
   }
 
   return computeChurnRisk({ ids, enrollments, attendance, homework, submitted, marks, payments, today, d21 })

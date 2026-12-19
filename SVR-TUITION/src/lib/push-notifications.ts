@@ -206,7 +206,6 @@ export async function subscribeToPush(): Promise<PushSubscription | null> {
       })
     }
 
-    console.log('Push subscription created:', subscription.endpoint)
     return subscription
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error)
@@ -252,27 +251,43 @@ export async function getCurrentSubscription(): Promise<PushSubscription | null>
   }
 }
 
-/**
- * Send subscription to server
- */
+function registerEndpoint(subscription: PushSubscription) {
+  return fetch('/api/push/subscribe', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ subscription: serializePushSubscription(subscription), enabled: true }),
+  })
+}
+
+// Multiple mounted controls may sync the same browser concurrently.
+const renewals = new Map<string, Promise<boolean>>()
+
+async function renewEndpoint(subscription: PushSubscription): Promise<boolean> {
+  const { pushManager } = await navigator.serviceWorker.ready
+  const current = await pushManager.getSubscription()
+  if (!current) return false
+  if (current.endpoint !== subscription.endpoint) return (await registerEndpoint(current)).ok
+  const options = current.options
+  if (!options.applicationServerKey || !await current.unsubscribe()) return false
+  const replacement = await pushManager.subscribe({
+    userVisibleOnly: true,
+    applicationServerKey: options.applicationServerKey,
+  })
+  return (await registerEndpoint(replacement)).ok
+}
+
 export async function saveSubscriptionToServer(subscription: PushSubscription): Promise<boolean> {
   try {
-    const payload = serializePushSubscription(subscription)
-
-    const response = await fetch('/api/push/subscribe', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        subscription: payload,
-        enabled: true,
-      }),
-    })
-
-    return response.ok
-  } catch (error) {
-    console.error('Error saving subscription:', error)
+    const response = await registerEndpoint(subscription)
+    if (response.status !== 409) return response.ok
+    if ((await response.json()).code !== 'renew_subscription') return false
+    let renewal = renewals.get(subscription.endpoint)
+    if (!renewal) {
+      renewal = renewEndpoint(subscription).finally(() => renewals.delete(subscription.endpoint))
+      renewals.set(subscription.endpoint, renewal)
+    }
+    return await renewal
+  } catch {
     return false
   }
 }
@@ -280,14 +295,14 @@ export async function saveSubscriptionToServer(subscription: PushSubscription): 
 /**
  * Remove push subscription from server for the current user.
  */
-export async function disablePushOnServer(): Promise<boolean> {
+export async function disablePushOnServer(endpoint?: string): Promise<boolean> {
   try {
     const response = await fetch('/api/push/subscribe', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ enabled: false }),
+      body: JSON.stringify({ enabled: false, subscription: endpoint ? { endpoint } : undefined }),
     })
 
     return response.ok

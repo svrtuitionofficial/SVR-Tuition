@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { computeChurnRisk, type ChurnInputs } from './churn-risk'
+import { computeChurnRisk, loadChurnRisk, type ChurnInputs } from './churn-risk'
 
 const base = (over: Partial<ChurnInputs> = {}): ChurnInputs => ({
   ids: ['s1'],
@@ -69,4 +69,42 @@ describe('computeChurnRisk', () => {
     )
     expect(out.map((r) => r.studentId)).toEqual(['s2', 's1'])
   })
+})
+
+it('pages in stable order and limits submission reads to three concurrent chunks', async () => {
+  let active = 0
+  let peak = 0
+  const sizes: number[] = []
+  const client = {
+    from(table: string) {
+      let ids: string[] = []
+      const order: string[] = []
+      return {
+        select() { return this },
+        eq() { return this },
+        gte() { return this },
+        lte() { return this },
+        in(_key: string, values: string[]) { ids = values; return this },
+        order(key: string) { order.push(key); return this },
+        async range() {
+          expect(order.at(-1)).toBe('id')
+          if (table === 'enrollments') return { data: [{ student_id: 's1', batch_id: 'b1' }] }
+          if (table === 'homework') return { data: Array.from({ length: 601 }, (_, i) => ({
+            id: String(i), batch_id: 'b1', due_date: String(1000 + i),
+          })) }
+          if (table === 'homework_submissions') {
+            sizes.push(ids.length)
+            peak = Math.max(peak, ++active)
+            await Promise.resolve()
+            active--
+            if (ids.includes('600')) return { data: [{ student_id: 's1', homework_id: '600' }] }
+          }
+          return { data: [] }
+        },
+      }
+    },
+  }
+  expect(await loadChurnRisk(client as unknown as Parameters<typeof loadChurnRisk>[0])).toEqual([])
+  expect(sizes).toEqual([200, 200, 200, 1])
+  expect(peak).toBe(3)
 })

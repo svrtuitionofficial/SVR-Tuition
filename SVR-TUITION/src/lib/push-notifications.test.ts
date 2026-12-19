@@ -34,6 +34,7 @@ function createMockSubscription(): PushSubscription {
 describe('push-notifications helper', () => {
   afterEach(() => {
     vi.restoreAllMocks()
+    vi.unstubAllGlobals()
   })
 
   it('serializes a PushSubscription in API format', () => {
@@ -102,4 +103,39 @@ describe('push-notifications helper', () => {
       )
     ).toBe(true)
   })
+})
+
+it('renews a conflicting subscription just once for concurrent syncs', async () => {
+  const original = createMockSubscription()
+  const replacement = createMockSubscription()
+  Object.assign(original.options, { applicationServerKey: new ArrayBuffer(65) })
+  Object.assign(replacement, { endpoint: 'https://example.com/push/sub-2' })
+  const manager = { getSubscription: async () => original, subscribe: vi.fn(async () => replacement) }
+  const send = vi.fn(async (_path: string, init: RequestInit) => {
+    const current = JSON.parse(String(init.body)).subscription.endpoint
+    return current === original.endpoint
+      ? Response.json({ code: 'renew_subscription' }, { status: 409 })
+      : Response.json({ success: true })
+  })
+  vi.stubGlobal('fetch', send)
+  vi.stubGlobal('navigator', { serviceWorker: { ready: Promise.resolve({ pushManager: manager }) } })
+  try {
+    expect(await Promise.all([saveSubscriptionToServer(original), saveSubscriptionToServer(original)])).toEqual([true, true])
+    expect(original.unsubscribe).toHaveBeenCalledOnce()
+    expect(manager.subscribe).toHaveBeenCalledOnce()
+    expect(send).toHaveBeenCalledTimes(3)
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
+it('keeps the current device subscription on transient server errors', async () => {
+  const sub = createMockSubscription()
+  vi.stubGlobal('fetch', async () => new Response(null, { status: 503 }))
+  try {
+    expect(await saveSubscriptionToServer(sub)).toBe(false)
+    expect(sub.unsubscribe).not.toHaveBeenCalled()
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })

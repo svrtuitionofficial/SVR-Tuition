@@ -23,7 +23,10 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
+    if (!body || typeof body !== 'object') {
+      return NextResponse.json({ error: 'Invalid subscription data' }, { status: 400 });
+    }
     const { subscription, enabled } = body;
 
     if (enabled === false) {
@@ -32,7 +35,8 @@ export async function POST(request: NextRequest) {
       if (subscription?.endpoint) {
         query = query.eq('endpoint', subscription.endpoint);
       }
-      await query;
+      const { error } = await query;
+      if (error) return NextResponse.json({ error: 'Failed to disable subscription' }, { status: 500 });
 
       return NextResponse.json({
         success: true,
@@ -66,35 +70,23 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Store or update the subscription (endpoint-first for multi-device, with user_id fallback)
-    let { error } = await supabase
-      .from('push_subscriptions')
-      .upsert({
-        user_id: user.id,
-        endpoint: subscription.endpoint,
-        p256dh: subscription.keys?.p256dh,
-        auth: subscription.keys?.auth,
-        expires_at: subscription.expirationTime ? new Date(subscription.expirationTime).toISOString() : null,
-        updated_at: new Date().toISOString()
-      }, {
-        onConflict: 'endpoint'
-      });
+    const expiry = subscription.expirationTime;
+    if (expiry != null && (typeof expiry !== 'number' || !Number.isFinite(new Date(expiry).getTime()))) {
+      return NextResponse.json({ error: 'Invalid expiration time' }, { status: 400 });
+    }
 
-    // If live DB hasn't run the multi-device migration yet, fallback seamlessly to user_id conflict
-    if (error && (error.message?.includes('constraint') || error.code === '42P10')) {
-      const fallbackResult = await supabase
-        .from('push_subscriptions')
-        .upsert({
-          user_id: user.id,
-          endpoint: subscription.endpoint,
-          p256dh: subscription.keys?.p256dh,
-          auth: subscription.keys?.auth,
-          expires_at: subscription.expirationTime ? new Date(subscription.expirationTime).toISOString() : null,
-          updated_at: new Date().toISOString()
-        }, {
-          onConflict: 'user_id'
-        });
-      error = fallbackResult.error;
+    // Never transfer another account's endpoint with an elevated client.
+    const { error } = await supabase.from('push_subscriptions').upsert({
+      user_id: user.id,
+      endpoint: subscription.endpoint,
+      p256dh: subscription.keys.p256dh,
+      auth: subscription.keys.auth,
+      expires_at: expiry == null ? null : new Date(expiry).toISOString(),
+      updated_at: new Date().toISOString(),
+    }, { onConflict: 'endpoint' });
+
+    if (error?.code === '42501' && error.message.includes('USING expression')) {
+      return NextResponse.json({ error: 'Renew this device subscription', code: 'renew_subscription' }, { status: 409 });
     }
 
     if (error) {
@@ -138,16 +130,20 @@ export async function GET(request: NextRequest) {
     }
 
     // Check if user has any active subscription
-    const { data: subscriptions } = await supabase
+    const { data: subscriptions, count, error } = await supabase
       .from('push_subscriptions')
-      .select('*')
-      .eq('user_id', user.id);
+      .select('endpoint, expires_at', { count: 'exact' })
+      .eq('user_id', user.id)
+      .order('updated_at', { ascending: false })
+      .limit(1);
+
+    if (error) return NextResponse.json({ error: 'Failed to read subscription' }, { status: 500 });
 
     const activeSub = subscriptions && subscriptions.length > 0 ? subscriptions[0] : null;
 
     return NextResponse.json({
       enabled: Boolean(subscriptions && subscriptions.length > 0),
-      subscriptionCount: subscriptions?.length || 0,
+      subscriptionCount: count ?? 0,
       subscription: activeSub ? {
         endpoint: activeSub.endpoint,
         expiresAt: activeSub.expires_at

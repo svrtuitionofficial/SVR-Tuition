@@ -66,8 +66,9 @@ export function NotificationToggle({
     try {
       if (state === 'on') {
         // Unsubscribe
+        const current = await getCurrentSubscription()
         const browserUnsubscribed = await unsubscribeFromPush()
-        const serverDisabled = await disablePushOnServer()
+        const serverDisabled = current && await disablePushOnServer(current.endpoint)
         if (browserUnsubscribed || serverDisabled) {
           setState('off')
         } else {

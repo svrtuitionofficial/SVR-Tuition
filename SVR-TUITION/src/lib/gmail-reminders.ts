@@ -12,7 +12,7 @@ interface PaymentReminderEmailInput {
   appUrl: string
 }
 
-let cachedTransporter: nodemailer.Transporter | null = null
+let cachedTransporter: ReturnType<typeof nodemailer.createTransport> | null = null
 
 function getMonthLabel(month: number | null, year: number | null): string {
   if (!month || !year) return 'this month'
@@ -41,7 +41,7 @@ export function isPaymentReminderMailerConfigured(): boolean {
   return Boolean(getMailerUser() && getMailerPassword())
 }
 
-function getTransporter(): nodemailer.Transporter {
+function getTransporter(): ReturnType<typeof nodemailer.createTransport> {
   if (isStagingEmailBlocked()) {
     throw new Error('Outbound email is blocked in staging sandbox')
   }

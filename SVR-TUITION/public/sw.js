@@ -7,7 +7,7 @@ const SW_ENV_TAG = (() => {
     return '';
   }
 })();
-const SW_VERSION = 'v8';
+const SW_VERSION = 'v9';
 const SHELL_CACHE = `svr-shell${SW_ENV_TAG}-${SW_VERSION}`;
 const RUNTIME_CACHE = `svr-runtime${SW_ENV_TAG}-${SW_VERSION}`;
 const API_CACHE = `svr-api${SW_ENV_TAG}-${SW_VERSION}`;
@@ -109,20 +109,25 @@ async function rememberNavigation(cache, request, response) {
     return;
   }
 
-  await cache.put(request, response.clone());
-  await cache.put(getNavigationCacheKey(requestUrl), response.clone());
+  if (forbidsStorage(response)) {
+    await cache.delete(request);
+    if (requestUrl.search) await cache.delete(getNavigationCacheKey(requestUrl));
+    return;
+  }
+  if (requestUrl.search) await cache.put(getNavigationCacheKey(requestUrl), response.clone());
+  await cache.put(request, response);
 }
 
 async function getOfflineNavigationFallback(request) {
   const url = new URL(request.url);
   if (isCacheableNavigation(url)) {
-    const navigationCache = await caches.open(NAVIGATION_CACHE);
-    const cachedResponse = await navigationCache.match(request) ||
-      await navigationCache.match(getNavigationCacheKey(url));
+    const navigationCache = await caches.open(NAVIGATION_CACHE).catch(() => null);
+    const cachedResponse = await navigationCache?.match(request).catch(() => null) ||
+      await navigationCache?.match(getNavigationCacheKey(url)).catch(() => null);
     if (cachedResponse) return cachedResponse;
   }
 
-  const offlineFallback = await caches.match(OFFLINE_FALLBACK_URL);
+  const offlineFallback = await caches.match(OFFLINE_FALLBACK_URL).catch(() => null);
   if (offlineFallback) {
     return offlineFallback;
   }
@@ -146,100 +151,48 @@ function isSafeApiReadRequest(request, url) {
   ) {
     return false;
   }
-  if (request.headers.get('authorization')) return false;
-
-  // Never cache tokenized URLs even when they are GET.
-  if (url.searchParams.has('token') || url.searchParams.has('code') || url.searchParams.has('key')) {
-    return false;
-  }
-
   return true;
+}
+
+function forbidsStorage(response) {
+  const control = response.headers.get('cache-control') || '';
+  return /(?:^|,)\s*(?:private|no-store|no-cache)\b/i.test(control);
 }
 
 function shouldCacheApiResponse(response) {
-  if (!response.ok) return false;
-
-  const explicitOptIn = (response.headers.get(API_CACHE_OPT_IN_HEADER) || '').toLowerCase();
-  if (explicitOptIn === API_CACHE_OPT_IN_VALUE) return true;
-
-  const cacheControl = (response.headers.get('cache-control') || '').toLowerCase();
-  if (!cacheControl.includes('public')) return false;
-  if (cacheControl.includes('private') || cacheControl.includes('no-store') || cacheControl.includes('no-cache')) {
-    return false;
-  }
-
-  return true;
+  if (!response.ok || forbidsStorage(response)) return false;
+  const optIn = (response.headers.get(API_CACHE_OPT_IN_HEADER) || '').toLowerCase();
+  return optIn === API_CACHE_OPT_IN_VALUE || /(?:^|,)\s*public\b/i.test(response.headers.get('cache-control') || '');
 }
 
-async function staleWhileRevalidate(event, request, cacheName) {
-  const cache = await caches.open(cacheName);
-  const cachedResponse = await cache.match(request);
+// Keep the worker alive for refreshes and writes without blocking response delivery.
+// Cache Storage is optional (quota, private browsing, eviction).
+async function cachedRead(event, request, cacheName, immutable = false) {
+  const api = cacheName === API_CACHE;
+  const cache = await caches.open(cacheName).catch(() => null);
+  const hit = cache && await cache.match(request).catch(() => null);
+  if (immutable && hit) return hit;
 
-  const networkPromise = fetch(request)
-    .then(async (networkResponse) => {
-      if (networkResponse.ok) {
-        await cache.put(request, networkResponse.clone());
-      }
-      return networkResponse;
-    })
-    .catch(() => null);
-
-  if (cachedResponse) {
-    event.waitUntil(networkPromise);
-    return cachedResponse;
+  const network = fetch(request);
+  if (cache) {
+    event.waitUntil(network.then(response => {
+      if (api ? !shouldCacheApiResponse(response) : forbidsStorage(response)) return cache.delete(request);
+      if (response.ok) return cache.put(request, response.clone());
+    }).catch(() => {}));
   }
-
-  const networkResponse = await networkPromise;
-  if (networkResponse) {
-    return networkResponse;
+  if (hit) return hit;
+  try {
+    return await network;
+  } catch {
+    return api
+      ? new Response(JSON.stringify({ error: 'Offline' }), {
+          status: 503, headers: { 'Content-Type': 'application/json' },
+        })
+      : new Response('Offline', { status: 503, statusText: 'Offline' });
   }
-
-  if (request.mode === 'navigate') {
-    const offlineFallback = await caches.match(OFFLINE_FALLBACK_URL);
-    if (offlineFallback) {
-      return offlineFallback;
-    }
-  }
-
-  return new Response('Offline', { status: 503, statusText: 'Offline' });
-}
-
-async function staleWhileRevalidateApi(event, request) {
-  const cache = await caches.open(API_CACHE);
-  const cachedResponse = await cache.match(request);
-
-  const networkPromise = fetch(request)
-    .then(async (networkResponse) => {
-      if (shouldCacheApiResponse(networkResponse)) {
-        await cache.put(request, networkResponse.clone());
-      } else {
-        await cache.delete(request);
-      }
-
-      return networkResponse;
-    })
-    .catch(() => null);
-
-  if (cachedResponse) {
-    event.waitUntil(networkPromise);
-    return cachedResponse;
-  }
-
-  const networkResponse = await networkPromise;
-  if (networkResponse) {
-    return networkResponse;
-  }
-
-  return new Response(JSON.stringify({ error: 'Offline' }), {
-    status: 503,
-    headers: { 'Content-Type': 'application/json' },
-  });
 }
 
 async function networkFirstNavigation(event, request) {
-  const cache = isCacheableNavigation(new URL(request.url))
-    ? await caches.open(NAVIGATION_CACHE).catch(() => null)
-    : null;
   let response;
   try {
     const preloadResponse = await event.preloadResponse?.catch(() => null);
@@ -248,7 +201,12 @@ async function networkFirstNavigation(event, request) {
     return getOfflineNavigationFallback(request);
   }
 
-  if (cache) await rememberNavigation(cache, request, response).catch(() => {});
+  if (isCacheableNavigation(new URL(request.url))) {
+    // Clone before handing the body to the browser.
+    const copy = response.clone();
+    event.waitUntil(caches.open(NAVIGATION_CACHE)
+      .then(cache => rememberNavigation(cache, request, copy)).catch(() => {}));
+  }
   return response;
 }
 
@@ -281,7 +239,7 @@ self.addEventListener('activate', (event) => {
       const cacheNames = await caches.keys();
       await Promise.all(
         cacheNames
-          .filter((name) => !ALL_CACHES.includes(name))
+          .filter((name) => /^svr-(shell|runtime|api|pages)-(staging-)?v\d+$/.test(name) && !ALL_CACHES.includes(name))
           .map((name) => caches.delete(name))
       );
       if (self.registration.navigationPreload) {
@@ -340,24 +298,23 @@ self.addEventListener('fetch', (event) => {
   // Skip auth route requests
   if (url.pathname.startsWith('/auth/')) return;
 
-  if (isRuntimeAssetRequest(url)) {
-    // Next's content-hashed bundles are immutable: no network request on a cache hit.
-    if (url.pathname.startsWith('/_next/static/')) {
-      event.respondWith(caches.open(RUNTIME_CACHE).then(async cache => {
-        const cached = await cache.match(request);
-        if (cached) return cached;
-        const response = await fetch(request);
-        if (response.ok) await cache.put(request, response.clone());
-        return response;
-      }));
-    } else {
-      event.respondWith(staleWhileRevalidate(event, request, RUNTIME_CACHE));
-    }
+  if (request.headers.get('authorization') || ['token', 'key', 'code'].some(k => url.searchParams.has(k))) return;
+
+  if (url.pathname === '/_next/image') {
+    const raw = url.searchParams.get('url') || '/';
+    if (!URL.canParse(raw, url.origin)) return;
+    const source = new URL(raw, url.origin);
+    if (source.searchParams.has('token') || source.pathname.startsWith('/api/')) return;
+  }
+
+  // Classify API URLs before extensions: a protected attachment may end in .png.
+  if (url.pathname.startsWith('/api/')) {
+    if (isSafeApiReadRequest(request, url)) event.respondWith(cachedRead(event, request, API_CACHE));
     return;
   }
 
-  if (isSafeApiReadRequest(request, url)) {
-    event.respondWith(staleWhileRevalidateApi(event, request));
+  if (isRuntimeAssetRequest(url)) {
+    event.respondWith(cachedRead(event, request, RUNTIME_CACHE, url.pathname.startsWith('/_next/static/')));
     return;
   }
 

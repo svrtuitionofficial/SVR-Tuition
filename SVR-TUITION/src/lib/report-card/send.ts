@@ -9,7 +9,7 @@ const mailUser = () => process.env.GMAIL_USER || ''
 const mailPass = () => process.env.GMAIL_APP_PASSWORD || ''
 export const isReportCardMailerConfigured = () => !isStagingEmailBlocked() && Boolean(mailUser() && mailPass())
 
-let transporter: nodemailer.Transporter | null = null
+let transporter: ReturnType<typeof nodemailer.createTransport> | null = null
 function getTransporter() {
   if (isStagingEmailBlocked()) {
     throw new Error('Outbound report card email is blocked in staging sandbox')
