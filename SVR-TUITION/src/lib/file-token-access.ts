@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { decodeFileAccessToken } from '@/lib/secure-file-access'
+import { streamDriveMediaResponse } from '@/lib/drive-media-response'
 
 type ServerClient = NonNullable<Awaited<ReturnType<typeof createClient>>>
 type Mode = 'view' | 'download'
@@ -35,16 +36,19 @@ const STORED_URL_COLUMNS: Array<[table: string, column: string]> = [
 ]
 
 /**
- * Stored links keep the uploader's token, which is bound to the uploader and expires after 30 minutes. Such a
- * token is still honoured when a row the viewer may read (RLS on the viewer's own client decides) stores it.
- * ponytail: leading-wildcard LIKE scans; only runs for expired/foreign tokens. Index or re-mint if it ever shows up.
+ * Check whether the signed-in viewer (via RLS on their own client) can read at least one row
+ * whose stored file URL column contains `ref` (a signed token or a Google Drive file ID).
  */
-export async function viewerCanReadStoredToken(supabase: ServerClient, token: string): Promise<boolean> {
+export async function viewerCanReadStoredRef(
+  supabase: ServerClient,
+  ref: string,
+  columns: ReadonlyArray<[table: string, column: string]> = STORED_URL_COLUMNS
+): Promise<boolean> {
   const db = supabase as any
   const hits = await Promise.all(
-    STORED_URL_COLUMNS.map(async ([table, column]) => {
+    columns.map(async ([table, column]) => {
       try {
-        const { data, error } = await db.from(table).select('id').like(column, `%${token}%`).limit(1)
+        const { data, error } = await db.from(table).select('id').like(column, `%${ref}%`).limit(1)
         return !error && Array.isArray(data) && data.length > 0
       } catch {
         return false
@@ -52,6 +56,15 @@ export async function viewerCanReadStoredToken(supabase: ServerClient, token: st
     })
   )
   return hits.some(Boolean)
+}
+
+/**
+ * Stored links keep the uploader's token, which is bound to the uploader and expires after 30 minutes. Such a
+ * token is still honoured when a row the viewer may read (RLS on the viewer's own client decides) stores it.
+ * ponytail: leading-wildcard LIKE scans; only runs for expired/foreign tokens. Index or re-mint if it ever shows up.
+ */
+export async function viewerCanReadStoredToken(supabase: ServerClient, token: string): Promise<boolean> {
+  return viewerCanReadStoredRef(supabase, token, STORED_URL_COLUMNS)
 }
 
 type FileRecord = { id: string; drive_file_id?: string | null; url?: string | null; category?: string | null; uploaded_by?: string | null }
@@ -154,6 +167,10 @@ export async function handleFileTokenRequest(request: NextRequest, mode: Mode): 
   }
 
   if (isDriveFileId(claims.fileId)) {
+    const dest = request.headers.get('sec-fetch-dest')
+    if (dest === 'image' || dest === 'audio' || dest === 'video' || request.nextUrl.searchParams.get('media') === '1') {
+      return streamDriveMediaResponse(claims.fileId, request, { download: mode === 'download' })
+    }
     return NextResponse.redirect(driveUrl(claims.fileId, mode))
   }
 

@@ -21,6 +21,7 @@ import { createClient } from '@/lib/supabase/client'
 import { readOfflineCache, writeOfflineCache } from '@/lib/offline-store'
 import { useOnlineSync } from '@/hooks/useOnlineSync'
 import { uploadFile } from '@/lib/upload-file'
+import { compressChatImage } from '@/lib/compress-image'
 import { validateFile } from '@/lib/file-validation'
 import { cn } from '@/lib/utils'
 import {
@@ -343,16 +344,17 @@ function AskDoubtDialog({ open, onOpenChange, profile, myBatches, faqs, onSent }
     return () => URL.revokeObjectURL(url)
   }, [file])
 
-  const pick = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const pick = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0]
     e.target.value = ''
     if (!f) return
-    const v = validateFile(f, 'chat_attachment')
+    const prepared = await compressChatImage(f)
+    const v = validateFile(prepared, 'chat_attachment')
     if (!v.valid) {
       toast.error(v.error || 'Invalid file')
       return
     }
-    setFile(f)
+    setFile(prepared)
   }
 
   const submit = async () => {
@@ -431,7 +433,7 @@ function AskDoubtDialog({ open, onOpenChange, profile, myBatches, faqs, onSent }
           <Textarea id="doubt-question" value={question} onChange={(e) => setQuestion(e.target.value)} placeholder="What exactly is confusing? Mention the question number." disabled={saving} />
         </div>
         {faqMatches.length > 0 && <FaqSuggestions matches={faqMatches} />}
-        <input ref={fileInputRef} type="file" accept=".pdf,.jpg,.jpeg,.png,image/jpeg,image/png,application/pdf" className="hidden" onChange={pick} />
+        <input ref={fileInputRef} type="file" accept=".pdf,.jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp,application/pdf" className="hidden" onChange={pick} />
         {file ? (
           <div className="flex items-center gap-3 rounded-xl border border-border p-2">
             {preview && (

@@ -31,6 +31,7 @@ export const PRODUCTION_IDENTIFIERS = {
     '145jchqwhdcLY0zKcURf0fnHQJP9k3EUL',
     '121nyXd4VHJ_0sYRgaPHo12LAuPs6EMf1',
     '1kfOgEapbsY_c3jg8tViyGOrnkUL0rKgO',
+    '1kuncpDEzaCpu_IT62cCI0gbWNzzkrOxo',
   ] as const,
 } as const
 
@@ -214,6 +215,8 @@ const GOOGLE_ID_ENV_KEYS = [
   'GOOGLE_DRIVE_PAYMENT_PROOFS_FOLDER_ID',
   'GOOGLE_DRIVE_TEST_PAPERS_FOLDER_ID',
   'GOOGLE_DRIVE_DOUBTS_FOLDER_ID',
+  'GOOGLE_DRIVE_VOICE_FOLDER_ID',
+  'GOOGLE_DRIVE_VOICE_NOTES_FOLDER_ID',
 ] as const
 
 export interface StagingValidationResult {

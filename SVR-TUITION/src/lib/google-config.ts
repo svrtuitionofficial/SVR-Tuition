@@ -14,8 +14,10 @@ export const DEFAULT_HOMEWORK_SUBMISSIONS_FOLDER_ID = '1_K0D5eLenE8T78TSm3kNIqGL
 export const DEFAULT_ANSWER_SUBMISSIONS_FOLDER_ID = '1mTS-72r5f84SAvXxrZLSuWzAipo8YqmS'
 export const DEFAULT_TEST_PAPERS_FOLDER_ID = '1jnxDh2ovHhEeUCClSO7Kl-JSns9BIiZi'
 
-// Dedicated folders for Chat Attachments and Avatars
+// Dedicated folders for Chat Attachments, Doubts, Voice Notes, and Avatars
 export const DEFAULT_CHAT_ATTACHMENTS_FOLDER_ID = '1fyLQGRC1GDKNAaiIsdUBSSyImlr8hpbk'
+export const DEFAULT_DOUBTS_FOLDER_ID = '1kfOgEapbsY_c3jg8tViyGOrnkUL0rKgO'
+export const DEFAULT_VOICE_FOLDER_ID = '1kuncpDEzaCpu_IT62cCI0gbWNzzkrOxo'
 export const DEFAULT_AVATARS_FOLDER_ID = '18Tuwo77ttztDwtEg51In6Pr6XocMaOdG'
 
 // Result marksheets (tutor marks entry) and fee payment proofs (UPI/GPay screenshots; private, never link-shared)
@@ -65,6 +67,20 @@ export function getChatAttachmentsFolderId(): string {
   return resolveGoogleResourceId(
     ['GOOGLE_DRIVE_CHAT_FOLDER_ID', 'GOOGLE_DRIVE_CHAT_ATTACHMENTS_FOLDER_ID'],
     DEFAULT_CHAT_ATTACHMENTS_FOLDER_ID
+  )
+}
+
+export function getDoubtsFolderId(): string {
+  return resolveGoogleResourceId(
+    ['GOOGLE_DRIVE_DOUBTS_FOLDER_ID'],
+    DEFAULT_DOUBTS_FOLDER_ID
+  )
+}
+
+export function getVoiceFolderId(): string {
+  return resolveGoogleResourceId(
+    ['GOOGLE_DRIVE_VOICE_FOLDER_ID', 'GOOGLE_DRIVE_VOICE_NOTES_FOLDER_ID'],
+    DEFAULT_VOICE_FOLDER_ID
   )
 }
 

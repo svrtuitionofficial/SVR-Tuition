@@ -4,12 +4,14 @@ import {
   buildThreadRows,
   chatDayLabel,
   chatRestriction,
+  extractDriveIdFromUrl,
   isAudioAttachment,
   isImageAttachment,
   lastMessagePreview,
   mergeNewestPage,
   mergeOlderPage,
   oldestSettled,
+  resolveChatMediaUrl,
   type ChatMessage,
 } from './chat-thread'
 
@@ -114,5 +116,49 @@ describe('lastMessagePreview', () => {
     expect(lastMessagePreview({ text: 'hi' })).toBe('hi')
     expect(lastMessagePreview({ text: null, attachment_name: 'a.pdf' })).toBe('📎 a.pdf')
     expect(lastMessagePreview({ text: null, attachment_url: null })).toBe('🚫 Message deleted')
+  })
+})
+
+describe('extractDriveIdFromUrl / resolveChatMediaUrl', () => {
+  const id = '1fyLQGRC1GDKNAaiIsdUBSSyImlr8hpbk'
+
+  it('extracts Drive IDs from view, preview, uc, thumbnail, and proxy URLs', () => {
+    expect(extractDriveIdFromUrl(`https://drive.google.com/file/d/${id}/view`)).toBe(id)
+    expect(extractDriveIdFromUrl(`https://drive.google.com/file/d/${id}/preview`)).toBe(id)
+    expect(extractDriveIdFromUrl(`https://drive.google.com/uc?export=download&id=${id}`)).toBe(id)
+    expect(extractDriveIdFromUrl(`https://drive.google.com/thumbnail?id=${id}&sz=w800`)).toBe(id)
+    expect(extractDriveIdFromUrl(`/api/drive/media/${id}`)).toBe(id)
+    expect(extractDriveIdFromUrl('https://example.supabase.co/storage/v1/object/public/chat-attachments/a.png')).toBeNull()
+  })
+
+  it('rewrites Google Drive URLs to the same-origin streaming proxy and preserves non-Drive URLs', () => {
+    expect(resolveChatMediaUrl(`https://drive.google.com/file/d/${id}/view`)).toBe(`/api/drive/media/${id}`)
+    expect(resolveChatMediaUrl(`https://drive.google.com/file/d/${id}/view`, { download: true, name: 'photo.jpg' })).toBe(
+      `/api/drive/media/${id}?download=1&name=photo.jpg`
+    )
+    expect(resolveChatMediaUrl(`/api/drive/media/${id}`, { download: true, name: 'note.webm' })).toBe(
+      `/api/drive/media/${id}?download=1&name=note.webm`
+    )
+    expect(resolveChatMediaUrl('/api/files/view?token=abc')).toBe('/api/files/view?token=abc')
+    expect(resolveChatMediaUrl('https://proj.supabase.co/storage/v1/object/public/chat-attachments/u1/a.png')).toBe(
+      '/api/storage/media?bucket=chat-attachments&path=u1%2Fa.png'
+    )
+    expect(
+      resolveChatMediaUrl('https://proj.supabase.co/storage/v1/object/public/homework/doubts/u1/q.jpg', {
+        download: true,
+        name: 'q.jpg',
+      })
+    ).toBe('/api/storage/media?bucket=homework&path=doubts%2Fu1%2Fq.jpg&download=1&name=q.jpg')
+    expect(
+      resolveChatMediaUrl('/api/storage/media?bucket=chat-attachments&path=u1%2Fa.png', {
+        download: true,
+        name: 'a.png',
+      })
+    ).toBe('/api/storage/media?bucket=chat-attachments&path=u1%2Fa.png&download=1&name=a.png')
+    expect(resolveChatMediaUrl('https://proj.supabase.co/storage/v1/object/public/avatars/u1.png')).toBe(
+      'https://proj.supabase.co/storage/v1/object/public/avatars/u1.png'
+    )
+    expect(resolveChatMediaUrl('blob:https://app/123')).toBe('blob:https://app/123')
+    expect(resolveChatMediaUrl(null)).toBe('')
   })
 })

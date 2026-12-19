@@ -27,7 +27,7 @@ import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { UserAvatar } from '@/components/ui/UserAvatar'
-import { buildThreadRows, isMessageDeleted, type ChatMessage } from '@/lib/chat-thread'
+import { buildThreadRows, isMessageDeleted, resolveChatMediaUrl, type ChatMessage } from '@/lib/chat-thread'
 import { ACCENT, MessageBubble, type ChatAccent, type ConversationPeer } from './MessageBubble'
 import { VoiceNoteButton } from './VoiceNoteButton'
 
@@ -120,6 +120,10 @@ export function ConversationView({
   const [confirmDelete, setConfirmDelete] = useState<ChatMessage | null>(null)
   const [profileOpen, setProfileOpen] = useState(false)
   const [lightbox, setLightbox] = useState<ChatMessage | null>(null)
+  const [lightboxFailed, setLightboxFailed] = useState(false)
+  useEffect(() => {
+    setLightboxFailed(false)
+  }, [lightbox?.attachment_url])
   const [awayFromLatest, setAwayFromLatest] = useState(false)
   const listRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
@@ -683,21 +687,36 @@ export function ConversationView({
           <DialogHeader className="pb-2">
             <DialogTitle className="text-sm font-bold truncate">{lightbox?.attachment_name || 'Attachment Preview'}</DialogTitle>
           </DialogHeader>
-          {lightbox?.attachment_url && (
-            <div className="space-y-3">
-              <div className="rounded-2xl overflow-hidden bg-black/5 flex items-center justify-center max-h-[70vh]">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={lightbox.attachment_url} alt={lightbox.attachment_name || 'Image'} className="max-h-[65vh] w-auto object-contain rounded-xl" />
+          {lightbox?.attachment_url && (() => {
+            const viewUrl = resolveChatMediaUrl(lightbox.attachment_url)
+            const dlUrl = resolveChatMediaUrl(lightbox.attachment_url, { download: true, name: lightbox.attachment_name })
+            return (
+              <div className="space-y-3">
+                <div className="rounded-2xl overflow-hidden bg-black/5 flex items-center justify-center max-h-[70vh] min-h-[160px]">
+                  {lightboxFailed ? (
+                    <p className="px-4 py-8 text-xs text-muted-foreground text-center">
+                      Preview unavailable. Use &ldquo;Download Original&rdquo; below to open the file.
+                    </p>
+                  ) : (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={viewUrl}
+                      alt={lightbox.attachment_name || 'Image'}
+                      onError={() => setLightboxFailed(true)}
+                      className="max-h-[65vh] w-auto object-contain rounded-xl"
+                    />
+                  )}
+                </div>
+                <div className="flex justify-end">
+                  <Button variant="outline" size="sm" asChild className="rounded-xl gap-1.5 text-xs">
+                    <a href={dlUrl} target="_blank" rel="noopener noreferrer" download={lightbox.attachment_name || 'image'}>
+                      <Download className="w-4 h-4" /> Download Original
+                    </a>
+                  </Button>
+                </div>
               </div>
-              <div className="flex justify-end">
-                <Button variant="outline" size="sm" asChild className="rounded-xl gap-1.5 text-xs">
-                  <a href={lightbox.attachment_url} target="_blank" rel="noopener noreferrer" download={lightbox.attachment_name || 'image'}>
-                    <Download className="w-4 h-4" /> Download Original
-                  </a>
-                </Button>
-              </div>
-            </div>
-          )}
+            )
+          })()}
         </DialogContent>
       </Dialog>
     </div>

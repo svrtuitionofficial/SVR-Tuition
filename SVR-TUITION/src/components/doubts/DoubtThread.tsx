@@ -7,19 +7,21 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
-import { ArrowLeft, CircleCheck, EllipsisVertical, Paperclip, Pin, PinOff, RotateCcw, Send, SquarePen, X } from 'lucide-react'
+import { ArrowLeft, CircleCheck, Download, EllipsisVertical, Eye, ImageOff, Paperclip, Pin, PinOff, RotateCcw, Send, SquarePen, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Textarea } from '@/components/ui/textarea'
 import { PageState } from '@/components/ui/PageState'
 import { createClient } from '@/lib/supabase/client'
 import { readOfflineCache, writeOfflineCache } from '@/lib/offline-store'
 import { useOnlineSync } from '@/hooks/useOnlineSync'
 import { uploadFile } from '@/lib/upload-file'
+import { compressChatImage } from '@/lib/compress-image'
 import { validateFile } from '@/lib/file-validation'
 import { cn } from '@/lib/utils'
 import { chatRestriction, doubtStatus, errorMessage, formatDateTime, type BatchFaq, type Doubt, type DoubtReply, type DoubtStatus } from '@/lib/doubts'
-import { isAudioAttachment } from '@/lib/chat-thread'
+import { isAudioAttachment, isImageAttachment, resolveChatMediaUrl } from '@/lib/chat-thread'
 import { VoiceNoteButton } from '@/components/chat/VoiceNoteButton'
 import { FaqEditorDialog, UnpinFaqDialog, fetchDoubtFaq, type FaqEditorConfig } from './BatchFaq'
 import { DoubtStatusBadge } from './DoubtStatusBadge'
@@ -42,6 +44,8 @@ export default function DoubtThread({ role, id }: { role: DoubtRole; id: string 
   const [menuOpen, setMenuOpen] = useState(false)
   const [editor, setEditor] = useState<FaqEditorConfig | null>(null)
   const [unpinning, setUnpinning] = useState<BatchFaq | null>(null)
+  const [lightbox, setLightbox] = useState<{ url: string; name: string | null } | null>(null)
+  const [failedImages, setFailedImages] = useState<Record<string, boolean>>({})
   const fileInputRef = useRef<HTMLInputElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const uid = profile?.id ?? null
@@ -132,16 +136,17 @@ export default function DoubtThread({ role, id }: { role: DoubtRole; id: string 
     return senderId === doubt?.student_id ? 'Student' : 'Tutor'
   }
 
-  const pick = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const pick = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0]
     e.target.value = ''
     if (!f) return
-    const v = validateFile(f, 'chat_attachment')
+    const prepared = await compressChatImage(f)
+    const v = validateFile(prepared, 'chat_attachment')
     if (!v.valid) {
       toast.error(v.error || 'Invalid file')
       return
     }
-    setFile(f)
+    setFile(prepared)
   }
 
   const send = async () => {
@@ -242,20 +247,56 @@ export default function DoubtThread({ role, id }: { role: DoubtRole; id: string 
     }
   }
 
-  const attachmentButton = (url: string, name: string | null, fallback: string) =>
-    isAudioAttachment(name, url) ? (
-      <div className="max-w-full min-w-[220px] rounded-xl border border-border/60 bg-background/70 p-2 space-y-1">
-        <p className="text-[11px] font-semibold truncate text-foreground">{name ?? 'Voice note'}</p>
-        <audio controls preload="none" src={url} className="w-full h-8">
-          Your browser does not support audio playback.
-        </audio>
-      </div>
-    ) : (
-      <Button type="button" variant="outline" size="sm" onClick={() => open(url)} className="max-w-full gap-1.5 rounded-xl">
+  const attachmentButton = (url: string, name: string | null, fallback: string) => {
+    const mediaUrl = resolveChatMediaUrl(url)
+    const downloadUrl = resolveChatMediaUrl(url, { download: true, name })
+    if (isAudioAttachment(name, url)) {
+      return (
+        <div className="max-w-full min-w-[220px] rounded-xl border border-border/60 bg-background/70 p-2 space-y-1">
+          <p className="text-[11px] font-semibold truncate text-foreground">{name ?? 'Voice note'}</p>
+          <audio controls preload="none" src={mediaUrl} className="w-full h-8">
+            Your browser does not support audio playback.
+          </audio>
+        </div>
+      )
+    }
+    if (isImageAttachment(name, url)) {
+      if (failedImages[mediaUrl]) {
+        return (
+          <Button type="button" variant="outline" size="sm" onClick={() => open(downloadUrl)} className="max-w-full gap-1.5 rounded-xl">
+            <ImageOff className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">{name ?? fallback}</span>
+          </Button>
+        )
+      }
+      return (
+        <button
+          type="button"
+          onClick={() => setLightbox({ url, name })}
+          className="group relative block overflow-hidden rounded-xl border border-border/60 bg-muted/40 w-[220px] max-w-full text-left"
+          aria-label={name ?? fallback}
+        >
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={mediaUrl}
+            alt={name ?? fallback}
+            loading="lazy"
+            onError={() => setFailedImages((prev) => ({ ...prev, [mediaUrl]: true }))}
+            className="h-[150px] w-full object-cover transition-transform group-hover:scale-105"
+          />
+          <span className="absolute bottom-1.5 right-1.5 inline-flex items-center gap-1 rounded-md bg-black/65 px-1.5 py-0.5 text-[9.5px] font-bold text-white">
+            <Eye className="h-3 w-3" /> View Photo
+          </span>
+        </button>
+      )
+    }
+    return (
+      <Button type="button" variant="outline" size="sm" onClick={() => open(mediaUrl)} className="max-w-full gap-1.5 rounded-xl">
         <Paperclip className="h-3.5 w-3.5 shrink-0" />
         <span className="truncate">{name ?? fallback}</span>
       </Button>
     )
+  }
 
   const header = (
     <div className="flex items-center justify-between gap-3">
@@ -408,7 +449,7 @@ export default function DoubtThread({ role, id }: { role: DoubtRole; id: string 
           disabled={sending}
           aria-label={isStaff ? 'Write the explanation' : 'Add a follow-up'}
         />
-        <input ref={fileInputRef} type="file" accept=".pdf,.jpg,.jpeg,.png,.webm,.m4a,.ogg,.mp3,.wav,image/jpeg,image/png,application/pdf,audio/*" className="hidden" onChange={pick} />
+        <input ref={fileInputRef} type="file" accept=".pdf,.jpg,.jpeg,.png,.webp,.webm,.m4a,.ogg,.mp3,.wav,image/jpeg,image/png,image/webp,application/pdf,audio/*" className="hidden" onChange={pick} />
         {file && (
           <div className="flex items-center gap-2 rounded-lg border border-border p-1.5">
             <p className="min-w-0 flex-1 truncate text-xs text-foreground">{file.name}</p>
@@ -442,6 +483,38 @@ export default function DoubtThread({ role, id }: { role: DoubtRole; id: string 
           </Button>
         </div>
       </div>
+
+      <Dialog open={Boolean(lightbox)} onOpenChange={(o) => !o && setLightbox(null)}>
+        <DialogContent className="max-w-2xl p-4 rounded-3xl">
+          <DialogHeader className="pb-2">
+            <DialogTitle className="text-sm font-bold truncate">{lightbox?.name || 'Attachment Preview'}</DialogTitle>
+          </DialogHeader>
+          {lightbox && (
+            <div className="space-y-3">
+              <div className="rounded-2xl overflow-hidden bg-black/5 flex items-center justify-center max-h-[70vh]">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={resolveChatMediaUrl(lightbox.url)}
+                  alt={lightbox.name || 'Attachment'}
+                  className="max-h-[65vh] w-auto object-contain rounded-xl"
+                />
+              </div>
+              <div className="flex justify-end">
+                <Button variant="outline" size="sm" asChild className="rounded-xl gap-1.5 text-xs">
+                  <a
+                    href={resolveChatMediaUrl(lightbox.url, { download: true, name: lightbox.name })}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    download={lightbox.name || 'attachment'}
+                  >
+                    <Download className="h-4 w-4" /> Download Original
+                  </a>
+                </Button>
+              </div>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
 
       {canPin && (
         <>

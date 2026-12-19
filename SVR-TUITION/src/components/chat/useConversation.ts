@@ -5,12 +5,15 @@ import { toast } from 'sonner'
 import { createClient } from '@/lib/supabase/client'
 import { sendOrQueueRequest } from '@/lib/offline-queue'
 import { uploadFile } from '@/lib/upload-file'
+import { compressChatImage } from '@/lib/compress-image'
+import { validateFile } from '@/lib/file-validation'
+import { FILE_SIZE_LIMITS } from '@/types/database'
 import type { OfflineQueueEntry } from '@/lib/offline-store'
 import { useVibration } from '@/hooks/use-vibration'
 import { applyMessageUpdate, chatQueueSnippet, chatRestriction, toChatMessage, type ChatMessage, type ChatRestrictionProfile } from '@/lib/chat-thread'
 import { useChatThread, type ChatThread } from './useChatThread'
 
-export const CHAT_MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024
+export const CHAT_MAX_ATTACHMENT_BYTES = FILE_SIZE_LIMITS.chat_attachment
 
 function createTempMessageId(): string {
   const c = typeof globalThis !== 'undefined' ? globalThis.crypto : undefined
@@ -258,19 +261,24 @@ export function useConversation({ me, profile, peerId, peerName, topic, attachme
   const pickAttachment = useCallback(
     async (file: File) => {
       if (!me || !peerId || blocked()) return
-      if (file.size > CHAT_MAX_ATTACHMENT_BYTES) {
-        toast.error('File size exceeds 15MB')
-        return
-      }
       setUploading(true)
       setSending(true)
       lightClick()
       const tempId = createTempMessageId()
-      const toastId = toast.loading(`Uploading ${file.name}...`)
+      const toastId = toast.loading(`Preparing ${file.name}...`)
       try {
-        const up = await uploadFile(file, 'chat_attachment', me)
+        const prepared = await compressChatImage(file)
+        const validation = validateFile(prepared, 'chat_attachment')
+        if (!validation.valid) {
+          toast.dismiss(toastId)
+          errorPattern()
+          toast.error(validation.error || 'Invalid attachment')
+          return
+        }
+        toast.loading(`Uploading ${prepared.name}...`, { id: toastId })
+        const up = await uploadFile(prepared, 'chat_attachment', me)
         toast.dismiss(toastId)
-        const name = up.fileName || file.name
+        const name = up.fileName || prepared.name
         setMessages((prev) => [
           ...prev,
           { id: tempId, sender_id: me, receiver_id: peerId, text: null, attachment_url: up.url, attachment_name: name, is_read: false, created_at: new Date().toISOString(), is_pending: true },

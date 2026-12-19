@@ -100,6 +100,89 @@ export function isAudioAttachment(name: string | null | undefined, url: string |
   return AUDIO_RE.test(target)
 }
 
+/**
+ * Pure regex extractor for Google Drive file IDs (client-safe; no Node/googleapis imports).
+ */
+export function extractDriveIdFromUrl(url: string): string | null {
+  const trimmed = url.trim()
+  const mediaMatch = trimmed.match(/\/api\/drive\/media\/([a-zA-Z0-9_-]{10,})/)
+  if (mediaMatch) return mediaMatch[1]
+  const pathMatch = trimmed.match(/\/file\/d\/([a-zA-Z0-9_-]{10,})/)
+  if (pathMatch) return pathMatch[1]
+  if (trimmed.includes('drive.google.com')) {
+    const idMatch = trimmed.match(/[?&]id=([a-zA-Z0-9_-]{10,})/)
+    if (idMatch) return idMatch[1]
+  }
+  return null
+}
+
+const PRIVATE_SUPABASE_BUCKETS = new Set([
+  'chat-attachments',
+  'homework',
+  'payment-proofs',
+  'test-papers',
+  'test-submissions',
+])
+
+const SUPABASE_OBJECT_RE = /\/storage\/v1\/object\/(?:public|authenticated)\/([^/?#]+)\/([^?#]+)/
+
+/**
+ * Rewrite stored Google Drive viewer URLs (`.../file/d/<id>/view`, `/preview`, `uc?id=...`,
+ * `thumbnail?id=...`) to `/api/drive/media/<id>`, and rewrite private Supabase Storage URLs
+ * (`public`/`authenticated` on non-avatar buckets) to `/api/storage/media?bucket=...&path=...`
+ * so `<img>`, `<audio>`, and download links receive real bytes instead of HTML pages or 400s.
+ * Legacy `/api/files/view?token=...`, public `avatars`, `blob:`, and `data:` URLs are left intact.
+ */
+export function resolveChatMediaUrl(
+  url: string | null | undefined,
+  options?: { download?: boolean; name?: string | null }
+): string {
+  if (!url) return ''
+  const trimmed = url.trim()
+  if (!trimmed) return ''
+  if (trimmed.startsWith('blob:') || trimmed.startsWith('data:')) return trimmed
+
+  const driveId = extractDriveIdFromUrl(trimmed)
+  if (driveId) {
+    const base = `/api/drive/media/${driveId}`
+    if (!options?.download) return base
+    const qs = new URLSearchParams({ download: '1' })
+    if (options.name?.trim()) qs.set('name', options.name.trim())
+    return `${base}?${qs.toString()}`
+  }
+
+  if (trimmed.startsWith('/api/storage/media?')) {
+    if (!options?.download) return trimmed
+    try {
+      const parsed = new URL(trimmed, 'http://localhost')
+      parsed.searchParams.set('download', '1')
+      if (options.name?.trim()) parsed.searchParams.set('name', options.name.trim())
+      return `${parsed.pathname}?${parsed.searchParams.toString()}`
+    } catch {
+      return trimmed
+    }
+  }
+
+  const storageMatch = trimmed.match(SUPABASE_OBJECT_RE)
+  if (storageMatch && PRIVATE_SUPABASE_BUCKETS.has(storageMatch[1])) {
+    const bucket = storageMatch[1]
+    let path = storageMatch[2]
+    try {
+      path = decodeURIComponent(path)
+    } catch {
+      // keep raw path segment
+    }
+    const qs = new URLSearchParams({ bucket, path })
+    if (options?.download) {
+      qs.set('download', '1')
+      if (options.name?.trim()) qs.set('name', options.name.trim())
+    }
+    return `/api/storage/media?${qs.toString()}`
+  }
+
+  return trimmed
+}
+
 function sameDay(a: Date, b: Date): boolean {
   return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate()
 }

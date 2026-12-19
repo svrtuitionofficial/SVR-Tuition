@@ -395,8 +395,83 @@ export async function deleteFileFromDrive(fileId: string): Promise<void> {
  * Handles: https://drive.google.com/file/d/FILE_ID/view
  */
 export function extractDriveFileId(url: string): string | null {
-  const match = url.match(/\/file\/d\/([a-zA-Z0-9_-]+)/)
-  return match ? match[1] : null
+  const trimmed = url.trim()
+  const mediaMatch = trimmed.match(/\/api\/drive\/media\/([a-zA-Z0-9_-]{10,})/)
+  if (mediaMatch) return mediaMatch[1]
+  const match = trimmed.match(/\/file\/d\/([a-zA-Z0-9_-]+)/)
+  if (match) return match[1]
+  try {
+    const parsed = new URL(trimmed, 'http://localhost')
+    const idParam = parsed.searchParams.get('id')
+    if (
+      idParam &&
+      /^[a-zA-Z0-9_-]{10,}$/.test(idParam) &&
+      (parsed.hostname.includes('drive.google.com') || parsed.pathname.includes('/thumbnail'))
+    ) {
+      return idParam
+    }
+  } catch {
+    // ignore malformed URL
+  }
+  return null
+}
+
+export interface DriveMediaStreamResult {
+  stream: Readable
+  status: number
+  contentType: string
+  contentLength?: string
+  contentRange?: string
+  fileName?: string
+}
+
+/**
+ * Stream a file's raw bytes from Google Drive, forwarding HTTP Range headers so
+ * `<audio>` seeking and iOS Safari playback receive `206 Partial Content`.
+ */
+export async function streamFileFromDrive(
+  fileId: string,
+  rangeHeader?: string | null
+): Promise<DriveMediaStreamResult> {
+  return withDriveClient(async (drive) => {
+    const meta = await drive.files.get({
+      fileId,
+      fields: 'id, name, mimeType, size',
+      ...SHARED_DRIVE_FILE_OPTIONS,
+    })
+
+    const headers: Record<string, string> = {}
+    if (rangeHeader && /^bytes=\d*-\d*(,\s*\d*-\d*)*$/i.test(rangeHeader.trim())) {
+      headers.Range = rangeHeader.trim()
+    }
+
+    const res = await drive.files.get(
+      { fileId, alt: 'media', ...SHARED_DRIVE_FILE_OPTIONS },
+      {
+        responseType: 'stream',
+        headers: Object.keys(headers).length > 0 ? headers : undefined,
+        validateStatus: (status) => (status >= 200 && status < 300) || status === 206,
+      }
+    )
+
+    const resHeaders = (res.headers ?? {}) as Record<string, unknown>
+    const readHeader = (k: string): string | undefined => {
+      const v = resHeaders[k] ?? resHeaders[k.toLowerCase()]
+      return typeof v === 'string' && v.length > 0 ? v : undefined
+    }
+
+    const rawMime = meta.data.mimeType || readHeader('content-type') || 'application/octet-stream'
+    const contentType = rawMime.split(';')[0].trim() || 'application/octet-stream'
+
+    return {
+      stream: res.data as Readable,
+      status: res.status === 206 ? 206 : 200,
+      contentType,
+      contentLength: readHeader('content-length') ?? (meta.data.size ? String(meta.data.size) : undefined),
+      contentRange: readHeader('content-range'),
+      fileName: meta.data.name ?? undefined,
+    }
+  })
 }
 
 /**

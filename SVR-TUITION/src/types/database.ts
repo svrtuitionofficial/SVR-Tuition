@@ -1297,7 +1297,7 @@ export const FILE_SIZE_LIMITS = {
   homework_submission: 10 * 1024 * 1024, // 10MB
   test_paper: 20 * 1024 * 1024, // 20MB
   test_submission: 15 * 1024 * 1024, // 15MB
-  chat_attachment: 5 * 1024 * 1024, // 5MB
+  chat_attachment: 4 * 1024 * 1024, // 4MB (safe under Vercel 4.5MB body limit)
   avatar: 2 * 1024 * 1024, // 2MB
   corrected_submission: 25 * 1024 * 1024, // 25MB
 } as const
@@ -1307,7 +1307,7 @@ export const ALLOWED_EXTENSIONS = {
   homework_submission: ['pdf', 'doc', 'docx', 'jpg', 'jpeg', 'png'],
   test_paper: ['pdf'],
   test_submission: ['pdf', 'jpg', 'jpeg', 'png'],
-  chat_attachment: ['pdf', 'jpg', 'jpeg', 'png', 'doc', 'docx', 'webm', 'm4a', 'ogg', 'mp3', 'wav'],
+  chat_attachment: ['pdf', 'jpg', 'jpeg', 'png', 'webp', 'doc', 'docx', 'webm', 'm4a', 'ogg', 'mp3', 'wav'],
   avatar: ['jpg', 'jpeg', 'png', 'webp'],
   corrected_submission: [] as readonly string[],
 } as const

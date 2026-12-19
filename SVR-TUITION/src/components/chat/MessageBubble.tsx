@@ -1,10 +1,10 @@
 'use client'
 
-import React, { useRef } from 'react'
-import { AlertCircle, Ban, Check, CheckCheck, Clock, CornerUpLeft, Download, Eye, FileText, Info, RefreshCw, Trash2 } from 'lucide-react'
+import React, { useEffect, useRef, useState } from 'react'
+import { AlertCircle, Ban, Check, CheckCheck, Clock, CornerUpLeft, Download, Eye, FileText, ImageOff, Info, RefreshCw, Trash2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { UserAvatar } from '@/components/ui/UserAvatar'
-import { chatTime, isAudioAttachment, isImageAttachment, isMessageDeleted, isMessageDelivered, type ChatMessage } from '@/lib/chat-thread'
+import { chatTime, isAudioAttachment, isImageAttachment, isMessageDeleted, isMessageDelivered, resolveChatMediaUrl, type ChatMessage } from '@/lib/chat-thread'
 
 export interface ConversationPeer {
   id: string
@@ -86,6 +86,12 @@ export function MessageBubble({
   const a = ACCENT[accent]
   const isImage = Boolean(m.attachment_url) && isImageAttachment(m.attachment_name, m.attachment_url)
   const isAudio = Boolean(m.attachment_url) && isAudioAttachment(m.attachment_name, m.attachment_url)
+  const mediaUrl = resolveChatMediaUrl(m.attachment_url)
+  const downloadUrl = resolveChatMediaUrl(m.attachment_url, { download: true, name: m.attachment_name })
+  const [imgFailed, setImgFailed] = useState(false)
+  useEffect(() => {
+    setImgFailed(false)
+  }, [mediaUrl])
   const deleted = isMessageDeleted(m)
   const delivered = isMessageDelivered(m)
   const hasText = Boolean(m.text && m.text.trim().length > 0)
@@ -122,18 +128,42 @@ export function MessageBubble({
 
   const attachment = m.attachment_url ? (
     isImage ? (
-      <button
-        type="button"
-        onClick={() => onOpenLightbox(m)}
-        className="group relative block rounded-xl overflow-hidden border border-black/10 w-[210px] max-w-full bg-black/5 mb-1 text-left"
-        aria-label={m.attachment_name || 'Image attachment'}
-      >
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src={m.attachment_url} alt={m.attachment_name || 'Image'} loading="lazy" className="w-full h-[140px] object-cover group-hover:scale-105 transition-transform" />
-        <span className="absolute bottom-1.5 right-1.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-black/65 text-white text-[9.5px] font-bold">
-          <Eye className="w-3 h-3" /> View Photo
-        </span>
-      </button>
+      imgFailed ? (
+        <a
+          href={downloadUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          className={cn(
+            'flex items-center gap-2 p-2.5 rounded-xl min-w-[180px] max-w-[240px] mb-1 border',
+            mine ? 'bg-white/15 border-white/25 text-white' : 'bg-slate-50 dark:bg-white/5 border-slate-200/80 dark:border-slate-700/80 text-slate-700 dark:text-slate-200'
+          )}
+        >
+          <ImageOff className="w-4 h-4 shrink-0 opacity-80" />
+          <span className="min-w-0">
+            <span className="block text-xs font-bold truncate">{m.attachment_name || 'Image unavailable'}</span>
+            <span className={cn('block text-[9.5px]', mine ? 'text-white/75' : 'text-slate-400')}>Preview failed · tap to open</span>
+          </span>
+        </a>
+      ) : (
+        <button
+          type="button"
+          onClick={() => onOpenLightbox(m)}
+          className="group relative block rounded-xl overflow-hidden border border-black/10 w-[210px] max-w-full bg-black/5 mb-1 text-left"
+          aria-label={m.attachment_name || 'Image attachment'}
+        >
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={mediaUrl}
+            alt={m.attachment_name || 'Image'}
+            loading="lazy"
+            onError={() => setImgFailed(true)}
+            className="w-full h-[140px] object-cover group-hover:scale-105 transition-transform"
+          />
+          <span className="absolute bottom-1.5 right-1.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-black/65 text-white text-[9.5px] font-bold">
+            <Eye className="w-3 h-3" /> View Photo
+          </span>
+        </button>
+      )
     ) : isAudio ? (
       <div
         className={cn(
@@ -144,7 +174,7 @@ export function MessageBubble({
         <p className={cn('text-[10.5px] font-bold truncate', mine ? 'text-white/90' : 'text-slate-600 dark:text-slate-300')}>
           {m.attachment_name || 'Voice note'}
         </p>
-        <audio controls preload="none" src={m.attachment_url} className="w-full h-8">
+        <audio controls preload="none" src={mediaUrl} className="w-full h-8">
           Your browser does not support audio playback.
         </audio>
       </div>
@@ -156,7 +186,7 @@ export function MessageBubble({
         )}
       >
         <a
-          href={m.attachment_url}
+          href={mediaUrl}
           target="_blank"
           rel="noopener noreferrer"
           className="flex items-center gap-2 flex-1 min-w-0"
@@ -171,7 +201,7 @@ export function MessageBubble({
           </span>
         </a>
         <a
-          href={m.attachment_url}
+          href={downloadUrl}
           download={m.attachment_name || 'attachment'}
           target="_blank"
           rel="noopener noreferrer"
