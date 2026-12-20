@@ -78,17 +78,23 @@ export async function POST(request: NextRequest) {
   // Admin writes bypass student RLS where configured; the server client keeps local/dev usable.
   const writeClient: any = createAdminClient() ?? supabase
 
+  const submissionColumns = 'id, homework_id, student_id, file_url, submitted_at, grade, feedback'
   const { data: existingSubmissionData, error: existingError } = await writeClient
     .from('homework_submissions')
-    .select('id, grade')
+    .select(submissionColumns)
     .eq('homework_id', homeworkId)
     .eq('student_id', user.id)
     .maybeSingle()
 
-  const existingSubmission = existingSubmissionData as { id: string; grade: string | null } | null
+  const existingSubmission = existingSubmissionData as { id: string; grade: string | null; file_url: string | null } | null
 
   if (existingError) {
     return NextResponse.json({ error: existingError.message }, { status: 500 })
+  }
+
+  // A lost response can cause the offline queue to replay a saved upload.
+  if (existingSubmission?.file_url === fileUrl) {
+    return NextResponse.json({ data: existingSubmission })
   }
 
   if (existingSubmission?.grade) {
@@ -106,11 +112,15 @@ export async function POST(request: NextRequest) {
         submitted_at: new Date().toISOString(),
       })
       .eq('id', existingSubmission.id)
-      .select('id, homework_id, student_id, file_url, submitted_at, grade, feedback')
-      .single()
+      .or('grade.is.null,grade.eq.')
+      .select(submissionColumns)
+      .maybeSingle()
 
-    if (updateError || !updatedSubmission) {
-      return NextResponse.json({ error: updateError?.message || 'Failed to update submission' }, { status: 500 })
+    if (updateError) {
+      return NextResponse.json({ error: 'Failed to update submission' }, { status: 500 })
+    }
+    if (!updatedSubmission) {
+      return NextResponse.json({ error: 'Submission changed during this request. Refresh before resubmitting.' }, { status: 409 })
     }
 
     await notifyBatchTutors(writeClient, homework.batch_id, user.id, homeworkId, true)
