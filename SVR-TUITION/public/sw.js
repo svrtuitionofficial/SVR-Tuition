@@ -7,7 +7,7 @@ const SW_ENV_TAG = (() => {
     return '';
   }
 })();
-const SW_VERSION = 'v10';
+const SW_VERSION = 'v11';
 const SHELL_CACHE = `svr-shell${SW_ENV_TAG}-${SW_VERSION}`;
 const RUNTIME_CACHE = `svr-runtime${SW_ENV_TAG}-${SW_VERSION}`;
 const API_CACHE = `svr-api${SW_ENV_TAG}-${SW_VERSION}`;
@@ -15,14 +15,12 @@ const NAVIGATION_CACHE = `svr-pages${SW_ENV_TAG}-${SW_VERSION}`;
 const IDB_NAME = `SVRTuitionOffline${SW_ENV_TAG}`;
 const ALL_CACHES = [SHELL_CACHE, RUNTIME_CACHE, API_CACHE, NAVIGATION_CACHE];
 
-const OFFLINE_FALLBACK_URL = '/offline';
 const API_CACHE_OPT_IN_HEADER = 'x-sw-cache';
 const API_CACHE_OPT_IN_VALUE = 'public-swr';
 
 // Assets to cache on install
 const STATIC_ASSETS = [
   '/',
-  '/offline',
   '/manifest.json',
   '/icon-192.png',
   '/icon-512.png',
@@ -127,12 +125,28 @@ async function getOfflineNavigationFallback(request) {
     if (cachedResponse) return cachedResponse;
   }
 
-  const offlineFallback = await caches.match(OFFLINE_FALLBACK_URL).catch(() => null);
-  if (offlineFallback) {
-    return offlineFallback;
-  }
-
-  return new Response('Offline', { status: 503, statusText: 'Offline' });
+  return new Response(`<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Connection unavailable | SVR Tuition</title>
+<style>
+  :root { color-scheme: light dark; font: 1rem/1.5 system-ui, sans-serif; }
+  body { margin: 0; min-height: 100svh; display: grid; place-items: center; padding: 1.5rem; box-sizing: border-box; }
+  main { max-width: 28rem; }
+  a { display: inline-block; padding: .6rem 1rem; border: 1px solid; border-radius: .5rem; }
+</style>
+<main>
+  <h1>Connection unavailable</h1>
+  <p>This page needs a connection. Reconnect to the internet and try again.</p>
+  <a href="">Try again</a>
+</main>
+</html>`, {
+    status: 503,
+    statusText: 'Offline',
+    headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' },
+  });
 }
 
 function isExplicitSafeApiReadPath(pathname) {
