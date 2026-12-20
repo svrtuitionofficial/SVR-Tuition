@@ -300,21 +300,15 @@ export function useConversation({ me, profile, peerId, peerName, topic, attachme
     [me, peerId, blocked, lightClick, post, successPattern, errorPattern, attachmentSentToast, setMessages]
   )
 
-  // Delete for everyone: soft delete (content cleared, deleted_at stamped) so the other side sees
-  // "This message was deleted". RLS "Users can update own messages" lets a participant update either side.
   const deleteForEveryone = useCallback(
     async (m: ChatMessage) => {
-      const patch = { deleted_at: new Date().toISOString(), text: null, attachment_url: null, attachment_name: null }
-      setMessages((prev) => prev.map((x) => (x.id === m.id ? applyMessageUpdate(x, patch) : x)))
-      const { error } = await supabase.from('messages').update(patch).eq('id', m.id)
-      if (error) {
-        setMessages((prev) => prev.map((x) => (x.id === m.id ? m : x)))
+      const { data, error } = await supabase.rpc('staff_remove_chat_message', { p_message_id: m.id })
+      if (error || data !== true) {
         errorPattern()
-        toast.error('Could not delete message', {
-          description: /deleted_at/.test(error.message) ? 'Apply the chat edit/delete database migration (20260909_chat_edit_delete_forward.sql).' : error.message,
-        })
+        toast.error('Could not delete the message. Refresh the conversation and try again.')
         return
       }
+      setMessages(prev => prev.filter(message => message.id !== m.id))
       successPattern()
     },
     [supabase, setMessages, errorPattern, successPattern]

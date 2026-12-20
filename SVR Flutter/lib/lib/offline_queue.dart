@@ -32,8 +32,9 @@ class QueueEntry {
   final int createdAt;
   int retryCount;
   String? lastError;
+  bool failed;
   final QueueMeta meta;
-  QueueEntry({required this.id, required this.path, required this.method, required this.body, required this.createdAt, required this.retryCount, this.lastError, required this.meta});
+  QueueEntry({required this.id, required this.path, required this.method, required this.body, required this.createdAt, required this.retryCount, this.lastError, this.failed = false, required this.meta});
 
   Map<String, dynamic> toJson() => {
         'id': id,
@@ -42,6 +43,7 @@ class QueueEntry {
         'body': body,
         'createdAt': createdAt,
         'retryCount': retryCount,
+        if (failed) 'failed': true,
         if (lastError != null) 'lastError': lastError,
         'meta': meta.toJson(),
       };
@@ -53,9 +55,10 @@ class QueueEntry {
         createdAt: (j['createdAt'] as num?)?.toInt() ?? 0,
         retryCount: (j['retryCount'] as num?)?.toInt() ?? 0,
         lastError: j['lastError'] as String?,
+        failed: j['failed'] == true,
         meta: QueueMeta.fromJson((j['meta'] as Map?)?.cast<String, dynamic>() ?? const {}),
       );
-  QueueEntry copyWith({String? lastError}) => QueueEntry(id: id, path: path, method: method, body: body, createdAt: createdAt, retryCount: retryCount, lastError: lastError ?? this.lastError, meta: meta);
+  QueueEntry copyWith({String? lastError}) => QueueEntry(id: id, path: path, method: method, body: body, createdAt: createdAt, retryCount: retryCount, lastError: lastError ?? this.lastError, failed: failed, meta: meta);
 }
 
 enum QueueEvent { flushed, failed, deadLetter }
@@ -105,18 +108,44 @@ Future<void> _writeQueue(List<QueueEntry> q) async {
   _changes.add(q);
 }
 
+Future<void> _pendingMutation = Future.value();
+
+Future<T> _mutateQueue<T>(T Function(List<QueueEntry>) change) {
+  final result = _pendingMutation.then((_) async {
+    final queue = await _readQueue();
+    final value = change(queue);
+    await _writeQueue(queue);
+    return value;
+  });
+  _pendingMutation = result.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+  return result;
+}
+
 Future<List<QueueEntry>> getQueuedEntries([String? kind]) async {
   final q = await _readQueue();
-  return kind != null ? q.where((e) => e.meta.kind == kind).toList() : q;
+  return kind != null ? q.where((e) => e.meta.kind == kind && !e.failed).toList() : q;
 }
 
 /// Drop one queued write (user chose "Discard" in the queue sheet). Emits 'failed' so screens clear their pending state.
 Future<void> removeQueueEntry(String id) async {
-  final q = await _readQueue();
-  final entry = q.where((e) => e.id == id).firstOrNull;
-  if (entry == null) return;
-  await _writeQueue(q.where((e) => e.id != id).toList());
-  _emit(QueueEvent.failed, entry.copyWith(lastError: 'Discarded by user'));
+  final entry = await _mutateQueue((queue) {
+    final index = queue.indexWhere((item) => item.id == id);
+    return index < 0 ? null : queue.removeAt(index);
+  });
+  if (entry != null) _emit(QueueEvent.failed, entry.copyWith(lastError: 'Discarded by user'));
+}
+
+Future<void> retryFailedQueueEntry(String id) async {
+  if (_flushing) return;
+  final reset = await _mutateQueue((queue) {
+    final entry = queue.where((item) => item.id == id && item.failed).firstOrNull;
+    if (entry == null) return false;
+    entry.failed = false;
+    entry.retryCount = 0;
+    entry.lastError = null;
+    return true;
+  });
+  if (reset) await flushOfflineQueue();
 }
 
 /// Alias for [removeQueueEntry].
@@ -152,12 +181,11 @@ String _newId() {
 }
 
 Future<QueueEntry> enqueue({required String path, required String method, required Object? body, required QueueMeta meta}) async {
-  final q = await _readQueue();
-  // One pending write per clientId (latest wins) — same as the web queue.
-  final filtered = q.where((e) => !(e.meta.kind == meta.kind && e.meta.clientId == meta.clientId)).toList();
   final full = QueueEntry(id: _newId(), path: path, method: method, body: body, createdAt: DateTime.now().millisecondsSinceEpoch, retryCount: 0, meta: meta);
-  filtered.add(full);
-  await _writeQueue(filtered);
+  await _mutateQueue((queue) {
+    queue.removeWhere((entry) => entry.meta.kind == meta.kind && entry.meta.clientId == meta.clientId);
+    queue.add(full);
+  });
   return full;
 }
 
@@ -204,39 +232,34 @@ Future<FlushResult> flushOfflineQueue() async {
   var sent = 0;
   var failed = 0;
   try {
-    var q = await _readQueue();
-    for (final entry in q.toList()) {
+    final snapshot = await _readQueue();
+    for (final entry in snapshot) {
+      if (entry.failed || !(await _readQueue()).any((current) => current.id == entry.id)) continue;
       try {
         final result = await api<Object?>(entry.path, method: entry.method, body: entry.body);
-        q = q.where((e) => e.id != entry.id).toList();
-        await _writeQueue(q);
+        await _mutateQueue((queue) => queue.removeWhere((current) => current.id == entry.id));
         sent++;
         _emit(QueueEvent.flushed, entry, result);
       } catch (e) {
         final status = e is ApiError ? e.status : 0;
         if (status == 401) break;
-        if (e is ApiError && status >= 400 && status < 500 && status != 429) {
-          q = q.where((x) => x.id != entry.id).toList();
-          await _writeQueue(q);
-          failed++;
-          _emit(QueueEvent.failed, entry.copyWith(lastError: e.message), e);
-          continue;
-        }
-        entry.retryCount += 1;
+        final rejected = status >= 400 && status < 500 && status != 429;
+        if (!rejected) entry.retryCount += 1;
+        entry.failed = rejected || entry.retryCount >= _maxRetries;
         entry.lastError = errorMessage(e);
-        if (entry.retryCount >= _maxRetries) {
-          q = q.where((x) => x.id != entry.id).toList();
-          await _writeQueue(q);
+        await _mutateQueue((queue) {
+          final index = queue.indexWhere((current) => current.id == entry.id);
+          if (index >= 0) queue[index] = entry;
+        });
+        if (entry.failed) {
           failed++;
-          _emit(QueueEvent.deadLetter, entry, e);
-        } else {
-          q = q.map((x) => x.id == entry.id ? entry : x).toList();
-          await _writeQueue(q);
-          if (isNetworkError(e)) break; // still offline; stop the pass
+          _emit(rejected ? QueueEvent.failed : QueueEvent.deadLetter, entry, e);
+        } else if (isNetworkError(e)) {
+          break;
         }
       }
     }
-    return FlushResult(sent: sent, failed: failed, remaining: q.length);
+    return FlushResult(sent: sent, failed: failed, remaining: (await _readQueue()).length);
   } finally {
     _flushing = false;
   }

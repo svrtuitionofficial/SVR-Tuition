@@ -133,6 +133,7 @@ async function loadStudentTutors(uid: string): Promise<TutorRow[]> {
       const { data: msgs } = await supabase
         .from('messages')
         .select('id, sender_id, receiver_id, text, attachment_url, attachment_name, is_read, created_at')
+        .is('deleted_at', null)
         .or(`sender_id.eq.${uid},receiver_id.eq.${uid}`)
         .order('created_at', { ascending: false })
         .limit(500)

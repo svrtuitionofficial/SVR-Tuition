@@ -105,7 +105,7 @@ class TutorChatListScreen extends HookConsumerWidget {
           // Same queries as the student chat list: newest 500 messages for previews, plus every unread row sent to
           // me (sender ids only) so the badge is right even when a batch broadcast fills the newest 500.
           final res = await Future.wait([
-            supabase.from('messages').select('sender_id, receiver_id, text, attachment_name, created_at').or('sender_id.eq.$uid,receiver_id.eq.$uid').order('created_at', ascending: false).limit(500),
+            supabase.from('messages').select('sender_id, receiver_id, text, attachment_name, created_at').isFilter('deleted_at', null).or('sender_id.eq.$uid,receiver_id.eq.$uid').order('created_at', ascending: false).limit(500),
             supabase.from('messages').select('sender_id').eq('receiver_id', uid).eq('is_read', false).limit(1000),
           ]);
           final last = <String, Map<String, dynamic>>{};

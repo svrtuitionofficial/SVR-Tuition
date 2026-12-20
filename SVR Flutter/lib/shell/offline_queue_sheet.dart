@@ -151,7 +151,7 @@ class _QueueBody extends ConsumerWidget {
         ),
         for (final e in entries)
           () {
-            final failing = e.retryCount > 0;
+            final failing = e.failed || e.retryCount > 0;
             return Container(
               key: ValueKey(e.id),
               padding: const EdgeInsets.all(Spacing.md),
@@ -182,14 +182,16 @@ class _QueueBody extends ConsumerWidget {
                             runSpacing: 6,
                             children: [
                               AppBadge(label: _kindLabel[e.meta.kind] ?? e.meta.kind),
-                              AppBadge(label: failing ? 'Retrying (${e.retryCount})' : 'Pending', tone: failing ? BadgeTone.warning : BadgeTone.info),
+                              AppBadge(label: e.failed ? 'Action needed' : failing ? 'Retrying (${e.retryCount})' : 'Pending', tone: failing ? BadgeTone.warning : BadgeTone.info),
                             ],
                           ),
                         ),
-                        if (failing && e.lastError != null) AppText(e.lastError!, variant: TextVariant.small, tone: TextTone.destructive, maxLines: 2),
+                        if (e.failed) const AppText('Review this change or try again.', variant: TextVariant.small, tone: TextTone.destructive, maxLines: 2),
                       ],
                     ),
                   ),
+                  if (online && e.failed)
+                    AppIconButton(label: 'Retry change', size: 40, onPressed: () => retryFailedQueueEntry(e.id), icon: const Icon(LucideIcons.refreshCw, size: 18)),
                   AppIconButton(label: 'Discard queued change', size: 40, onPressed: () => discard(e), icon: Icon(LucideIcons.trash2, size: 18, color: c.mutedForeground)),
                 ],
               ),

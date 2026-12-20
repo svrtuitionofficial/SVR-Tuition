@@ -1,3 +1,4 @@
+import '../../core/supabase.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -119,6 +120,37 @@ class MessageBubble extends ConsumerWidget {
       if (ok) onDeleteForEveryone?.call(m);
     }
 
+    Future<void> forwardText() async {
+      final toast = ref.read(toastProvider);
+      try {
+        final tutors = await supabase.rpc('chat_forward_tutors') as List;
+        if (!context.mounted) return;
+        final tutorId = await showDialog<String>(
+          context: context,
+          builder: (_) => SimpleDialog(
+            title: const Text('Forward text to tutor'),
+            children: [
+              const Padding(
+                padding: EdgeInsets.all(16),
+                child: Text('The tutor receives the student name and message text in notifications. Attachments stay in this chat.'),
+              ),
+              for (final tutor in tutors)
+                SimpleDialogOption(
+                  onPressed: () => Navigator.of(context).pop(tutor['id'] as String),
+                  child: Text(tutor['full_name'] as String? ?? 'Tutor'),
+                ),
+            ],
+          ),
+        );
+        if (tutorId == null || !context.mounted) return;
+        final sent = await supabase.rpc('staff_forward_chat_text', params: {'p_message_id': m.id, 'p_tutor_id': tutorId});
+        if (sent != true) throw StateError('Message not forwarded');
+        toast.success('Forwarded to tutor notifications');
+      } catch (_) {
+        if (context.mounted) toast.error('Could not forward the message');
+      }
+    }
+
     String fmtTimestamp(String? iso, String fallback) {
       if (iso == null || iso.isEmpty) return fallback;
       final d = DateTime.tryParse(iso)?.toLocal();
@@ -193,6 +225,28 @@ class MessageBubble extends ConsumerWidget {
                   } catch (e) {
                     ref.read(toastProvider).error(errorMessage(e));
                   }
+                },
+              ),
+            if (!deleted && m.attachmentUrl != null && !m.isPending && !m.isFailed)
+              ListTile(
+                leading: const Icon(LucideIcons.download, size: 18),
+                title: const Text('Save attachment for offline use'),
+                onTap: () async {
+                  Navigator.of(ctx).pop();
+                  try {
+                    await downloadAndShare(m.attachmentUrl!, m.attachmentName ?? 'attachment', resolveRedirect: false);
+                  } catch (_) {
+                    if (context.mounted) ref.read(toastProvider).error('Could not save the attachment');
+                  }
+                },
+              ),
+            if (canDelete && hasCopyText && !mine)
+              ListTile(
+                leading: const Icon(LucideIcons.forward, size: 18),
+                title: const Text('Forward text to tutor'),
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  forwardText();
                 },
               ),
             if (canDelete)

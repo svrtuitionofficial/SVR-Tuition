@@ -143,6 +143,7 @@ class ConversationView extends HookConsumerWidget {
       final out = <_Row>[];
       var lastDay = '';
       for (final m in messages) {
+        if (m.deletedAt != null) continue;
         final day = chatDayKey(m.createdAt);
         if (day != lastDay) {
           out.add(_DayRow('day-$day', chatDayLabel(m.createdAt)));

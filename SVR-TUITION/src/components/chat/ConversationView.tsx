@@ -109,6 +109,10 @@ export function ConversationView({
   className,
 }: ConversationViewProps) {
   const lastSeen = useLastSeen(peerOnline === false ? peer.id : null)
+  const [forwardMessage, setForwardMessage] = useState<ChatMessage | null>(null)
+  const [forwardTutors, setForwardTutors] = useState<{ id: string; full_name: string | null }[]>([])
+  const [forwardTutor, setForwardTutor] = useState('')
+  const [forwardBusy, setForwardBusy] = useState(false)
   const [infoMessage, setInfoMessage] = useState<ChatMessage | null>(null)
   const [editMessage, setEditMessage] = useState<ChatMessage | null>(null)
   const [editText, setEditText] = useState('')
@@ -133,7 +137,7 @@ export function ConversationView({
   const lastNewestId = useRef<string | null>(null)
 
   const activePrompts = quickPrompts.length > 0 ? quickPrompts : DEFAULT_QUICK_DOUBTS
-  const rows = useMemo(() => buildThreadRows(messages), [messages])
+  const rows = useMemo(() => buildThreadRows(messages.filter(message => !message.deleted_at)), [messages])
   const byId = useMemo(() => new Map(messages.map((m) => [m.id, m])), [messages])
 
   // Reset the draft / quote when the peer changes.
@@ -219,9 +223,49 @@ export function ConversationView({
     peerOnline === true ? 'Online' : peerOnline === false ? lastSeen || 'Offline' : peer.statusLine || 'Ready to help'
 
   const menuMsg = menu?.msg
+  const canForward = Boolean(onDeleteForEveryone && menuMsg?.sender_id === peer.id &&
+    menuMsg.text?.trim() && !isMessageDeleted(menuMsg) && !menuMsg.is_pending && !menuMsg.is_failed)
+
+  async function openForward(message: ChatMessage) {
+    setMenu(null)
+    setForwardMessage(message)
+    setForwardTutors([])
+    setForwardTutor('')
+    setForwardBusy(true)
+    try {
+      const { data, error } = await createClient().rpc('chat_forward_tutors')
+      if (error) throw error
+      setForwardTutors(data ?? [])
+    } catch {
+      toast.error('Could not load tutors.')
+    } finally {
+      setForwardBusy(false)
+    }
+  }
+
+  async function sendForward() {
+    if (!forwardMessage || !forwardTutor || forwardBusy) return
+    setForwardBusy(true)
+    try {
+      const { data, error } = await createClient().rpc('staff_forward_chat_text', {
+        p_message_id: forwardMessage.id, p_tutor_id: forwardTutor,
+      })
+      if (error || data !== true) throw error
+      setForwardMessage(null)
+      toast.success('Message text forwarded to tutor notifications.')
+    } catch {
+      toast.error('Could not forward the message.')
+    } finally {
+      setForwardBusy(false)
+    }
+  }
+
   const canDelete = Boolean(onDeleteForEveryone && menuMsg && !isMessageDeleted(menuMsg) && !menuMsg.is_pending && !menuMsg.is_failed)
   const canReply = Boolean(canSend && menuMsg && !isMessageDeleted(menuMsg) && !menuMsg.is_pending && !menuMsg.is_failed)
   const canCopy = Boolean(menuMsg?.text && !isMessageDeleted(menuMsg!))
+  const saveAttachment = menuMsg?.attachment_url && !isMessageDeleted(menuMsg)
+    ? resolveChatMediaUrl(menuMsg.attachment_url, { download: true, name: menuMsg.attachment_name })
+    : null
 
   return (
     <div className={cn('flex flex-col h-full min-h-0 bg-white dark:bg-slate-900', className)}>
@@ -416,6 +460,17 @@ export function ConversationView({
                 <Pencil className="w-3.5 h-3.5" /> Edit message
               </button>
             )}
+            {saveAttachment && (
+              <a className="block px-3 py-2 text-sm hover:bg-muted" href={saveAttachment}
+                download={menuMsg?.attachment_name || 'attachment'} onClick={() => setMenu(null)}>
+                Save attachment for offline use
+              </a>
+            )}
+            {canForward && menuMsg && (
+              <button type="button" className="w-full px-3 py-2 text-left text-sm hover:bg-muted" onClick={() => void openForward(menuMsg)}>
+                Forward text to tutor
+              </button>
+            )}
             {canDelete && (
               <button
                 type="button"
@@ -429,7 +484,7 @@ export function ConversationView({
                 <Trash2 className="w-3.5 h-3.5" /> Delete for everyone
               </button>
             )}
-            {!canReply && !canCopy && !canDelete && <p className="px-3 py-2 text-xs text-slate-400">No actions available</p>}
+            {!canReply && !canCopy && !canDelete && !canForward && !saveAttachment && <p className="px-3 py-2 text-xs text-slate-400">No actions available</p>}
           </div>
         )}
       </div>
@@ -607,6 +662,19 @@ export function ConversationView({
               {editing ? 'Saving...' : 'Save changes'}
             </Button>
           </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <Dialog open={Boolean(forwardMessage)} onOpenChange={open => { if (!open && !forwardBusy) setForwardMessage(null) }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Forward student message</DialogTitle>
+            <DialogDescription>The tutor receives the student’s name and message text in notifications. Attachments stay in the original chat.</DialogDescription>
+          </DialogHeader>
+          <select aria-label="Tutor" className="w-full rounded-md border bg-background p-2" value={forwardTutor} disabled={forwardBusy} onChange={event => setForwardTutor(event.target.value)}>
+            <option value="">{forwardBusy ? 'Please wait…' : 'Choose a tutor'}</option>
+            {forwardTutors.map(tutor => <option key={tutor.id} value={tutor.id}>{tutor.full_name || 'Tutor'}</option>)}
+          </select>
+          <DialogFooter><Button disabled={forwardBusy || !forwardTutor} onClick={() => void sendForward()}>Forward text</Button></DialogFooter>
         </DialogContent>
       </Dialog>
       {/* Delete for everyone */}

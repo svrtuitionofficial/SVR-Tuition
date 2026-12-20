@@ -20,6 +20,7 @@ export type OfflineQueueEntry = {
   createdAt: number
   retryCount: number
   ownerId?: string
+  failed?: boolean
   lastError?: string | null
   meta?: OfflineQueueMeta
 }

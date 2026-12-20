@@ -198,22 +198,16 @@ class TutorChatScreen extends HookConsumerWidget {
       }
     }
 
-    // Delete for everyone: soft delete (content cleared, deleted_at stamped) so the student sees "This message was deleted".
-    // RLS "Users can update own messages" already lets a participant update either side of the conversation.
     Future<void> deleteForEveryone(ChatMessage message) async {
-      final deletedAt = _nowIso();
-      final patch = {'deleted_at': deletedAt, 'text': null, 'attachment_url': null, 'attachment_name': null};
-      setMessages((prev) => prev.map((m) => m.id == message.id ? applyMessageUpdate(m, patch) : m).toList());
       try {
-        await supabase.from('messages').update(patch).eq('id', message.id);
-      } catch (e) {
-        setMessages((prev) => prev.map((m) => m.id == message.id ? message : m).toList());
+        final removed = await supabase.rpc('staff_remove_chat_message', params: {'p_message_id': message.id});
+        if (removed != true) throw StateError('Message not removed');
+        setMessages((prev) => prev.where((m) => m.id != message.id).toList());
+        haptics.successPattern();
+      } catch (_) {
         haptics.errorPattern();
-        final msg = errorMessage(e);
-        toast.error('Could not delete message', RegExp('deleted_at').hasMatch(msg) ? 'Apply the chat edit/delete database migration (20260909_chat_edit_delete_forward.sql).' : msg);
-        return;
+        toast.error('Could not delete the message', 'Refresh the conversation and try again.');
       }
-      haptics.successPattern();
     }
 
     void discardFailedMessage(ChatMessage message) {

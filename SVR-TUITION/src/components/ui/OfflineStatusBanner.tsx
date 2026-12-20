@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react'
 import { RefreshCw, WifiOff } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { markClientMetric } from '@/lib/perf-metrics'
-import { flushOfflineQueue, listMyOfflineChanges } from '@/lib/offline-queue'
+import { flushOfflineQueue, listMyOfflineChanges, recoverOfflineChange } from '@/lib/offline-queue'
 import type { OfflineQueueEntry } from '@/lib/offline-store'
 
 type OfflineStatusBannerProps = {
@@ -69,6 +69,19 @@ export function OfflineStatusBanner({ className }: OfflineStatusBannerProps) {
     }
   }
 
+  async function recover(id: string, action: 'retry' | 'discard') {
+    if (action === 'discard' && !window.confirm('Discard this saved change?')) return
+    setSyncing(true)
+    try {
+      await recoverOfflineChange(id, action)
+      setEntries(await listMyOfflineChanges())
+    } catch {
+      setFeedback('Could not update the saved change.')
+    } finally {
+      setSyncing(false)
+    }
+  }
+
   if (!isOffline && !entries.length && !open) return null
 
   return (
@@ -82,7 +95,7 @@ export function OfflineStatusBanner({ className }: OfflineStatusBannerProps) {
     >
       <div className="flex items-center gap-2">
         {isOffline && <WifiOff className="h-4 w-4" />}
-        <span className="font-semibold">{isOffline ? 'You are offline' : `${entries.length} waiting to sync`}</span>
+        <span className="font-semibold">{isOffline ? 'You are offline' : `${entries.length} saved change${entries.length === 1 ? '' : 's'}`}</span>
       </div>
       <button type="button" aria-expanded={open} className="rounded-full border px-3 py-1 text-xs font-semibold" onClick={() => setOpen(!open)}>
         Sync Center
@@ -94,6 +107,13 @@ export function OfflineStatusBanner({ className }: OfflineStatusBannerProps) {
               {entries.map(entry => (
                 <li key={entry.id}>
                   {entry.meta?.kind?.replaceAll('-', ' ') || 'Saved change'} · {new Date(entry.createdAt).toLocaleString()}
+                  {entry.failed && (
+                    <span className="flex flex-wrap items-center gap-2">
+                      <span>Action needed</span>
+                      <button type="button" className="underline" disabled={syncing || isOffline} onClick={() => void recover(entry.id, 'retry')}>Retry</button>
+                      <button type="button" className="underline" disabled={syncing} onClick={() => void recover(entry.id, 'discard')}>Discard</button>
+                    </span>
+                  )}
                 </li>
               ))}
             </ul>

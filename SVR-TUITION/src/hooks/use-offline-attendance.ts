@@ -167,7 +167,7 @@ export function useOfflineAttendance(options: UseOfflineAttendanceOptions = {}) 
     }
     // The queue itself is the truth after leaving and coming back.
     try {
-      const queued = await listOfflineQueue()
+      const queued = (await listOfflineQueue()).filter(entry => !entry.failed)
       setPendingSync(queued.some((e) => e.meta?.kind === 'attendance-save' && e.meta?.clientId === `${selectedBatch}:${selectedDate}`))
     } catch {
       setPendingSync(false)

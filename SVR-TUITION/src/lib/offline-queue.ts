@@ -135,7 +135,7 @@ function dispatchQueueEvent(name: string, entry: OfflineQueueEntry) {
 
 /**
  * Maximum number of retry attempts before an entry is dead-lettered.
- * After this many failures the entry is removed from the queue and
+ * After this many failures the entry is held for the account owner and
  * a `offline-queue:dead-letter` event is dispatched.
  */
 const MAX_RETRIES = 8
@@ -160,6 +160,18 @@ export async function listMyOfflineChanges() {
   const { data: { session } } = await createClient().auth.getSession()
   if (!session) return []
   return (await listOfflineQueue()).filter(entry => entry.ownerId === session.user.id)
+}
+
+export async function recoverOfflineChange(id: string, action: 'retry' | 'discard') {
+  if (activeFlush) await activeFlush
+  const entry = (await listMyOfflineChanges()).find(item => item.id === id && item.failed)
+  if (!entry) return
+  if (action === 'discard') {
+    await removeOfflineQueueEntry(id)
+    return
+  }
+  await updateOfflineQueueEntry({ ...entry, failed: false, retryCount: 0, lastError: null })
+  await flushOfflineQueue()
 }
 
 let activeFlush: Promise<{ processed: number; success: number }> | undefined
@@ -191,9 +203,11 @@ async function replayOfflineQueue() {
   const now = Date.now()
 
   for (const entry of queued) {
-    // --- Dead-letter: remove entries that exceeded max retries ---
+    if (entry.failed) continue
+    // --- Dead-letter: keep exhausted entries for manual recovery ---
     if (entry.retryCount >= MAX_RETRIES) {
-      await removeOfflineQueueEntry(entry.id)
+      entry.failed = true
+      await updateOfflineQueueEntry(entry)
       dispatchQueueEvent('offline-queue:dead-letter', entry)
       continue
     }
@@ -232,9 +246,11 @@ async function replayOfflineQueue() {
 
       if (response.status === 401) break
 
-      // 4xx errors (except 429 Too Many Requests) are non-retryable — remove them
+      // 4xx errors (except 429 Too Many Requests) are held for the account owner
       if (response.status >= 400 && response.status < 500 && response.status !== 429) {
-        await removeOfflineQueueEntry(entry.id)
+        entry.failed = true
+        entry.lastError = `HTTP ${response.status}`
+        await updateOfflineQueueEntry(entry)
         dispatchQueueEvent('offline-queue:failed', entry)
         continue
       }
@@ -242,12 +258,16 @@ async function replayOfflineQueue() {
       // 5xx or 429 — bump retryCount and wait for next flush cycle
       entry.retryCount += 1
       entry.lastError = `HTTP ${response.status}`
+      if (entry.retryCount >= MAX_RETRIES) entry.failed = true
       await updateOfflineQueueEntry(entry)
+      if (entry.failed) dispatchQueueEvent('offline-queue:dead-letter', entry)
     } catch (error) {
       // Network error — bump retryCount for exponential backoff
       entry.retryCount += 1
       entry.lastError = error instanceof Error ? error.message : String(error)
+      if (entry.retryCount >= MAX_RETRIES) entry.failed = true
       await updateOfflineQueueEntry(entry)
+      if (entry.failed) dispatchQueueEvent('offline-queue:dead-letter', entry)
     }
   }
 

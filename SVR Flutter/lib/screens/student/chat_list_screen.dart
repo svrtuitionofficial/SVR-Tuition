@@ -191,7 +191,7 @@ Future<List<_Tutor>> _loadStudentTutors(String uid) async {
       final tutorIds = rawTutors.map((t) => t.id).toSet();
       final msgs = await supabase
           .from('messages')
-          .select('id, sender_id, receiver_id, text, attachment_url, attachment_name, is_read, created_at')
+          .select('id, sender_id, receiver_id, text, attachment_url, attachment_name, is_read, created_at').isFilter('deleted_at', null)
           .or('sender_id.eq.$uid,receiver_id.eq.$uid')
           .order('created_at', ascending: false)
           // ponytail: last-message preview only needs the newest rows; unread badges cap out past 500 messages.
