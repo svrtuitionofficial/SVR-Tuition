@@ -138,7 +138,7 @@ export default function SignupPage() {
 
           <m.div
             className="relative"
-            initial={{ opacity: 0, y: 24, scale: 0.98 }}
+            initial={false}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             transition={{ duration: 0.45, ease: 'easeOut' }}
           >
@@ -150,7 +150,7 @@ export default function SignupPage() {
               <CardHeader className="space-y-1 px-7 pb-2 pt-7 text-center sm:px-8 sm:pt-8">
                 <m.div
                   className="mb-5 flex justify-center"
-                  initial={{ opacity: 0, scale: 0.8 }}
+                  initial={false}
                   animate={{ opacity: 1, scale: 1 }}
                   transition={{ type: 'spring', stiffness: 130, damping: 16, delay: 0.08 }}
                 >

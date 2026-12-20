@@ -13,7 +13,7 @@ export interface DevicePerformanceState {
 }
 
 const DEFAULT_STATE: DevicePerformanceState = {
-  tier: 'ultra',
+  tier: 'balanced',
   cores: 8,
   memoryGb: 8,
   isLowPower: false,
@@ -37,8 +37,8 @@ export function calculateDevicePerfTier(): DevicePerformanceState {
   if (typeof window === 'undefined') return DEFAULT_STATE
 
   const nav = navigator as any
-  const cores = Number(nav.hardwareConcurrency || 6)
-  const memoryGb = Number(nav.deviceMemory || 6)
+  const cores = Number(nav.hardwareConcurrency || 4)
+  const memoryGb = Number(nav.deviceMemory || 4)
   const isSaveData = Boolean(nav.connection?.saveData)
   const isSlowNetwork = nav.connection?.effectiveType === '2g' || nav.connection?.effectiveType === 'slow-2g'
   const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -123,13 +123,15 @@ export function initDevicePerformanceObserver(): () => void {
 
   // 2. Battery API Listener (Low power detection)
   const nav = navigator as any
+  let disposed = false
   let batteryCleanup = () => {}
 
   if (typeof nav.getBattery === 'function') {
     nav.getBattery().then((battery: any) => {
+      if (disposed) return
       const updateBattery = () => {
         const isCharging = battery.charging
-        const level = Number(battery.level || 1)
+        const level = Number(battery.level ?? 1)
         const isLow = level <= 0.2 && !isCharging
 
         cachedState = {
@@ -154,57 +156,56 @@ export function initDevicePerformanceObserver(): () => void {
     })
   }
 
-  // 3. Network SaveData Listener
-  if (nav.connection) {
-    const onConnectionChange = () => {
-      calculateDevicePerfTier()
+  const connection = nav.connection
+  connection?.addEventListener?.('change', onMotionChange)
+
+  // Sample short interaction windows. Idle pages and hidden tabs need no frame loop.
+  let frame: number | null = null
+  let start = 0
+  let count = 0
+  let nextSample = 0
+  const stop = () => {
+    if (frame !== null) cancelAnimationFrame(frame)
+    frame = null
+    count = 0
+  }
+  const sample = (now: number) => {
+    if (count === 0) start = now
+    if (now - start < 1500) {
+      count++
+      frame = requestAnimationFrame(sample)
+      return
+    }
+    const fps = count * 1000 / (now - start)
+    frame = null
+    count = 0
+    nextSample = now + 4000
+    const current = cachedState.tier
+    const tier = fps < 20 ? 'lite'
+      : fps < 28 && current !== 'lite' ? 'balanced'
+      : fps < 38 && current === 'ultra' ? 'high' : current
+    if (tier !== current) {
+      cachedState = { ...cachedState, tier }
+      document.documentElement.setAttribute('data-perf-tier', tier)
       notifyListeners()
     }
-    nav.connection.addEventListener?.('change', onConnectionChange)
   }
-
-  // 4. Frame Drop Monitor for 60Hz/120Hz Displays
-  let frameCount = 0
-  let lastTime = performance.now()
-  let dropDetectionId: number | null = null
-
-  const monitorFrames = (now: number) => {
-    frameCount++
-    if (now - lastTime >= 1500) {
-      const fps = (frameCount * 1000) / (now - lastTime)
-      frameCount = 0
-      lastTime = now
-
-      // Dynamic graceful degradation if device heats up or thermal throttles
-      if (fps < 38 && cachedState.tier === 'ultra') {
-        cachedState.tier = 'high'
-        if (document?.documentElement) {
-          document.documentElement.setAttribute('data-perf-tier', 'high')
-        }
-        notifyListeners()
-      } else if (fps < 28 && cachedState.tier === 'high') {
-        cachedState.tier = 'balanced'
-        if (document?.documentElement) {
-          document.documentElement.setAttribute('data-perf-tier', 'balanced')
-        }
-        notifyListeners()
-      } else if (fps < 20 && cachedState.tier === 'balanced') {
-        cachedState.tier = 'lite'
-        if (document?.documentElement) {
-          document.documentElement.setAttribute('data-perf-tier', 'lite')
-        }
-        notifyListeners()
-      }
-    }
-    dropDetectionId = requestAnimationFrame(monitorFrames)
+  const onInteraction = () => {
+    if (frame !== null || document.hidden || cachedState.tier === 'lite' || performance.now() < nextSample) return
+    frame = requestAnimationFrame(sample)
   }
-
-  dropDetectionId = requestAnimationFrame(monitorFrames)
+  const events = ['pointerdown', 'keydown', 'wheel'] as const
+  for (const event of events) window.addEventListener(event, onInteraction, { passive: true })
+  document.addEventListener('visibilitychange', stop)
 
   return () => {
+    disposed = true
     motionQuery.removeEventListener?.('change', onMotionChange)
+    connection?.removeEventListener?.('change', onMotionChange)
+    document.removeEventListener('visibilitychange', stop)
+    for (const event of events) window.removeEventListener(event, onInteraction)
+    stop()
     batteryCleanup()
-    if (dropDetectionId) cancelAnimationFrame(dropDetectionId)
   }
 }
 

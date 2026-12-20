@@ -46,8 +46,9 @@ const _revealMemoryMs = 5 * 60 * 1000;
 
 bool _alreadyRevealed(Object key) {
   final now = DateTime.now().millisecondsSinceEpoch;
-  final seen = _revealedAt[key];
-  if (_revealedAt.length > 600) _revealedAt.removeWhere((_, at) => now - at > _revealMemoryMs);
+  // Insertion-ordered LRU. A large scroll should never scan every key for each row.
+  final seen = _revealedAt.remove(key);
+  if (_revealedAt.length >= 600) _revealedAt.remove(_revealedAt.keys.first);
   _revealedAt[key] = now;
   return seen != null && now - seen < _revealMemoryMs;
 }
@@ -78,7 +79,7 @@ class Reveal extends HookConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final perf = ref.watch(perfProvider.select((p) => (motionScale: p.motionScale)));
-    final repeat = useMemoized(() => once != null && _alreadyRevealed(once!));
+    final repeat = useMemoized(() => once != null && _alreadyRevealed(once!), [once]);
     final instant = useReducedMotion() || repeat || perf.motionScale == 0;
     int scaled(int base) => (base * perf.motionScale).round();
     final controller = useAnimationController(
@@ -86,7 +87,15 @@ class Reveal extends HookConsumerWidget {
       initialValue: instant ? 1 : 0,
     );
     useEffect(() {
-      if (instant) return null;
+      if (instant) {
+        controller.value = 1;
+        return null;
+      }
+      if (controller.isCompleted) return null;
+      if (delay <= 0) {
+        controller.forward();
+        return null;
+      }
       final timer = Timer(Duration(milliseconds: scaled(delay)), () {
         if (!controller.isCompleted) controller.forward();
       });

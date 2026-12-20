@@ -2,7 +2,6 @@ import { getCurrentUser } from '@/app/auth/actions'
 import { redirect } from 'next/navigation'
 import { AppShell } from '@/components/ui/AppShell'
 import { OfflineBanner } from '@/components/ui/OfflineBanner'
-import { MotionRouteChrome } from '@/components/ui/MotionRouteChrome'
 import { SidebarNav, NavItem } from '@/components/ui/SidebarNav'
 import { DailyActivity } from '@/components/workspaces/DailyActivity'
 
@@ -42,12 +41,10 @@ export default async function StudentLayout({
   const sidebar = <SidebarNav user={user} items={navItems} role="student" />
 
   return (
-    <MotionRouteChrome>
-      <AppShell sidebar={sidebar} role="student" navItems={navItems}>
-        <OfflineBanner />
-        {user.role === 'student' && <DailyActivity studentId={user.id} />}
-        {children}
-      </AppShell>
-    </MotionRouteChrome>
+    <AppShell sidebar={sidebar} role="student" navItems={navItems}>
+      <OfflineBanner />
+      {user.role === 'student' && <DailyActivity studentId={user.id} />}
+      {children}
+    </AppShell>
   )
 }

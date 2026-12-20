@@ -108,8 +108,12 @@ class _ShellState extends ConsumerState<_Shell> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     flushOfflineQueue().catchError((_) => const FlushResult(sent: 0, failed: 0, remaining: 0));
-    Storage.pruneCache(StorageKeys.cachePrefix, _cacheMaxAge).catchError((_) => 0);
-    DiskCache.prune(_cacheMaxAge).catchError((_) => 0);
+    // Keep cache directory traversal and legacy JSON decoding off the first frame.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      Storage.pruneCache(StorageKeys.cachePrefix, _cacheMaxAge).catchError((_) => 0);
+      DiskCache.prune(_cacheMaxAge).catchError((_) => 0);
+    });
 
     // Push notification taps → navigate by the payload url (same deep links the web push used).
     _pushSub = pushOpenedUrls.listen((url) => openWebPath(ref, url));

@@ -1,7 +1,6 @@
 import { getCurrentUser } from '@/app/auth/actions'
 import { redirect } from 'next/navigation'
 import { AppShell } from '@/components/ui/AppShell'
-import { MotionRouteChrome } from '@/components/ui/MotionRouteChrome'
 import { SidebarNav, NavItem } from '@/components/ui/SidebarNav'
 import { AdminScopeGuard } from '@/components/admin/AdminScopeGuard'
 import { AdminMfaWall } from '@/components/admin/AdminMfa'
@@ -68,10 +67,8 @@ export default async function AdminLayout({
   const sidebar = <SidebarNav user={user} items={navItems} role="admin" />
 
   return (
-    <MotionRouteChrome>
-      <AppShell sidebar={sidebar} role="admin" navItems={navItems}>
-        <AdminScopeGuard>{children}</AdminScopeGuard>
-      </AppShell>
-    </MotionRouteChrome>
+    <AppShell sidebar={sidebar} role="admin" navItems={navItems}>
+      <AdminScopeGuard>{children}</AdminScopeGuard>
+    </AppShell>
   )
 }

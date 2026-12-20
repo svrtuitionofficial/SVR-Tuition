@@ -19,17 +19,6 @@ export default function LoginPage() {
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [showPassword, setShowPassword] = useState(false)
-  const [isMobile, setIsMobile] = useState(false)
-
-  useEffect(() => {
-    const mediaQuery = window.matchMedia('(max-width: 1023px)')
-    const updateIsMobile = () => setIsMobile(mediaQuery.matches)
-
-    updateIsMobile()
-    mediaQuery.addEventListener('change', updateIsMobile)
-
-    return () => mediaQuery.removeEventListener('change', updateIsMobile)
-  }, [])
 
   useEffect(() => {
     const errorCode = searchParams.get('error')
@@ -49,9 +38,9 @@ export default function LoginPage() {
   async function handleSubmit(formData: FormData) {
     setLoading(true)
     setError(null)
-    
+
     const result = await login(formData)
-    
+
     if (result?.error) {
       setError(result.error)
       setLoading(false)
@@ -64,160 +53,90 @@ export default function LoginPage() {
     <div className="min-h-screen flex items-center justify-center relative overflow-hidden">
       {/* Animated Background */}
       <div className="fixed inset-0 bg-gradient-to-br from-slate-50 via-blue-50 to-indigo-100 dark:from-slate-950 dark:via-blue-950 dark:to-indigo-950">
-        {/* Animated gradient orbs (desktop only) */}
-        {!isMobile && (
-          <>
-            <m.div
-              className="absolute -top-[10%] -left-[10%] w-[600px] h-[600px] rounded-full bg-gradient-to-br from-cyan-400/30 to-blue-500/30 blur-3xl"
-              animate={{
-                x: [0, 100, 0],
-                y: [0, -50, 0],
-                scale: [1, 1.1, 1],
-              }}
-              transition={{
-                duration: 8,
-                repeat: Infinity,
-                ease: "easeInOut",
-              }}
-            />
-            <m.div
-              className="absolute -bottom-[5%] -right-[5%] w-[500px] h-[500px] rounded-full bg-gradient-to-br from-indigo-400/20 to-cyan-500/20 blur-3xl"
-              animate={{
-                x: [0, -80, 0],
-                y: [0, 60, 0],
-                scale: [1, 1.2, 1],
-              }}
-              transition={{
-                duration: 10,
-                repeat: Infinity,
-                ease: "easeInOut",
-              }}
-            />
-            <m.div
-              className="absolute top-[40%] right-[10%] w-[300px] h-[300px] rounded-full bg-gradient-to-br from-emerald-400/20 to-cyan-500/20 blur-3xl"
-              animate={{
-                x: [0, 50, 0],
-                y: [0, -30, 0],
-              }}
-              transition={{
-                duration: 6,
-                repeat: Infinity,
-                ease: "easeInOut",
-              }}
-            />
-
-          </>
-        )}
-        
+        <div aria-hidden="true" className="login-ambient hidden lg:block">
+          <div className="absolute -top-[10%] -left-[10%] w-[600px] h-[600px] rounded-full bg-gradient-to-br from-cyan-400/30 to-blue-500/30 blur-3xl" />
+          <div className="absolute -bottom-[5%] -right-[5%] w-[500px] h-[500px] rounded-full bg-gradient-to-br from-indigo-400/20 to-cyan-500/20 blur-3xl" />
+          <div className="absolute top-[40%] right-[10%] w-[300px] h-[300px] rounded-full bg-gradient-to-br from-emerald-400/20 to-cyan-500/20 blur-3xl" />
+        </div>
         {/* Grid pattern overlay */}
         <div className="absolute inset-0 bg-[linear-gradient(rgba(0,0,0,0.02)_1px,transparent_1px),linear-gradient(90deg,rgba(0,0,0,0.02)_1px,transparent_1px)] bg-[size:60px_60px] dark:bg-[linear-gradient(rgba(255,255,255,0.02)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,0.02)_1px,transparent_1px)]" />
       </div>
 
       <div className="relative z-10 w-full max-w-6xl mx-auto px-4 py-8 flex flex-col lg:flex-row items-center gap-8 lg:gap-16">
         {/* Left side - Branding (desktop only) */}
-        {!isMobile && (
-          <m.div 
-            className="hidden lg:flex flex-col flex-1 text-left"
-            initial={{ opacity: 0, x: -50 }}
-            animate={{ opacity: 1, x: 0 }}
-            transition={{ duration: 0.8, ease: "easeOut" }}
-          >
-            <div className="space-y-6">
-              <m.div
-                initial={{ opacity: 0, y: 20 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ delay: 0.2 }}
-                className="inline-flex items-center gap-2 px-4 py-2 bg-blue-100 dark:bg-blue-900/30 rounded-full text-blue-700 dark:text-blue-300 text-sm font-medium"
-              >
-                <Sparkles className="w-4 h-4" />
-                Welcome to SVR Tuition
-              </m.div>
-              
-              <m.h1
-                initial={{ opacity: 0, y: 20 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ delay: 0.3 }}
-                className="font-display text-5xl xl:text-6xl font-bold tracking-tight"
-              >
-                <span className="text-foreground">Excellence in</span>
-                <br />
-                <span className="bg-gradient-to-r from-cyan-600 via-blue-600 to-indigo-600 bg-clip-text text-transparent">
-                  Education
-                </span>
-              </m.h1>
-              
-              <m.p
-                initial={{ opacity: 0, y: 20 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ delay: 0.4 }}
-                className="max-w-md text-lg text-muted-foreground"
-              >
-                Join thousands of students achieving their academic goals with our expert tutors and modern learning platform.
-              </m.p>
-
-              {/* Feature highlights */}
-              <m.div
-                initial={{ opacity: 0, y: 20 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ delay: 0.5 }}
-                className="grid grid-cols-1 gap-4 pt-4"
-              >
-                {[
-                  { icon: GraduationCap, text: "Expert Tutors", desc: "Learn from the best" },
-                  { icon: BookOpen, text: "Comprehensive Courses", desc: "All subjects covered" },
-                  { icon: Users, text: "Small Batch Sizes", desc: "Personal attention" },
-                ].map((feature, index) => (
-                  <m.div
-                    key={feature.text}
-                    initial={{ opacity: 0, x: -20 }}
-                    animate={{ opacity: 1, x: 0 }}
-                    transition={{ delay: 0.6 + index * 0.1 }}
-                    className="flex items-center gap-4 rounded-xl border border-white/60 bg-white/50 p-3 backdrop-blur-sm dark:border-white/10 dark:bg-white/5"
-                  >
-                    <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-gradient-to-br from-cyan-500 to-blue-600 shadow-lg shadow-cyan-500/20">
-                      <feature.icon className="w-6 h-6 text-white" />
-                    </div>
-                    <div>
-                      <p className="font-display font-semibold text-foreground">{feature.text}</p>
-                      <p className="text-sm text-muted-foreground">{feature.desc}</p>
-                    </div>
-                  </m.div>
-                ))}
-              </m.div>
+        <div
+          className="login-brand hidden lg:flex flex-col flex-1 text-left"
+        >
+          <div className="space-y-6">
+            <div
+              className="inline-flex items-center gap-2 px-4 py-2 bg-blue-100 dark:bg-blue-900/30 rounded-full text-blue-700 dark:text-blue-300 text-sm font-medium"
+            >
+              <Sparkles className="w-4 h-4" />
+              Welcome to SVR Tuition
             </div>
-          </m.div>
-        )}
+
+            <h1
+              className="font-display text-5xl xl:text-6xl font-bold tracking-tight"
+            >
+              <span className="text-foreground">Excellence in</span>
+              <br />
+              <span className="bg-gradient-to-r from-cyan-600 via-blue-600 to-indigo-600 bg-clip-text text-transparent">
+                Education
+              </span>
+            </h1>
+
+            <p
+              className="max-w-md text-lg text-muted-foreground"
+            >
+              Join thousands of students achieving their academic goals with our expert tutors and modern learning platform.
+            </p>
+
+            {/* Feature highlights */}
+            <div
+              className="grid grid-cols-1 gap-4 pt-4"
+            >
+              {[
+                { icon: GraduationCap, text: "Expert Tutors", desc: "Learn from the best" },
+                { icon: BookOpen, text: "Comprehensive Courses", desc: "All subjects covered" },
+                { icon: Users, text: "Small Batch Sizes", desc: "Personal attention" },
+              ].map((feature) => (
+                <div
+                  key={feature.text}
+                  className="flex items-center gap-4 rounded-xl border border-white/60 bg-white/50 p-3 backdrop-blur-sm dark:border-white/10 dark:bg-white/5"
+                >
+                  <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-gradient-to-br from-cyan-500 to-blue-600 shadow-lg shadow-cyan-500/20">
+                    <feature.icon className="w-6 h-6 text-white" />
+                  </div>
+                  <div>
+                    <p className="font-display font-semibold text-foreground">{feature.text}</p>
+                    <p className="text-sm text-muted-foreground">{feature.desc}</p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
 
         {/* Right side - Login Card */}
-        <m.div 
-          className="w-full max-w-md"
-          initial={{ opacity: 0, y: 30, scale: 0.95 }}
-          animate={{ opacity: 1, y: 0, scale: 1 }}
-          transition={{ duration: 0.6, ease: "easeOut" }}
-        >
+        <div className="relative w-full max-w-md">
           {/* Glow effect */}
           <div className="absolute inset-0 -z-10 rounded-3xl bg-gradient-to-r from-cyan-500/20 via-blue-500/20 to-indigo-500/20 blur-xl lg:blur-3xl" />
-          
+
           <Card className="relative overflow-hidden bg-white/90 dark:bg-slate-900/90 lg:bg-white/80 lg:dark:bg-slate-900/80 lg:backdrop-blur-xl border border-white/50 dark:border-white/10 shadow-2xl shadow-blue-500/10">
             {/* Decorative top gradient */}
             <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-cyan-500 via-blue-500 to-indigo-500" />
-            
+
             <CardHeader className="space-y-1 text-center pt-8 pb-2 px-8">
-              <m.div 
-                className="flex justify-center mb-8"
-                initial={{ scale: 0, opacity: 0 }}
-                animate={{ scale: 1, opacity: 1 }}
-                transition={{ type: "spring", stiffness: 100, delay: 0.2 }}
-              >
+              <div className="flex justify-center mb-8">
                 <Logo size="lg" showText={false} />
-              </m.div>
-              
+              </div>
+
               <CardTitle className="font-display text-2xl font-bold tracking-tight">Welcome back!</CardTitle>
               <CardDescription className="text-muted-foreground">
                 Sign in to continue your learning journey
               </CardDescription>
             </CardHeader>
-            
+
             <form action={handleSubmit}>
               <input type="hidden" name="redirectTo" value={redirectTarget} />
               <CardContent className="space-y-5 px-8 pt-2">
@@ -236,7 +155,7 @@ export default function LoginPage() {
                     </m.div>
                   )}
                 </AnimatePresence>
-                
+
                 <div className="space-y-2">
                   <Label htmlFor="email" className="text-sm font-medium tracking-[0.01em] text-foreground">
                     Email address
@@ -251,7 +170,7 @@ export default function LoginPage() {
                     className="h-12 rounded-xl bg-slate-50 dark:bg-slate-800/50 border-slate-200 dark:border-slate-700 focus:bg-white dark:focus:bg-slate-800 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 transition-[border-color,background-color,box-shadow] duration-200 placeholder:text-slate-400"
                   />
                 </div>
-                
+
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
                     <Label htmlFor="password" className="text-sm font-medium tracking-[0.01em] text-foreground">
@@ -281,10 +200,10 @@ export default function LoginPage() {
                   </div>
                 </div>
               </CardContent>
-              
+
               <CardFooter className="flex flex-col space-y-4 px-8 pb-8 pt-2">
-                <Button 
-                  type="submit" 
+                <Button
+                  type="submit"
                   className="w-full h-12 rounded-xl bg-gradient-to-r from-cyan-600 via-blue-600 to-indigo-600 text-base font-semibold text-white shadow-lg shadow-cyan-500/25 transition-all duration-300 hover:-translate-y-0.5 hover:from-cyan-700 hover:via-blue-700 hover:to-indigo-700 hover:shadow-xl hover:shadow-cyan-500/30"
                   disabled={loading}
                 >
@@ -304,7 +223,7 @@ export default function LoginPage() {
                     </span>
                   )}
                 </Button>
-                
+
                 {/* Divider */}
                 <div className="relative w-full">
                   <div className="absolute inset-0 flex items-center">
@@ -316,7 +235,7 @@ export default function LoginPage() {
                 </div>
 
                 <GoogleSignInButton text="Sign in with Google" redirectTo={redirectTarget} />
-                
+
                 <p className="text-sm text-center text-muted-foreground">
 
                   New to SVR Tuition?{' '}
@@ -327,7 +246,7 @@ export default function LoginPage() {
               </CardFooter>
             </form>
           </Card>
-          
+
           {/* Mobile branding & Legal Links */}
           <div className="text-center mt-6 space-y-2">
             <div className="flex items-center justify-center gap-3 text-xs text-muted-foreground">
@@ -343,7 +262,7 @@ export default function LoginPage() {
               © {new Date().getFullYear()} SVR Tuition • Excellence in Education
             </p>
           </div>
-        </m.div>
+        </div>
       </div>
     </div>
   )

@@ -1,7 +1,6 @@
 import { getCurrentUser } from '@/app/auth/actions'
 import { redirect } from 'next/navigation'
 import { AppShell } from '@/components/ui/AppShell'
-import { MotionRouteChrome } from '@/components/ui/MotionRouteChrome'
 import { SidebarNav, NavItem } from '@/components/ui/SidebarNav'
 
 const navItems: NavItem[] = [
@@ -45,10 +44,8 @@ export default async function TutorLayout({
   const sidebar = <SidebarNav user={user} items={navItems} role="tutor" />
 
   return (
-    <MotionRouteChrome>
-      <AppShell sidebar={sidebar} role="tutor" navItems={navItems}>
-        {children}
-      </AppShell>
-    </MotionRouteChrome>
+    <AppShell sidebar={sidebar} role="tutor" navItems={navItems}>
+      {children}
+    </AppShell>
   )
 }

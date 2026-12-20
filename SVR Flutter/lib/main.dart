@@ -18,10 +18,10 @@ Future<void> main() async {
   // No orientation lock (Flutter adaptive guidance; Android 16 ignores locks on large screens anyway): every
   // layout reads the live window size (useLayout / MediaQuery.sizeOf) and the shell switches to a side rail
   // in landscape.
-  await Storage.init();
   final ready = Env.isSupabaseConfigured && Env.isValidForEnvironment;
   // Fast parallel startup with timeouts so native platform checks or slow network never freeze the cold start
   await Future.wait([
+    Storage.init(),
     initDeviceProfile().timeout(const Duration(milliseconds: 1000), onTimeout: () {}),
     if (ready) initSupabase().timeout(const Duration(milliseconds: 2500), onTimeout: () {}),
   ]);

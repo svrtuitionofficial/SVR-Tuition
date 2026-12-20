@@ -1,7 +1,6 @@
 'use client';
 
 import Link from 'next/link';
-import dynamic from 'next/dynamic';
 import { Button } from '@/components/ui/button';
 import { InstallAppNavButton } from '@/components/ui/install-app-nav-button';
 import { ThemeToggle } from '@/components/ui/ThemeToggle';
@@ -11,52 +10,11 @@ import { m, useReducedMotion } from '@/lib/motion';
 import { CinematicBackground } from '@/components/landing/CinematicBackground';
 import { BentoGrid } from '@/components/landing/BentoGrid';
 
-const HERO_CONTAINER_VARIANTS = {
-  hidden: {},
-  visible: {
-    transition: {
-      staggerChildren: 0.15,
-      delayChildren: 0.2,
-    },
-  },
-};
-
-const HERO_ITEM_VARIANTS = {
-  hidden: { y: 100, opacity: 0 },
-  visible: {
-    y: 0,
-    opacity: 1,
-    transition: { duration: 1, ease: [0.16, 1, 0.3, 1] },
-  },
-};
-
-const TEXT_REVEAL_CONTAINER_VARIANTS = {
-  hidden: {},
-  visible: {
-    transition: { staggerChildren: 0.08 },
-  },
-};
-
-const TEXT_REVEAL_WORD_VARIANTS = {
-  hidden: { opacity: 0.1, y: 20 },
-  visible: {
-    opacity: 1,
-    y: 0,
-    transition: { duration: 0.6, ease: [0.16, 1, 0.3, 1] },
-  },
-};
-
 const REVEAL_COPY =
   "Learning shouldn't be a chore. It should be an experience. We built SVR Tuition to automate the boring stuff, so you can focus on what matters: achieving excellence.";
-const REVEAL_WORDS = REVEAL_COPY.split(' ');
 
 export function LandingPageContent() {
   const prefersReducedMotion = useReducedMotion();
-  const floatAnimation = prefersReducedMotion ? { y: 0 } : { y: [0, -15, 0] };
-  const floatTransition = prefersReducedMotion
-    ? { duration: 0 }
-    : { duration: 2.5, repeat: Infinity, repeatType: 'mirror' as const, ease: 'easeInOut' };
-
   return (
     <div className="min-h-screen bg-background relative overflow-x-hidden selection:bg-primary/30 text-foreground">
       
@@ -92,42 +50,35 @@ export function LandingPageContent() {
       <main className="relative z-10">
         {/* HERO SECTION (ATTENTION) */}
         <section className="relative pt-48 pb-32 px-4 md:pt-56 md:pb-48 flex items-center justify-center min-h-[90vh]">
-          <m.div
-            className="container mx-auto text-center relative max-w-6xl"
-            variants={HERO_CONTAINER_VARIANTS}
-            initial="hidden"
-            animate="visible"
+          <div
+            className="landing-hero container mx-auto text-center relative max-w-6xl"
           >
-            <m.div
+            <div
               className="inline-flex items-center gap-2 px-4 py-2 rounded-full border border-blue-200/50 dark:border-blue-800/50 bg-blue-50/50 dark:bg-blue-900/20 mb-8 backdrop-blur-sm"
-              variants={HERO_ITEM_VARIANTS}
             >
               <span className="flex h-2 w-2 rounded-full bg-blue-600 animate-pulse"></span>
               <span className="text-sm font-semibold text-blue-700 dark:text-blue-300 tracking-wide uppercase">
                 The Next Generation of Learning
               </span>
-            </m.div>
+            </div>
 
-            <m.h1
+            <h1
               className="text-5xl sm:text-7xl lg:text-8xl font-black tracking-tighter mb-8 leading-[1.05] max-w-5xl mx-auto"
-              variants={HERO_ITEM_VARIANTS}
             >
               <span className="text-foreground">Dominate your</span>{' '}
               <span className="text-transparent bg-clip-text bg-gradient-to-r from-blue-600 via-indigo-600 to-violet-600">
                 Academic Journey
               </span>
-            </m.h1>
+            </h1>
 
-            <m.p
+            <p
               className="text-lg sm:text-xl text-muted-foreground mb-12 max-w-2xl mx-auto leading-relaxed font-medium"
-              variants={HERO_ITEM_VARIANTS}
             >
               A powerful, cinematic, all-in-one suite designed for tutors, students, and parents to track progress, schedule batches, and unlock potential.
-            </m.p>
+            </p>
 
-            <m.div
+            <div
               className="flex flex-col sm:flex-row gap-4 justify-center w-full sm:w-auto"
-              variants={HERO_ITEM_VARIANTS}
             >
               <Link href="/signup" className="w-full sm:w-auto">
                 <Button size="lg" className="w-full sm:w-auto overflow-hidden relative group btn-gradient text-lg px-8 h-14 rounded-full shadow-2xl shadow-blue-600/30 hover:shadow-blue-600/50 transition-all">
@@ -141,8 +92,8 @@ export function LandingPageContent() {
                   I have an account
                 </Button>
               </Link>
-            </m.div>
-          </m.div>
+            </div>
+          </div>
         </section>
 
         {/* SCRUBBING TEXT REVEAL (DESIRE) */}
@@ -150,16 +101,12 @@ export function LandingPageContent() {
           <div className="container mx-auto max-w-5xl">
             <m.h2
               className="text-4xl md:text-6xl lg:text-7xl font-bold tracking-tight leading-tight"
-              variants={TEXT_REVEAL_CONTAINER_VARIANTS}
-              initial="hidden"
-              whileInView="visible"
-              viewport={{ once: true, amount: 0.4 }}
+              initial={false}
+              whileInView={prefersReducedMotion ? undefined : { y: [12, 0] }}
+              transition={{ duration: 0.32, ease: 'easeOut' }}
+              viewport={{ once: true, amount: 0.1 }}
             >
-              {REVEAL_WORDS.map((word, i) => (
-                <m.span key={`${word}-${i}`} variants={TEXT_REVEAL_WORD_VARIANTS} className="inline-block mr-[0.3em]">
-                  {word}
-                </m.span>
-              ))}
+              {REVEAL_COPY}
             </m.h2>
           </div>
         </section>
@@ -172,17 +119,17 @@ export function LandingPageContent() {
           <div className="container mx-auto max-w-5xl">
             <m.div
               className="relative rounded-[3rem] overflow-hidden p-12 md:p-24 text-center glass border border-blue-500/20 shadow-2xl bg-gradient-to-br from-card/90 to-background/90 backdrop-blur-xl"
-              initial={{ scale: 0.9, opacity: 0 }}
-              whileInView={{ scale: 1, opacity: 1 }}
+              initial={false}
+              whileInView={prefersReducedMotion ? undefined : { scale: [0.98, 1] }}
               viewport={{ once: true, amount: 0.5 }}
-              transition={{ duration: prefersReducedMotion ? 0 : 1.5, ease: [0.16, 1, 0.3, 1] }}
+              transition={{ duration: prefersReducedMotion ? 0 : 0.32, ease: [0.16, 1, 0.3, 1] }}
             >
               <div className="absolute inset-0 bg-gradient-to-br from-blue-600/10 via-indigo-600/5 to-purple-600/10" />
               <div className="absolute top-0 right-0 w-[500px] h-[500px] bg-blue-500/20 blur-[100px] rounded-full pointer-events-none" />
               <div className="absolute bottom-0 left-0 w-[500px] h-[500px] bg-purple-500/20 blur-[100px] rounded-full pointer-events-none" />
               
               <div className="relative z-10 max-w-3xl mx-auto flex flex-col items-center">
-                <m.div className="mb-8" animate={floatAnimation} transition={floatTransition}>
+                <m.div className="mb-8" whileInView={prefersReducedMotion ? undefined : { y: [0, -12, 0] }} viewport={{ once: true }} transition={{ duration: 1.2 }}>
                   <Zap className="w-16 h-16 text-blue-500 drop-shadow-[0_0_20px_rgba(59,130,246,0.6)]" />
                 </m.div>
                 <h2 className="text-5xl md:text-7xl font-black tracking-tighter mb-8 text-foreground leading-tight">

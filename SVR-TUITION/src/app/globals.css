@@ -1207,3 +1207,27 @@ html[data-perf-tier="ultra"] {
     box-shadow: 0 4px 20px -2px oklch(0.46 0.18 250 / 30%), 0 2px 6px -1px oklch(0.46 0.18 250 / 20%);
   }
 }
+
+/* Keep the form visible from first paint, even before hydration. */
+@media (min-width: 1024px) and (prefers-reduced-motion: no-preference) {
+  html:is([data-perf-tier="high"], [data-perf-tier="ultra"]) .login-ambient > div {
+    animation: login-drift 9s ease-in-out infinite alternate;
+  }
+  .login-ambient > div:nth-child(2) { animation-direction: alternate-reverse !important; }
+  .login-ambient > div:nth-child(3) { animation-delay: -4s !important; }
+  .login-brand { animation: login-enter 280ms ease-out; }
+}
+@keyframes login-drift {
+  to { transform: translate3d(48px, -28px, 0) scale(1.06); }
+}
+@keyframes login-enter {
+  from { transform: translateX(-12px); opacity: .8; }
+}
+html[data-perf-tier="lite"] .login-ambient { display: none; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .landing-hero { animation: landing-enter 260ms ease-out; }
+}
+@keyframes landing-enter {
+  from { transform: translateY(8px); }
+}

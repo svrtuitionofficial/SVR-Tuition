@@ -1,7 +1,6 @@
 import { getCurrentUser } from '@/app/auth/actions'
 import { redirect } from 'next/navigation'
 import { AppShell } from '@/components/ui/AppShell'
-import { MotionRouteChrome } from '@/components/ui/MotionRouteChrome'
 import { SidebarNav, NavItem } from '@/components/ui/SidebarNav'
 import { ParentSidebarExtras } from '@/components/parent/ParentSidebarExtras'
 
@@ -36,10 +35,8 @@ export default async function ParentLayout({
   )
 
   return (
-    <MotionRouteChrome>
-      <AppShell sidebar={sidebar} role="parent" navItems={navItems}>
-        {children}
-      </AppShell>
-    </MotionRouteChrome>
+    <AppShell sidebar={sidebar} role="parent" navItems={navItems}>
+      {children}
+    </AppShell>
   )
 }
