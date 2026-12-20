@@ -76,6 +76,7 @@ export function SignOutButton({
     } catch {
       // Local cookie cleanup below is the important part for quick UI exit.
     } finally {
+      try { localStorage.removeItem('svr:last-user-id') } catch { /* Storage may be disabled. */ }
       clearSupabaseBrowserState()
       await clearOfflinePages()
       window.location.replace('/login')

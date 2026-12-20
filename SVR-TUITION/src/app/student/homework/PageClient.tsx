@@ -107,7 +107,7 @@ export default function StudentHomeworkPage() {
 
     const cacheKey = `offline:student-homework:${userId}`
     const cached = await readOfflineCache<HomeworkWithStatus[]>(cacheKey)
-    if (cached && cached.length > 0) {
+    if (cached !== null) {
       setHomework(cached)
       setLoading(false)
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
@@ -116,45 +116,25 @@ export default function StudentHomeworkPage() {
     }
 
     try {
-      const { data: enrollments } = await supabase
-        .from('enrollments')
-        .select('batch_id')
-        .eq('student_id', userId)
-        .eq('is_active', true)
+      // The student RLS policy includes both active-batch and individual assignments.
+      const { data: homeworkData, error: homeworkError } = await supabase
+        .from('homework')
+        .select('*')
+        .order('due_date', { ascending: true })
+      if (homeworkError) throw homeworkError
 
-      if (!enrollments || enrollments.length === 0) {
-        setLoading(false)
-        return
-      }
-
-      const batchIds = enrollments.map((e: { batch_id: string }) => e.batch_id)
-
-      const [batchesResult, homeworkResult] = await Promise.all([
-        supabase
-          .from('batches')
-          .select('id, name, subject')
-          .in('id', batchIds),
-        supabase
-          .from('homework')
-          .select('*')
-          .in('batch_id', batchIds)
-          .order('due_date', { ascending: true })
-      ])
-
-      const batchMap = new Map((batchesResult.data || []).map((b: Batch) => [b.id, b]))
-      const homeworkData = homeworkResult.data || []
-
-      if (homeworkData.length === 0) {
-        setLoading(false)
-        return
-      }
-
+      const batchIds = [...new Set(homeworkData.map((h: Homework) => h.batch_id).filter(Boolean))]
       const homeworkIds = homeworkData.map((h: Homework) => h.id)
-      const { data: submissions } = await supabase
-        .from('homework_submissions')
-        .select('id, homework_id, file_url, corrected_file_url, corrected_file_name, submitted_at, grade, feedback')
-        .eq('student_id', userId)
-        .in('homework_id', homeworkIds)
+      const [batchesResult, submissionsResult] = await Promise.all([
+        batchIds.length ? supabase.from('batches').select('id, name, subject').in('id', batchIds) : { data: [] },
+        homeworkIds.length ? supabase.from('homework_submissions')
+          .select('id, homework_id, file_url, corrected_file_url, corrected_file_name, submitted_at, grade, feedback')
+          .eq('student_id', userId)
+          .in('homework_id', homeworkIds) : { data: [], error: null },
+      ])
+      if (submissionsResult.error) throw submissionsResult.error
+      const submissions = submissionsResult.data
+      const batchMap = new Map((batchesResult.data || []).map((b: Batch) => [b.id, b]))
 
       const submissionMap = new Map(
         (submissions || []).map((s: { homework_id: string; id: string; file_url: string | null; corrected_file_url?: string | null; corrected_file_name?: string | null; submitted_at: string; grade: string | null; feedback: string | null }) => [s.homework_id, s])
@@ -170,9 +150,7 @@ export default function StudentHomeworkPage() {
       await writeOfflineCache(cacheKey, homeworkWithStatus, 7 * 24 * 60 * 60 * 1000)
       setLoading(false)
     } catch {
-      if (!cached || cached.length === 0) {
-        toast.error('Unable to load homework right now.')
-      }
+      toast.error(cached !== null ? 'Unable to refresh homework. Showing saved data.' : 'Unable to load homework right now.')
       setLoading(false)
     }
   }, [supabase])

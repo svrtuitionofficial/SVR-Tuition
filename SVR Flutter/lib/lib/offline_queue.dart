@@ -214,6 +214,7 @@ Future<FlushResult> flushOfflineQueue() async {
         _emit(QueueEvent.flushed, entry, result);
       } catch (e) {
         final status = e is ApiError ? e.status : 0;
+        if (status == 401) break;
         if (e is ApiError && status >= 400 && status < 500 && status != 429) {
           q = q.where((x) => x.id != entry.id).toList();
           await _writeQueue(q);

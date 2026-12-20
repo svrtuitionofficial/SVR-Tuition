@@ -19,6 +19,7 @@ export type OfflineQueueEntry = {
   credentials: RequestCredentials | null
   createdAt: number
   retryCount: number
+  ownerId?: string
   lastError?: string | null
   meta?: OfflineQueueMeta
 }
@@ -186,6 +187,7 @@ export async function enqueueOfflineRequest(entry: Omit<OfflineQueueEntry, 'id' 
     retryCount: entry.retryCount ?? 0,
     lastError: entry.lastError ?? null,
     meta: entry.meta,
+    ownerId: entry.ownerId,
   }
 
   const tx = db.transaction(QUEUE_STORE, 'readwrite')

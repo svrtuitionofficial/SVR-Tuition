@@ -1,3 +1,4 @@
+import { createClient } from '@/lib/supabase/client'
 import {
   enqueueOfflineRequest,
   listOfflineQueue,
@@ -75,8 +76,16 @@ export async function sendOrQueueRequest(
   const isOffline = typeof navigator !== 'undefined' && !navigator.onLine
   const body = serializeBody(init.body)
 
+  const { data: { session } } = await createClient().auth.getSession()
+  const ownerId = session?.user.id
+  if (init.body != null && body == null && isOffline) {
+    throw new Error('This request requires a connection. It was not saved.')
+  }
+
   if (isOffline) {
-    await enqueueOfflineRequest({
+    if (!ownerId) throw new Error('Sign in to save offline changes.')
+    const saved = await enqueueOfflineRequest({
+      ownerId,
       url,
       method: init.method || 'POST',
       headers: serializeHeaders(init.headers),
@@ -85,6 +94,8 @@ export async function sendOrQueueRequest(
       meta: options.meta,
     })
     
+    if (!saved) throw new Error('Offline storage is unavailable. Your change was not saved.')
+
     // Trigger Background Sync API
     await triggerBackgroundSync()
     return { queued: true }
@@ -94,7 +105,9 @@ export async function sendOrQueueRequest(
     const response = await fetch(url, init)
     return { queued: false, response }
   } catch (error) {
-    await enqueueOfflineRequest({
+    if (!ownerId || (init.body != null && body == null) || init.signal?.aborted) throw error
+    const saved = await enqueueOfflineRequest({
+      ownerId,
       url,
       method: init.method || 'POST',
       headers: serializeHeaders(init.headers),
@@ -104,6 +117,8 @@ export async function sendOrQueueRequest(
       meta: options.meta,
     })
     
+    if (!saved) throw new Error('Offline storage is unavailable. Your change was not saved.')
+
     // Trigger Background Sync API for retry
     await triggerBackgroundSync()
     return { queued: true }
@@ -139,7 +154,19 @@ function getBackoffMs(retryCount: number): number {
   return Math.min(Math.pow(2, retryCount) * 1000, MAX_BACKOFF_MS)
 }
 
-export async function flushOfflineQueue() {
+let activeFlush: Promise<{ processed: number; success: number }> | undefined
+
+export function flushOfflineQueue() {
+  if (!activeFlush) {
+    const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined
+    const replay = async () => locks ? await locks.request('svr-offline-queue', replayOfflineQueue) : await replayOfflineQueue()
+    activeFlush = replay()
+      .finally(() => { activeFlush = undefined })
+  }
+  return activeFlush
+}
+
+async function replayOfflineQueue() {
   if (typeof window === 'undefined') {
     return { processed: 0, success: 0 }
   }
@@ -148,7 +175,9 @@ export async function flushOfflineQueue() {
     return { processed: 0, success: 0 }
   }
 
-  const queued = await listOfflineQueue()
+  const { data: { session } } = await createClient().auth.getSession()
+  if (!session) return { processed: 0, success: 0 }
+  const queued = (await listOfflineQueue()).filter(entry => entry.ownerId === session.user.id)
   let processed = 0
   let success = 0
   const now = Date.now()
@@ -174,6 +203,8 @@ export async function flushOfflineQueue() {
       }
     }
 
+    const { data: { session: currentSession } } = await createClient().auth.getSession()
+    if (currentSession?.user.id !== entry.ownerId) break
     processed += 1
 
     try {
@@ -190,6 +221,8 @@ export async function flushOfflineQueue() {
         dispatchQueueEvent('offline-queue:flushed', entry)
         continue
       }
+
+      if (response.status === 401) break
 
       // 4xx errors (except 429 Too Many Requests) are non-retryable — remove them
       if (response.status >= 400 && response.status < 500 && response.status !== 429) {

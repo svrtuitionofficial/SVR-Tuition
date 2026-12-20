@@ -17,7 +17,6 @@ import '../../lib/offline_queue.dart';
 import '../../lib/upload.dart';
 import '../../models/models.dart' hide FileEntityType;
 import '../../theme/theme.dart';
-import '../../lib/my_batches.dart';
 import '../../ui/ui.dart' hide formatDateISO;
 import 'homework/hero_illustration.dart';
 import 'homework/homework_card.dart';
@@ -34,24 +33,20 @@ class _LocalSub {
 }
 
 Future<List<HomeworkItem>> _loadHomework(String uid) async {
-  final enr = await studentEnrollmentRows(uid);
-  final batchIds = enr.map((e) => e['batch_id'] as String).toList();
-  if (batchIds.isEmpty) return [];
+  // The student RLS policy includes active-batch and individual assignments.
+  final rows = await supabase.from('homework').select().order('due_date', ascending: true);
+  if (rows.isEmpty) return [];
+  final batchIds = rows.map((h) => h['batch_id']).whereType<String>().toSet().toList();
+  final ids = rows.map((h) => h['id'] as String).toList();
   final results = await Future.wait<List<Map<String, dynamic>>>([
-    supabase.from('batches').select('id, name, subject').inFilter('id', batchIds).then((r) => r, onError: (_) => <Map<String, dynamic>>[]),
-    supabase.from('homework').select().inFilter('batch_id', batchIds).order('due_date', ascending: true),
+    if (batchIds.isEmpty)
+      Future.value(<Map<String, dynamic>>[])
+    else
+      supabase.from('batches').select('id, name, subject').inFilter('id', batchIds).then((r) => r, onError: (_) => <Map<String, dynamic>>[]),
+    supabase.from('homework_submissions').select('id, homework_id, file_url, corrected_file_url, corrected_file_name, submitted_at, grade, feedback').eq('student_id', uid).inFilter('homework_id', ids),
   ]);
   final batches = {for (final b in results[0]) b['id'] as String: BatchLite.fromJson(b)};
-  final rows = results[1];
-  final ids = rows.map((h) => h['id'] as String).toList();
-  List<Map<String, dynamic>> subs = const [];
-  if (ids.isNotEmpty) {
-    try {
-      subs = await supabase.from('homework_submissions').select('id, homework_id, file_url, corrected_file_url, corrected_file_name, submitted_at, grade, feedback').eq('student_id', uid).inFilter('homework_id', ids);
-    } catch (_) {
-      subs = const [];
-    }
-  }
+  final subs = results[1];
   final subMap = {for (final s in subs) s['homework_id'] as String: Submission.fromJson(s)};
   return rows.map((h) {
     final hw = Homework.fromJson(h);

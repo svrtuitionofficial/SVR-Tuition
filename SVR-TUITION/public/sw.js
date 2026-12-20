@@ -7,7 +7,7 @@ const SW_ENV_TAG = (() => {
     return '';
   }
 })();
-const SW_VERSION = 'v9';
+const SW_VERSION = 'v10';
 const SHELL_CACHE = `svr-shell${SW_ENV_TAG}-${SW_VERSION}`;
 const RUNTIME_CACHE = `svr-runtime${SW_ENV_TAG}-${SW_VERSION}`;
 const API_CACHE = `svr-api${SW_ENV_TAG}-${SW_VERSION}`;
@@ -475,6 +475,8 @@ async function retryQueuedRequest(db, entry) {
     if (response.ok) {
       console.log(`SW: successfully synced request ${entry.id}`);
       await deletePendingData(db, 'offlineQueue', entry.id);
+    } else if (response.status === 401) {
+      return;
     } else if (response.status >= 400 && response.status < 500) {
       // Don't retry client errors
       console.warn(`SW: client error for ${entry.id}, removing from queue:`, response.status);
