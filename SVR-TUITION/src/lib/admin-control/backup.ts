@@ -104,23 +104,22 @@ export async function zipExport(exp: TableExport, createdAt = new Date()): Promi
   return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE', compressionOptions: { level: 6 } })
 }
 
-async function recordStart(db: AnyDb, trigger: 'manual' | 'cron' | 'download', userId: string | null): Promise<string | null> {
+async function recordStart(db: AnyDb, trigger: 'manual' | 'cron' | 'download', userId: string | null): Promise<string> {
   const { data, error } = await db.from('backup_runs').insert({ trigger, triggered_by: userId, status: 'running' }).select('id').single()
-  if (error) {
-    if (!missingTable(error)) console.warn('[backup] could not record the run:', error.message)
-    return null
+  if (error || !data?.id) {
+    console.error('[backup] could not record the run:', error?.code)
+    throw new Error('Backup audit record could not be created')
   }
   return (data as { id: string }).id
 }
 
-async function recordEnd(db: AnyDb, runId: string | null, patch: Record<string, unknown>) {
-  if (!runId) return
+async function recordEnd(db: AnyDb, runId: string, patch: Record<string, unknown>) {
   const { error } = await db.from('backup_runs').update({ ...patch, finished_at: new Date().toISOString() }).eq('id', runId)
   if (error) console.warn('[backup] could not update the run:', error.message)
 }
 
 export interface BackupResult {
-  runId: string | null
+  runId: string
   folderUrl: string | null
   fileUrl: string | null
   sizeBytes: number

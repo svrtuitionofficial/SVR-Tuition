@@ -4,9 +4,23 @@ import { describe, expect, it, vi } from 'vitest'
 vi.mock('@/lib/google-drive', () => ({ deleteFileFromDrive: vi.fn(), ensureFolderPath: vi.fn(), listSubfolders: vi.fn(), uploadFileToDriveInParentFolder: vi.fn() }))
 vi.mock('@/lib/google-auth', () => ({ isDriveConfigured: () => true }))
 
-import { expiredBackupFolders, exportTables, istDate, zipExport } from './backup'
+import { buildDownload, expiredBackupFolders, exportTables, istDate, zipExport } from './backup'
 
 describe('backup helpers', () => {
+  it('does not read export data if the initiating audit record cannot be saved', async () => {
+    const select = vi.fn(() => ({
+      single: async () => ({ data: null, error: { code: '42501' } }),
+    }))
+    const from = vi.fn(() => ({ insert: () => ({ select }) }))
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      await expect(buildDownload({ from }, 'owner')).rejects.toThrow('Backup audit record could not be created')
+      expect(from.mock.calls).toEqual([['backup_runs']])
+    } finally {
+      log.mockRestore()
+    }
+  })
+
   it('keeps the newest 14 day folders and never touches other folders', () => {
     const folders = [
       { id: 'a', name: '2026-10-06' },
