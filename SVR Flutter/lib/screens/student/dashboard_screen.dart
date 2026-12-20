@@ -151,6 +151,7 @@ Future<_DashboardData> _loadDashboard(String uid) async {
   final pendingHomework = homework.where((h) {
     final submitted = submittedIds.contains(h['id']);
     final due = h['due_date'] as String?;
+    if (h['homework_type'] == 'study') return false;
     return isHomeworkPending(submitted, due, todayIso) || isHomeworkOverdue(submitted, due, todayIso);
   }).toList();
 
@@ -699,15 +700,15 @@ class StudentDashboardScreen extends HookConsumerWidget {
                         ),
                         Expanded(
                           child: _Action(
-                            onTap: () => context.go('/student/homework'),
-                            label: 'Homework',
-                            icon: LucideIcons.bookOpen,
-                            color: Palette.amber[500]!,
-                            soft: isDark ? const Color.fromRGBO(245, 158, 11, 0.08) : const Color(0xFFFFFDF7),
-                            border: isDark ? const Color.fromRGBO(245, 158, 11, 0.25) : Palette.amber[200]!,
-                            ringColor: isDark ? const Color.fromRGBO(245, 158, 11, 0.18) : Palette.amber[100]!,
-                            badge: d.pendingHomeworkCount > 0 ? '${d.pendingHomeworkCount} Due' : 'All Clear',
-                            badgeTone: d.pendingHomeworkCount > 0 ? BadgeTone.warning : BadgeTone.success,
+                            onTap: () => context.push('/student/calendar'),
+                            label: 'Calendar',
+                            icon: LucideIcons.calendarDays,
+                            color: Palette.cyan[600]!,
+                            soft: isDark ? const Color.fromRGBO(14, 165, 233, 0.08) : const Color(0xFFF5FAFF),
+                            border: isDark ? const Color.fromRGBO(14, 165, 233, 0.25) : Palette.cyan[200]!,
+                            ringColor: isDark ? const Color.fromRGBO(14, 165, 233, 0.18) : Palette.cyan[100]!,
+                            badge: 'Schedule',
+                            badgeTone: BadgeTone.info,
                           ),
                         ),
                       ],

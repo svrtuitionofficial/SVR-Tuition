@@ -147,8 +147,8 @@ class StudentHomeworkScreen extends HookConsumerWidget {
       return set.toList()..sort();
     }, [homework]);
 
-    bool isPending(HomeworkItem h) => isHomeworkPending(h.submission != null, h.dueDate, today);
-    bool isOverdue(HomeworkItem h) => isHomeworkOverdue(h.submission != null, h.dueDate, today);
+    bool isPending(HomeworkItem h) => !h.study && isHomeworkPending(h.submission != null, h.dueDate, today);
+    bool isOverdue(HomeworkItem h) => !h.study && isHomeworkOverdue(h.submission != null, h.dueDate, today);
 
     final pendingCount = homework.where(isPending).length;
     final overdueCount = homework.where(isOverdue).length;

@@ -95,6 +95,7 @@ export async function sendOrQueueRequest(
     })
     
     if (!saved) throw new Error('Offline storage is unavailable. Your change was not saved.')
+    dispatchQueueEvent('offline-queue:added', saved)
 
     // Trigger Background Sync API
     await triggerBackgroundSync()
@@ -118,6 +119,7 @@ export async function sendOrQueueRequest(
     })
     
     if (!saved) throw new Error('Offline storage is unavailable. Your change was not saved.')
+    dispatchQueueEvent('offline-queue:added', saved)
 
     // Trigger Background Sync API for retry
     await triggerBackgroundSync()
@@ -152,6 +154,12 @@ const MAX_BACKOFF_MS = 5 * 60 * 1000
  */
 function getBackoffMs(retryCount: number): number {
   return Math.min(Math.pow(2, retryCount) * 1000, MAX_BACKOFF_MS)
+}
+
+export async function listMyOfflineChanges() {
+  const { data: { session } } = await createClient().auth.getSession()
+  if (!session) return []
+  return (await listOfflineQueue()).filter(entry => entry.ownerId === session.user.id)
 }
 
 let activeFlush: Promise<{ processed: number; success: number }> | undefined

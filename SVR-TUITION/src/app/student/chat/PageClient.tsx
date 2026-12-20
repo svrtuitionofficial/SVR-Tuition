@@ -11,7 +11,7 @@ import { Input } from '@/components/ui/input'
 import { UserAvatar } from '@/components/ui/UserAvatar'
 import { cn } from '@/lib/utils'
 import { chatRestriction, lastMessagePreview, listTime } from '@/lib/chat-thread'
-import { usePeerOnline, usePresence, useChatPrivacy } from '@/lib/chat-presence'
+import { usePresence, useChatPrivacy } from '@/lib/chat-presence'
 import { ConversationView } from '@/components/chat/ConversationView'
 import { useConversation } from '@/components/chat/useConversation'
 import type { ConversationPeer } from '@/components/chat/MessageBubble'
@@ -281,9 +281,7 @@ export default function StudentChatPage({ initialPeerId }: { initialPeerId?: str
   const peerPrivacy = useChatPrivacy(selectedId)
   const myReceipts = user?.show_read_receipts ?? true
   const myOnline = user?.show_online_status ?? true
-  const online = usePresence(me, myOnline)
-  const tutorOnline = usePeerOnline(me, selectedId, myOnline)
-  const peerOnline = myOnline && peerPrivacy.onlineStatus ? tutorOnline : null
+  usePresence(me, myOnline)
 
   const convo = useConversation({ me, profile: user, peerId: selectedId, peerName: peer?.name || 'Tutor', topic: 'chat' })
 
@@ -431,7 +429,7 @@ export default function StudentChatPage({ initialPeerId }: { initialPeerId?: str
                           : 'bg-white dark:bg-white/[0.02] border-slate-200/70 dark:border-slate-800 hover:bg-slate-100/80 dark:hover:bg-slate-800/60 text-slate-800 dark:text-slate-200'
                     )}
                   >
-                    <UserAvatar avatarUrl={t.avatar_url} name={t.full_name || 'Academic Tutor'} role="tutor" size="md" animated={false} showStatus={online.has(t.id)} isOnline={online.has(t.id)} />
+                    <UserAvatar avatarUrl={t.avatar_url} name={t.full_name || 'Academic Tutor'} role="tutor" size="md" animated={false} />
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center justify-between gap-2">
                         <p className="font-bold text-xs sm:text-sm truncate">{t.full_name || 'Academic Tutor'}</p>
@@ -495,7 +493,6 @@ export default function StudentChatPage({ initialPeerId }: { initialPeerId?: str
               // Payment lock / suspension: keep the thread readable but make the composer inert.
               canSend={!restriction}
               restrictionReason={restriction}
-              peerOnline={peerOnline}
               readReceipts={myReceipts && peerPrivacy.readReceipts}
               onBack={() => {
                 if (typeof window !== 'undefined' && window.innerWidth >= 1024) {

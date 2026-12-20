@@ -52,7 +52,7 @@ class _QueueHeader extends ConsumerWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const AppText('Pending sync', variant: TextVariant.heading),
+                const AppText('Sync Center', variant: TextVariant.heading),
                 AppText(n > 0 ? '${_plural(n, 'change')} waiting to reach the server' : 'Everything is saved', variant: TextVariant.caption, tone: TextTone.muted),
               ],
             ),

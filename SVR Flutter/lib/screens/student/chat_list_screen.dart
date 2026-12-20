@@ -260,8 +260,7 @@ class StudentChatListScreen extends HookConsumerWidget {
     // Tutors who hid their online status never broadcast presence, so they simply show no dot.
     // Lite phones only listen (a presence heartbeat is one more websocket timer on a 2 GB device).
     final broadcast = ref.watch(perfProvider.select((p) => p.presenceBroadcast));
-    final tutorIds = useMemoized(() => {for (final t in data ?? const <_Tutor>[]) t.id}, [data]);
-    final online = usePresence(uid, profile?.showOnlineStatus == true && broadcast, among: tutorIds);
+    usePresence(uid, profile?.showOnlineStatus == true && broadcast, among: const <String>{});
 
     final availableSubjects = useMemoized(() {
       final subs = <String>{};
@@ -478,7 +477,6 @@ class StudentChatListScreen extends HookConsumerWidget {
                           delay: i < staggerLimit ? 100 + i * 30 : 0,
                           child: _TutorCard(
                             tutor: tutors[i],
-                            online: online.contains(tutors[i].id),
                             onTap: () => context.push(Uri(
                               path: '/student/chat/${tutors[i].id}',
                               queryParameters: {'name': ?tutors[i].fullName, 'email': ?tutors[i].email},
@@ -498,9 +496,8 @@ class StudentChatListScreen extends HookConsumerWidget {
 
 class _TutorCard extends ConsumerWidget {
   final _Tutor tutor;
-  final bool online;
   final VoidCallback onTap;
-  const _TutorCard({required this.tutor, required this.online, required this.onTap});
+  const _TutorCard({required this.tutor, required this.onTap});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -539,26 +536,7 @@ class _TutorCard extends ConsumerWidget {
         child: Row(
           spacing: 11,
           children: [
-            // Avatar with online pulse dot
-            Stack(
-              children: [
-                Avatar(name: t.fullName, email: t.email, url: t.avatarUrl, size: 48),
-                if (online)
-                  Positioned(
-                    right: 0,
-                    bottom: 0,
-                    child: Container(
-                      width: 12,
-                      height: 12,
-                      decoration: BoxDecoration(
-                        color: Palette.emerald[500],
-                        shape: BoxShape.circle,
-                        border: Border.all(width: 2, color: hasUnread ? (isDark ? const Color(0xff1e1b4b) : const Color(0xfff5f7ff)) : c.card),
-                      ),
-                    ),
-                  ),
-              ],
-            ),
+            Avatar(name: t.fullName, email: t.email, url: t.avatarUrl, size: 48),
             // Middle details column
             Expanded(
               child: Column(

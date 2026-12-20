@@ -108,7 +108,7 @@ export function ConversationView({
   onLoadOlder,
   className,
 }: ConversationViewProps) {
-  const lastSeen = useLastSeen(peer.id)
+  const lastSeen = useLastSeen(peerOnline === false ? peer.id : null)
   const [infoMessage, setInfoMessage] = useState<ChatMessage | null>(null)
   const [editMessage, setEditMessage] = useState<ChatMessage | null>(null)
   const [editText, setEditText] = useState('')

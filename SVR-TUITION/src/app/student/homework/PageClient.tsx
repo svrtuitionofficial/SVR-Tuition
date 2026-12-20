@@ -474,7 +474,7 @@ export default function StudentHomeworkPage() {
   // Computed counts for hero badges
   const pendingCount = useMemo(() => {
     return homework.filter(h =>
-      !h.submission && (h.homework_type === 'study' || !h.due_date || h.due_date >= today)
+      !h.submission && h.homework_type !== 'study' && (!h.due_date || h.due_date >= today)
     ).length
   }, [homework, today])
 
@@ -505,7 +505,7 @@ export default function StudentHomeworkPage() {
       // 3. Tab filter
       let matchesTab = true
       if (filterTab === 'pending') {
-        matchesTab = !hw.submission && (hw.homework_type === 'study' || !hw.due_date || hw.due_date >= today)
+        matchesTab = !hw.submission && hw.homework_type !== 'study' && (!hw.due_date || hw.due_date >= today)
       } else if (filterTab === 'overdue') {
         matchesTab = !hw.submission && hw.homework_type === 'write' && Boolean(hw.due_date) && hw.due_date! < today
       } else if (filterTab === 'submitted') {

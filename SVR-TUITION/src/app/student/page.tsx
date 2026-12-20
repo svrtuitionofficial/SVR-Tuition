@@ -5,7 +5,6 @@ import {
   FileText,
   ArrowRight,
   BookOpen,
-  MessageSquare,
   TrendingUp,
   Clock,
   Award,
@@ -18,7 +17,6 @@ import {
   GraduationCap,
   CalendarDays,
   Target,
-  FolderOpen,
 } from 'lucide-react'
 import Link from 'next/link'
 import { createClient } from '@/lib/supabase/server'
@@ -95,6 +93,7 @@ async function fetchStudentDashboardSnapshot(queryClient: any, studentId: string
     // Same rule as the Homework list (lib/homework-status): the tile counts pending + overdue.
     const unsubmitted = (homeworkData || []).filter((h: any) => {
       const submitted = submittedIds.has(h.id)
+      if (h.homework_type === 'study') return false
       return isHomeworkPending(submitted, h.due_date, today) || isHomeworkOverdue(submitted, h.due_date, today)
     })
 
@@ -328,15 +327,11 @@ export default async function StudentDashboard() {
 
   const quickActions = [
     { href: '/student/attendance', icon: CalendarCheck2, label: 'Attendance', gradient: 'from-emerald-400 via-emerald-500 to-teal-600', ringColor: 'ring-emerald-100 dark:ring-emerald-950/60', shadowColor: 'shadow-emerald-500/25', badge: `${attendanceRate}%`, badgeColor: attendanceRate >= 75 ? okBadge : warnBadge, dotColor: attendanceRate >= 75 ? 'bg-emerald-500' : 'bg-amber-500' },
-    { href: '/student/homework', icon: BookOpen, label: 'Homework', gradient: 'from-amber-400 via-amber-500 to-orange-600', ringColor: 'ring-amber-100 dark:ring-amber-950/60', shadowColor: 'shadow-amber-500/25', badge: pendingHomeworkCount > 0 ? `${pendingHomeworkCount} Due` : 'All Clear', badgeColor: pendingHomeworkCount > 0 ? warnBadge : okBadge, dotColor: pendingHomeworkCount > 0 ? 'bg-amber-500' : 'bg-emerald-500' },
     { href: '/student/quizzes', icon: ListChecks, label: 'Quizzes', gradient: 'from-violet-500 via-violet-600 to-purple-700', ringColor: 'ring-violet-100 dark:ring-violet-950/60', shadowColor: 'shadow-violet-500/25', badge: 'Timed MCQ', badgeColor: violetBadge, dotColor: 'bg-violet-500' },
     { href: '/student/doubts', icon: MessageCircleQuestion, label: 'Ask a Doubt', gradient: 'from-teal-400 via-teal-500 to-cyan-600', ringColor: 'ring-teal-100 dark:ring-teal-950/60', shadowColor: 'shadow-teal-500/25', badge: 'Tutor Replies', badgeColor: infoBadge, dotColor: 'bg-teal-500' },
     { href: '/student/payments', icon: ReceiptText, label: 'Fee Status', gradient: 'from-indigo-500 via-purple-600 to-violet-700', ringColor: 'ring-indigo-100 dark:ring-indigo-950/60', shadowColor: 'shadow-indigo-500/25', badge: 'Receipts', badgeColor: indigoBadge, dotColor: 'bg-indigo-500' },
     { href: '/student/test-papers', icon: FileText, label: 'Test Papers', gradient: 'from-cyan-400 via-cyan-500 to-sky-600', ringColor: 'ring-cyan-100 dark:ring-cyan-950/60', shadowColor: 'shadow-cyan-500/25', badge: 'Practice', badgeColor: infoBadge, dotColor: 'bg-cyan-500' },
-    { href: '/student/results', icon: Award, label: 'Results', gradient: 'from-purple-500 via-fuchsia-600 to-pink-600', ringColor: 'ring-purple-100 dark:ring-purple-950/60', shadowColor: 'shadow-purple-500/25', badge: marksData.length > 0 ? `${avgScore}% Avg` : 'Pending', badgeColor: marksData.length > 0 && avgScore >= 60 ? okBadge : warnBadge, dotColor: avgScore >= 60 ? 'bg-emerald-500' : 'bg-amber-500' },
     { href: '/student/calendar', icon: CalendarDays, label: 'Calendar', gradient: 'from-sky-400 via-blue-500 to-indigo-600', ringColor: 'ring-sky-100 dark:ring-sky-950/60', shadowColor: 'shadow-sky-500/25', badge: todayClasses.length > 0 ? `${todayClasses.length} today` : 'Schedule', badgeColor: infoBadge, dotColor: 'bg-sky-500' },
-    { href: '/student/chat', icon: MessageSquare, label: 'Faculty Chat', gradient: 'from-rose-400 via-rose-500 to-pink-600', ringColor: 'ring-rose-100 dark:ring-rose-950/60', shadowColor: 'shadow-rose-500/25', badge: 'Ask Doubts', badgeColor: 'bg-rose-50 text-rose-700 border-rose-200/80 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800/60', dotColor: 'bg-rose-500' },
-    { href: '/student/materials', icon: FolderOpen, label: 'Class Materials', gradient: 'from-slate-500 via-slate-600 to-slate-800', ringColor: 'ring-slate-100 dark:ring-slate-800/60', shadowColor: 'shadow-slate-500/25', badge: 'Notes & PDFs', badgeColor: 'bg-slate-50 text-slate-700 border-slate-200/80 dark:bg-slate-800/60 dark:text-slate-300 dark:border-slate-700/60', dotColor: 'bg-slate-500' },
   ]
 
   const upcomingHomeworkDue = pendingHomeworkRows

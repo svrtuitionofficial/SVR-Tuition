@@ -118,7 +118,7 @@ class ConversationView extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final lastSeen = useLastSeen(peer.id);
+    final lastSeen = useLastSeen(peerOnline == false ? peer.id : '');
     final c = ref.watch(colorsProvider);
     final isDark = ref.watch(isDarkProvider);
     final perf = ref.watch(perfProvider);

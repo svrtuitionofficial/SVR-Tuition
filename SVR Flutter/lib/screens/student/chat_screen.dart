@@ -48,8 +48,7 @@ class StudentChatScreen extends HookConsumerWidget {
     // Lite phones listen for the tutor's presence but skip their own heartbeat.
     final broadcast = ref.watch(perfProvider.select((p) => p.presenceBroadcast));
     // Single-peer presence: the thread rebuilds only when this tutor comes online or leaves.
-    final tutorOnline = usePeerOnline(me, tutorId, myOnline && broadcast && me.isNotEmpty);
-    final peerOnline = myOnline && peerPrivacy.onlineStatus ? tutorOnline : null;
+    usePresence(me, myOnline && broadcast && me.isNotEmpty, among: const <String>{});
 
     // Delivered (double grey tick) is stamped safely if column exists
     final markDelivered = useCallback(() {
@@ -274,7 +273,6 @@ class StudentChatScreen extends HookConsumerWidget {
           onRefresh: thread.reload,
           // Cold-start deep link (`/student/chat/<id>` from a push): nothing to pop, so fall back to the tab.
           onBack: () => context.canPop() ? context.pop() : context.go('/student/chat'),
-          peerOnline: peerOnline,
           readReceipts: myReceipts && peerPrivacy.readReceipts,
         ),
       ),

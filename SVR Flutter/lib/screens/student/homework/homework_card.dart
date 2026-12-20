@@ -61,7 +61,7 @@ class HomeworkCard extends ConsumerWidget {
         decoration: BoxDecoration(
           color: c.card,
           borderRadius: BorderRadius.circular(Radii.xl),
-          border: Border.all(color: due.isOverdue && sub == null ? const Color.fromRGBO(244, 63, 94, 0.35) : c.cardBorder),
+          border: Border.all(color: write && due.isOverdue && sub == null ? const Color.fromRGBO(244, 63, 94, 0.35) : c.cardBorder),
           boxShadow: shadows ? Shadows.card : null,
         ),
         child: Stack(
@@ -72,7 +72,7 @@ class HomeworkCard extends ConsumerWidget {
               size: 60,
               color: sub != null
                   ? const Color(0xFF10B981)
-                  : due.isOverdue
+                  : write && due.isOverdue
                       ? const Color(0xFFF43F5E)
                       : write
                           ? const Color(0xFFF59E0B)

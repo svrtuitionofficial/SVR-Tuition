@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../auth/auth_provider.dart';
@@ -30,23 +31,27 @@ CalendarEventItem _decodeEvent(Map<String, dynamic> j) => CalendarEventItem(
 
 int _ms(String s) => DateTime.tryParse(s)?.millisecondsSinceEpoch ?? 0;
 
-Future<List<CalendarEventItem>> _loadEvents(String uid) async {
-  final today = getTodayIST();
+Future<List<CalendarEventItem>> _loadEvents(String uid, DateTime month) async {
+  final monthStart = month.toIso8601String().substring(0, 10);
+  final nextMonth = DateTime(month.year, month.month + 1).toIso8601String().substring(0, 10);
   final enr = await studentEnrollmentRows(uid);
   final batchIds = enr.map((e) => e['batch_id'].toString()).toList();
   Future<List<Map<String, dynamic>>> none() async => const [];
   final results = await Future.wait([
     batchIds.isNotEmpty ? supabase.from('batches').select('id, name, subject, schedule').inFilter('id', batchIds).eq('is_active', true) : none(),
-    batchIds.isNotEmpty ? supabase.from('exams').select('id, name, description, batch_id, category, exam_date, start_time, end_time').inFilter('batch_id', batchIds).gte('exam_date', today).order('exam_date', ascending: true) : none(),
-    batchIds.isNotEmpty ? supabase.from('homework').select('id, title, description, due_date, batch_id').inFilter('batch_id', batchIds).not('due_date', 'is', null).gte('due_date', today).order('due_date', ascending: true) : none(),
-    batchIds.isNotEmpty ? supabase.from('test_papers').select('id, title, description, test_date, batch_id').inFilter('batch_id', batchIds).gte('test_date', today).order('test_date', ascending: true) : none(),
-    supabase.from('test_papers').select('id, title, description, test_date, batch_id').eq('student_id', uid).gte('test_date', today).order('test_date', ascending: true),
+    batchIds.isNotEmpty ? supabase.from('exams').select('id, name, description, batch_id, category, exam_date, start_time, end_time').inFilter('batch_id', batchIds).gte('exam_date', monthStart).lt('exam_date', nextMonth).order('exam_date', ascending: true) : none(),
+    supabase.from('homework').select('id, title, description, due_date, batch_id').not('due_date', 'is', null).gte('due_date', monthStart).lt('due_date', nextMonth).order('due_date', ascending: true),
+    batchIds.isNotEmpty ? supabase.from('test_papers').select('id, title, description, test_date, batch_id').inFilter('batch_id', batchIds).gte('test_date', monthStart).lt('test_date', nextMonth).order('test_date', ascending: true) : none(),
+    supabase.from('test_papers').select('id, title, description, test_date, batch_id').eq('student_id', uid).gte('test_date', monthStart).lt('test_date', nextMonth).order('test_date', ascending: true),
+    supabase.rpc('student_quizzes')
+        .gte('created_at', '${monthStart}T00:00:00+05:30').lt('created_at', '${nextMonth}T00:00:00+05:30')
+        .select('id, title, batch_name, created_at'),
   ]);
-  final [batches, exams, homework, batchPapers, ownPapers] = results;
+  final [batches, exams, homework, batchPapers, ownPapers, quizzes] = results;
   final batchList = batches.map((b) => BatchScheduleLike(id: b['id'].toString(), name: (b['name'] ?? '').toString(), subject: b['subject'] as String?, schedule: b['schedule'])).toList();
   final bn = {for (final b in batchList) b.id: b.name};
-  final events = buildBatchScheduleEvents(batchList, daysAhead: 45, category: 'Class');
-  final timings = await supabase.from('tuition_timings').select().gte('date', today).lte('date', DateTime.now().add(const Duration(days: 45)).toIso8601String().substring(0, 10));
+  final events = buildBatchScheduleEvents(batchList, daysAhead: 45, category: 'Class').where((event) => event.start.startsWith(monthStart.substring(0, 7))).toList();
+  final timings = await supabase.from('tuition_timings').select().gte('date', monthStart).lt('date', nextMonth);
   events.addAll(buildDailyTuitionTimingEvents(timings.where((t) => t['batch_id'] == null || batchIds.contains(t['batch_id'])).map((t) => {...t, 'batch_name': bn[t['batch_id']]}).toList()));
   for (final e in exams) {
     final start = combineDateAndTime(e['exam_date'].toString(), (e['start_time'] as String?)?.isNotEmpty == true ? e['start_time'] as String : '09:00');
@@ -87,6 +92,15 @@ Future<List<CalendarEventItem>> _loadEvents(String uid) async {
       category: 'Test Paper',
     ));
   }
+  for (final quiz in quizzes) {
+    events.add(CalendarEventItem(
+      id: 'quiz-${quiz['id']}',
+      title: (quiz['title'] ?? '').toString(),
+      description: _join([quiz['batch_name'] as String?, 'Quiz creation date']),
+      start: quiz['created_at'].toString(),
+      category: 'Quiz',
+    ));
+  }
   events.sort((a, b) => _ms(a.start).compareTo(_ms(b.start)));
   return events;
 }
@@ -97,10 +111,13 @@ class StudentCalendarScreen extends HookConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final uid = ref.watch(profileProvider.select((p) => p!.id));
+    final today = DateTime.parse(getTodayIST());
+    final month = useState(DateTime(today.year, today.month));
+    final selected = month.value;
     final res = useAsyncData<List<CalendarEventItem>>(
-      () => _loadEvents(uid),
-      cacheKey: 'student-calendar:$uid',
-      keys: [uid],
+      () => _loadEvents(uid, selected),
+      cacheKey: 'student-calendar:$uid:${selected.year}-${selected.month}',
+      keys: [uid, selected],
       encode: (v) => v.map(_encodeEvent).toList(),
       decode: (j) => (j as List).whereType<Map>().map((m) => _decodeEvent(Map<String, dynamic>.from(m))).toList(),
     );
@@ -109,16 +126,26 @@ class StudentCalendarScreen extends HookConsumerWidget {
       body: AppScreen(
         onRefresh: res.refresh,
         refreshing: res.refreshing,
-        child: Reveal(
-          child: CalendarAgenda(
-            title: 'Academic Calendar',
-            subtitle: 'Track classes, exams, homework deadlines, and test papers',
-            events: res.data ?? const [],
-            fileName: 'student-calendar',
-            loading: res.loading,
-            error: res.error,
-            onRetry: res.refetch,
-          ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                IconButton(tooltip: 'Previous month', onPressed: () => month.value = DateTime(selected.year, selected.month - 1), icon: const Icon(Icons.chevron_left)),
+                Expanded(child: Text(MaterialLocalizations.of(context).formatMonthYear(selected), textAlign: TextAlign.center)),
+                IconButton(tooltip: 'Next month', onPressed: () => month.value = DateTime(selected.year, selected.month + 1), icon: const Icon(Icons.chevron_right)),
+              ],
+            ),
+            CalendarAgenda(
+              title: 'Academic Calendar',
+              subtitle: 'Track classes, exams, homework deadlines, test papers, and quizzes',
+              events: res.data ?? const [],
+              fileName: 'student-calendar',
+              loading: res.loading,
+              error: res.error,
+              onRetry: res.refetch,
+            ),
+          ],
         ),
       ),
     );

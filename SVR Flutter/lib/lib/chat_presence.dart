@@ -112,6 +112,7 @@ String? useLastSeen(String peerId) {
   useEffect(() {
     var alive = true;
     value.value = null;
+    if (peerId.isEmpty) return null;
     const repo = PortalWorkflowsRepository();
     Future<void> load() async {
       if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
