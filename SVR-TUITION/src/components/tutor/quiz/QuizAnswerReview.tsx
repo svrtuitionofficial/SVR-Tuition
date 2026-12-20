@@ -23,11 +23,22 @@ interface QuizReviewPayload {
 export function QuizAnswerReview({ quizId, studentId }: { quizId: string; studentId: string }) {
   const [result, setResult] = useState<QuizReviewPayload | null>(null)
   const [error, setError] = useState('')
+  const [remark, setRemark] = useState<string | null>(null)
+  const [saved, setSaved] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [feedback, setFeedback] = useState('')
 
   useEffect(() => {
     let active = true
     setResult(null)
     setError('')
+    setRemark(null)
+    setFeedback('')
+    void createClient().rpc('staff_quiz_remark', { p_quiz_id: quizId, p_student_id: studentId }).then(({ data, error }: { data: string | null; error: { message: string } | null }) => {
+      if (!active) return
+      if (error) setFeedback('Could not load the staff remark.')
+      else { setRemark(data ?? ''); setSaved(data ?? '') }
+    })
     createClient()
       .rpc('staff_quiz_review', { p_quiz_id: quizId, p_student_id: studentId })
       .then(({ data, error: rpcError }: { data: QuizReviewPayload | null; error: { message: string } | null }) => {
@@ -40,6 +51,24 @@ export function QuizAnswerReview({ quizId, studentId }: { quizId: string; studen
       active = false
     }
   }, [quizId, studentId])
+
+  async function saveRemark() {
+    if (remark === null || saving) return
+    setSaving(true)
+    try {
+      const { data, error } = await createClient().rpc('staff_quiz_remark', {
+        p_quiz_id: quizId, p_student_id: studentId, p_remark: remark.trim(),
+      })
+      if (error) throw error
+      setSaved(data ?? '')
+      setRemark(data ?? '')
+      setFeedback('Staff remark saved.')
+    } catch {
+      setFeedback('Could not save the remark. Please try again.')
+    } finally {
+      setSaving(false)
+    }
+  }
 
   if (error) return <p role="alert" className="py-2 text-xs text-rose-600 dark:text-rose-400">{error}</p>
   if (!result) return <p role="status" className="py-2 text-xs text-muted-foreground">Loading answers…</p>
@@ -65,6 +94,21 @@ export function QuizAnswerReview({ quizId, studentId }: { quizId: string; studen
           )}
         </div>
       )}
+      {remark !== null && (
+        <div className="space-y-2">
+          <label className="block text-sm font-medium">
+            Staff remark
+            <textarea value={remark} maxLength={1000} disabled={saving} rows={3}
+              onChange={event => setRemark(event.target.value)}
+              className="mt-1 block w-full rounded-md border bg-background p-2 text-sm" />
+          </label>
+          <button type="button" disabled={saving || remark.trim() === saved} onClick={() => void saveRemark()}
+            className="rounded-md border bg-background px-3 py-1.5 text-sm disabled:opacity-50">
+            {saving ? 'Saving…' : 'Save remark'}
+          </button>
+        </div>
+      )}
+      {feedback && <p role="status" className="text-sm">{feedback}</p>}
       {questions.map((q, i) => {
         const options = Array.isArray(q.options) ? q.options : []
         const answer = i < answers.length ? answers[i] : null

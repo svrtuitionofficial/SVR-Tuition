@@ -1,7 +1,7 @@
 name: svr_tuition
 description: "SVR Tuition mobile app (Flutter)."
 publish_to: 'none'
-version: 4.0.0+24
+version: 4.0.0+25
 
 
 environment:

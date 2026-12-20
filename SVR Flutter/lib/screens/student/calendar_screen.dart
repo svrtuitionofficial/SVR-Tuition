@@ -8,6 +8,7 @@ import '../../core/supabase.dart';
 import '../../hooks/use_async_data.dart';
 import '../../lib/calendar_events.dart';
 import '../../lib/date_utils.dart';
+import '../../lib/files.dart' show downloadAndShare;
 import '../../shell/role_shell.dart';
 import '../../ui/ui.dart';
 import '../../lib/my_batches.dart';
@@ -135,6 +136,18 @@ class StudentCalendarScreen extends HookConsumerWidget {
                 Expanded(child: Text(MaterialLocalizations.of(context).formatMonthYear(selected), textAlign: TextAlign.center)),
                 IconButton(tooltip: 'Next month', onPressed: () => month.value = DateTime(selected.year, selected.month + 1), icon: const Icon(Icons.chevron_right)),
               ],
+            ),
+            OutlinedButton.icon(
+              icon: const Icon(Icons.download),
+              label: const Text('Download offline study pack'),
+              onPressed: () async {
+                final toast = ref.read(toastProvider);
+                try {
+                  await downloadAndShare('/api/student/study-pack', 'svr-study-pack-${getTodayIST()}.txt', resolveRedirect: false);
+                } catch (_) {
+                  if (context.mounted) toast.error('Could not download the study pack. Check your connection and try again.');
+                }
+              },
             ),
             CalendarAgenda(
               title: 'Academic Calendar',

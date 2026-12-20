@@ -45,6 +45,7 @@ class VoiceNoteRecorderButton extends HookConsumerWidget {
     final recording = useState(false);
     final seconds = useState(0);
     final timerRef = useRef<Timer?>(null);
+    final transitioning = useRef(false);
 
     void clearTimer() {
       timerRef.value?.cancel();
@@ -59,6 +60,8 @@ class VoiceNoteRecorderButton extends HookConsumerWidget {
     }, [recorder]);
 
     Future<void> finish({required bool cancel}) async {
+      if (transitioning.value) return;
+      transitioning.value = true;
       clearTimer();
       try {
         if (cancel) {
@@ -78,7 +81,7 @@ class VoiceNoteRecorderButton extends HookConsumerWidget {
         final file = File(path);
         if (!await file.exists()) return;
         final size = await file.length();
-        if (size <= 0) return;
+        if (size <= 0 || !context.mounted) return;
         onRecorded(
           PickedFile(
             uri: path,
@@ -92,19 +95,24 @@ class VoiceNoteRecorderButton extends HookConsumerWidget {
           recording.value = false;
           seconds.value = 0;
         }
-        toast.error('Could not save voice note');
+        if (context.mounted) toast.error('Could not save voice note');
+      } finally {
+        transitioning.value = false;
       }
     }
 
     Future<void> start() async {
-      if (!enabled || recording.value) return;
+      if (!enabled || recording.value || transitioning.value) return;
+      transitioning.value = true;
       try {
         final allowed = await recorder.hasPermission();
+        if (!context.mounted) return;
         if (!allowed) {
           toast.error('Microphone permission is required for voice notes');
           return;
         }
         final dir = await getTemporaryDirectory();
+        if (!context.mounted) return;
         final outPath = '${dir.path}/svr_voice_${DateTime.now().millisecondsSinceEpoch}.m4a';
         await recorder.start(
           const RecordConfig(
@@ -132,7 +140,9 @@ class VoiceNoteRecorderButton extends HookConsumerWidget {
           recording.value = false;
           seconds.value = 0;
         }
-        toast.error('Could not start voice recording');
+        if (context.mounted) toast.error('Could not start voice recording');
+      } finally {
+        transitioning.value = false;
       }
     }
 

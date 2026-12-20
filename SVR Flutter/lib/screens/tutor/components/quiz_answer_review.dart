@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+import '../../../core/supabase.dart';
 import '../../../domain/models/portal_workflows_models.dart';
 import '../../../lib/date_utils.dart';
 import '../../../theme/theme.dart';
@@ -20,9 +21,51 @@ class _QuizAnswerReviewState extends State<QuizAnswerReview> {
   late final QuizAnswerReviewViewModel _vm = QuizAnswerReviewViewModel()
     ..load(quizId: widget.quizId, studentId: widget.studentId);
 
+  final _remark = TextEditingController();
+  String? _saved;
+  String _feedback = '';
+  bool _saving = false;
+
+  Map<String, Object?> get _params => {'p_quiz_id': widget.quizId, 'p_student_id': widget.studentId};
+
+  @override
+  void initState() {
+    super.initState();
+    _loadRemark();
+  }
+
+  Future<void> _loadRemark() async {
+    try {
+      final value = await supabase.rpc('staff_quiz_remark', params: _params) as String? ?? '';
+      if (!mounted) return;
+      _remark.text = value;
+      setState(() => _saved = value);
+    } catch (_) {
+      if (mounted) setState(() => _feedback = 'Could not load the staff remark.');
+    }
+  }
+
+  Future<void> _saveRemark() async {
+    setState(() => _saving = true);
+    try {
+      final value = await supabase.rpc('staff_quiz_remark', params: {..._params, 'p_remark': _remark.text.trim()}) as String? ?? '';
+      if (!mounted) return;
+      _remark.text = value;
+      setState(() {
+        _saved = value;
+        _feedback = 'Staff remark saved.';
+      });
+    } catch (_) {
+      if (mounted) setState(() => _feedback = 'Could not save the remark. Please try again.');
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
   @override
   void dispose() {
     _vm.dispose();
+    _remark.dispose();
     super.dispose();
   }
 
@@ -44,7 +87,30 @@ class _QuizAnswerReviewState extends State<QuizAnswerReview> {
         if (review == null || review.questions.isEmpty) {
           return const AppText('No submitted questions found.', tone: TextTone.muted);
         }
-        return _ReviewBody(review: review);
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (_saved != null) ...[
+              TextField(
+                controller: _remark,
+                enabled: !_saving,
+                maxLength: 1000,
+                maxLines: 3,
+                onChanged: (_) => setState(() {}),
+                decoration: const InputDecoration(labelText: 'Staff remark'),
+              ),
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton(
+                  onPressed: _saving || _remark.text.trim() == _saved ? null : _saveRemark,
+                  child: Text(_saving ? 'Saving…' : 'Save remark'),
+                ),
+              ),
+            ],
+            if (_feedback.isNotEmpty) AppText(_feedback),
+            _ReviewBody(review: review),
+          ],
+        );
       },
     );
   }

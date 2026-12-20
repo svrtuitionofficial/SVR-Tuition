@@ -18,6 +18,7 @@ const _pageSize = 50;
 
 /// Tables with the audit trigger (20261006_admin_control.sql) and how they read in the app.
 const auditTables = {
+  'quiz_staff_remarks': 'Quiz staff remarks',
   'profiles': 'People (role / active)',
   'payments': 'Payments',
   'enrollments': 'Enrollments',

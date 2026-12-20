@@ -239,7 +239,8 @@ export default function StudentCalendarPage() {
           onChange={event => selectMonth(event.target.value)}
         />
       </label>
-      <div className="flex gap-3">
+      <div className="flex flex-wrap gap-3">
+        <a href="/api/student/study-pack" download className="rounded-md border px-3 py-2 text-sm">Download offline study pack</a>
         <button type="button" className="rounded-md border px-3 py-2 text-sm" onClick={() => moveMonth(-1)}>Previous month</button>
         <button type="button" className="rounded-md border px-3 py-2 text-sm" onClick={() => moveMonth(1)}>Next month</button>
       </div>

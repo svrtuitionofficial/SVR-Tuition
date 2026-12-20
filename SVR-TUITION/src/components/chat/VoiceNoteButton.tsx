@@ -43,7 +43,8 @@ export function VoiceNoteButton({ disabled, onRecorded, className, compact = tru
   const chunksRef = useRef<Blob[]>([])
   const timerRef = useRef<number | null>(null)
   const cancelledRef = useRef(false)
-  const extRef = useRef('webm')
+  const mounted = useRef(false)
+  const requesting = useRef(false)
 
   const cleanup = useCallback(() => {
     if (timerRef.current !== null) {
@@ -55,11 +56,25 @@ export function VoiceNoteButton({ disabled, onRecorded, className, compact = tru
       streamRef.current = null
     }
     recorderRef.current = null
-    setRecording(false)
-    setSeconds(0)
+    if (mounted.current) {
+      setRecording(false)
+      setSeconds(0)
+    }
   }, [])
 
-  useEffect(() => () => cleanup(), [cleanup])
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+      cancelledRef.current = true
+      const recorder = recorderRef.current
+      if (recorder) {
+        recorder.onstop = null
+        recorder.ondataavailable = null
+      }
+      cleanup()
+    }
+  }, [cleanup])
 
   const stop = useCallback((cancel: boolean) => {
     cancelledRef.current = cancel
@@ -72,22 +87,26 @@ export function VoiceNoteButton({ disabled, onRecorded, className, compact = tru
   }, [cleanup])
 
   const start = async () => {
-    if (disabled || recording) return
+    if (disabled || recorderRef.current || requesting.current) return
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
       toast.error('Voice recording is not supported in this browser.')
       return
     }
+    requesting.current = true
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      if (!mounted.current) {
+        stream.getTracks().forEach(track => track.stop())
+        return
+      }
+      streamRef.current = stream
       const picked = pickMimeType()
-      extRef.current = picked.ext
       const recorder = picked.mimeType
         ? new MediaRecorder(stream, { mimeType: picked.mimeType, audioBitsPerSecond: 32000 })
         : new MediaRecorder(stream)
 
       chunksRef.current = []
       cancelledRef.current = false
-      streamRef.current = stream
       recorderRef.current = recorder
 
       recorder.ondataavailable = (ev) => {
@@ -97,7 +116,7 @@ export function VoiceNoteButton({ disabled, onRecorded, className, compact = tru
         const shouldSend = !cancelledRef.current && chunksRef.current.length > 0
         const blobType = recorder.mimeType || picked.mimeType || 'audio/webm'
         const blob = new Blob(chunksRef.current, { type: blobType })
-        const ext = extRef.current
+        const ext = blobType.includes('mp4') ? 'm4a' : blobType.includes('ogg') ? 'ogg' : picked.ext
         cleanup()
         if (!shouldSend || blob.size === 0) return
         const file = new File([blob], `voice-note-${Date.now()}.${ext}`, { type: blobType.split(';')[0] })
@@ -107,17 +126,15 @@ export function VoiceNoteButton({ disabled, onRecorded, className, compact = tru
       recorder.start()
       setRecording(true)
       setSeconds(0)
+      const startedAt = performance.now()
       timerRef.current = window.setInterval(() => {
-        setSeconds((prev) => {
-          if (prev + 1 >= MAX_DURATION_SEC) {
-            stop(false)
-            return MAX_DURATION_SEC
-          }
-          return prev + 1
-        })
+        const elapsed = Math.floor((performance.now() - startedAt) / 1000)
+        setSeconds(Math.min(elapsed, MAX_DURATION_SEC))
+        if (elapsed >= MAX_DURATION_SEC) stop(false)
       }, 1000)
     } catch (err) {
       cleanup()
+      if (!mounted.current) return
       const name = err instanceof DOMException || err instanceof Error ? err.name : ''
       if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
         toast.error('Microphone access was blocked. Allow microphone permission in your browser/app settings and try again.')
@@ -130,6 +147,8 @@ export function VoiceNoteButton({ disabled, onRecorded, className, compact = tru
       } else {
         toast.error('Could not access microphone. Please check your device settings and try again.')
       }
+    } finally {
+      requesting.current = false
     }
   }
 
