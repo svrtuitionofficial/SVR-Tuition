@@ -41,7 +41,7 @@ Future<T> api<T>(
       String? encoded;
       if (body != null) {
         h['Content-Type'] = 'application/json';
-        encoded = jsonEncode(body);
+        encoded = await encodeJson(body);
       }
       final req = http.Request(m, uri)..headers.addAll(h);
       if (encoded != null) req.body = encoded;

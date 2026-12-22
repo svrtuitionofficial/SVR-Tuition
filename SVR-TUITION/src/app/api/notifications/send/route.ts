@@ -30,11 +30,13 @@ async function allIds(build: (from: number, to: number) => PromiseLike<{ data: A
 
 /** Parents linked to [studentIds] who accept notifications. */
 async function linkedParents(db: Db, studentIds: string[]): Promise<string[]> {
+  const chunks: string[][] = [];
+  for (let i = 0; i < studentIds.length; i += 200) chunks.push(studentIds.slice(i, i + 200));
   const parents: string[] = [];
-  for (let i = 0; i < studentIds.length; i += 200) {
-    const { data: links } = await db.from('parent_student').select('parent_id').in('student_id', studentIds.slice(i, i + 200)).eq('can_receive_notifications', true);
+  await runPool(chunks, 3, async (part) => {
+    const { data: links } = await db.from('parent_student').select('parent_id').in('student_id', part).eq('can_receive_notifications', true);
     parents.push(...((links || []) as Array<{ parent_id: string }>).map((l) => l.parent_id));
-  }
+  });
   return parents;
 }
 
@@ -51,13 +53,14 @@ async function emailRecipients(db: Db, userIds: string[], parentsOfStudents: str
     ids.push(...(await linkedParents(db, parentsOfStudents)));
     ids = [...new Set(ids)];
   }
+  const idChunks: string[][] = [];
+  for (let i = 0; i < ids.length; i += 200) idChunks.push(ids.slice(i, i + 200));
   const people: Array<{ email: string | null; is_active: boolean | null; notification_prefs?: unknown }> = [];
-  for (let i = 0; i < ids.length; i += 200) {
-    const part = ids.slice(i, i + 200);
+  await runPool(idChunks, 3, async (part) => {
     let { data, error } = await db.from('profiles').select('email, is_active, notification_prefs').in('id', part);
     if (error) ({ data, error } = await db.from('profiles').select('email, is_active').in('id', part)); // prefs not migrated
     people.push(...(data || []));
-  }
+  });
   const to = dedupeRecipients(people.filter((p) => p.is_active !== false && shouldEmail(p.notification_prefs, mail.category)).map((p) => p.email));
   const appUrl = mail.link ? `${publicAppUrl()}${mail.link}` : null;
   let sent = 0;

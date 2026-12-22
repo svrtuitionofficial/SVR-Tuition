@@ -1,3 +1,4 @@
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -465,7 +466,13 @@ class RewardItemTile extends ConsumerWidget {
               height: 56,
               color: _gold.withValues(alpha: 0.12),
               child: item.imageUrl != null
-                  ? Image.network(item.imageUrl!, fit: BoxFit.cover, cacheWidth: 168, errorBuilder: (_, _, _) => const Icon(LucideIcons.gift, color: _gold))
+                  ? CachedNetworkImage(
+                      imageUrl: item.imageUrl!,
+                      fit: BoxFit.cover,
+                      memCacheWidth: 168,
+                      placeholder: (_, _) => const Icon(LucideIcons.gift, color: _gold),
+                      errorWidget: (_, _, _) => const Icon(LucideIcons.gift, color: _gold),
+                    )
                   : const Icon(LucideIcons.gift, color: _gold),
             ),
           ),

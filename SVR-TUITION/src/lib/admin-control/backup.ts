@@ -1,4 +1,5 @@
 import { buildZipBuffer } from '@/lib/fast-zip'
+import { runPool } from '@/lib/pool'
 import { deleteFileFromDrive, ensureFolderPath, listSubfolders, uploadFileToDriveInParentFolder } from '@/lib/google-drive'
 import { isDriveConfigured } from '@/lib/google-auth'
 import type { AnyDb } from './auth'
@@ -46,22 +47,22 @@ export interface TableExport {
   truncated: string[]
 }
 
-/** Reads every table page by page (service client). Stops at [deadline] (ms epoch) and reports what was cut. */
+/** Reads every table page by page (service client), 4 tables concurrently. Stops at [deadline] (ms epoch) and reports what was cut. */
 export async function exportTables(db: AnyDb, deadline = Date.now() + 45_000): Promise<TableExport> {
   const out: TableExport = { files: {}, counts: {}, skipped: [], truncated: [] }
-  for (const table of BACKUP_TABLES) {
+  const settled = await runPool([...BACKUP_TABLES], 4, async (table) => {
     if (Date.now() > deadline) {
-      out.truncated.push(table)
-      continue
+      return { table, status: 'truncated' as const }
     }
     const rows: unknown[] = []
     let missing = false
+    let truncated = false
     for (let from = 0; from < MAX_ROWS_PER_TABLE; from += PAGE) {
       const { data, error } = await db.from(table).select('*').order(ORDER_BY[table] ?? 'id').range(from, from + PAGE - 1)
       if (error) {
         if (missingTable(error) || error.code === '42703') {
           missing = rows.length === 0
-          if (!missing) out.truncated.push(table)
+          if (!missing) truncated = true
           break
         }
         throw new Error(`${table}: ${error.message}`)
@@ -69,16 +70,26 @@ export async function exportTables(db: AnyDb, deadline = Date.now() + 45_000): P
       rows.push(...(data ?? []))
       if (!data || data.length < PAGE) break
       if (Date.now() > deadline) {
-        out.truncated.push(table)
+        truncated = true
         break
       }
     }
-    if (missing) {
-      out.skipped.push(table)
-      continue
+    if (missing) return { table, status: 'skipped' as const }
+    return { table, status: truncated ? ('partial' as const) : ('ok' as const), json: JSON.stringify(rows), count: rows.length }
+  })
+
+  for (const res of settled) {
+    if (res.status === 'rejected') throw res.reason
+    const item = res.value
+    if (item.status === 'truncated') {
+      out.truncated.push(item.table)
+    } else if (item.status === 'skipped') {
+      out.skipped.push(item.table)
+    } else {
+      if (item.status === 'partial') out.truncated.push(item.table)
+      out.files[`${item.table}.json`] = item.json
+      out.counts[item.table] = item.count
     }
-    out.files[`${table}.json`] = JSON.stringify(rows)
-    out.counts[table] = rows.length
   }
   return out
 }

@@ -2,6 +2,11 @@ import 'dart:convert';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../lib/isolates.dart';
+
+/// Matches cache envelopes written as `{"at":<epochMs>,...}` so [pruneCache] can check age without decoding MBs.
+final _leadingAtRe = RegExp(r'^\s*\{\s*"at"\s*:\s*(\d+)\s*[,}]');
+
 /// AsyncStorage replacement. Namespaced keys so role data never collides.
 class Storage {
   Storage._();
@@ -19,7 +24,7 @@ class Storage {
     try {
       final raw = (await _p).getString(key);
       if (raw == null) return fallback;
-      return jsonDecode(raw) as T;
+      return (await decodeJson(raw)) as T;
     } catch (_) {
       return fallback;
     }
@@ -38,7 +43,7 @@ class Storage {
 
   static Future<void> setJSON(String key, Object? value) async {
     try {
-      await (await _p).setString(key, jsonEncode(value));
+      await (await _p).setString(key, await encodeJson(value));
     } catch (_) {}
   }
 
@@ -79,9 +84,17 @@ class Storage {
         var stale = false;
         try {
           final raw = p.getString(key);
-          final decoded = raw == null ? null : jsonDecode(raw);
-          final at = decoded is Map ? decoded['at'] : null; // non-{at,value} JSON is left alone, as in RN
-          if (at is num && at < cutoff) stale = true;
+          if (raw != null) {
+            final match = _leadingAtRe.firstMatch(raw);
+            if (match != null) {
+              final at = int.tryParse(match.group(1)!);
+              if (at != null && at < cutoff) stale = true;
+            } else {
+              final decoded = await decodeJson(raw);
+              final at = decoded is Map ? decoded['at'] : null; // non-{at,value} JSON is left alone, as in RN
+              if (at is num && at < cutoff) stale = true;
+            }
+          }
         } catch (_) {
           stale = true; // unparseable = garbage
         }

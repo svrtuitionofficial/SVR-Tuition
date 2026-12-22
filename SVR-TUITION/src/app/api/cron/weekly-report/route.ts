@@ -5,6 +5,7 @@ import { acquireCronLock, claimItems, deadlineFor, logCronSummary, releaseItems 
 import { isAuthorizedCronRequest } from '@/lib/cron-auth'
 import { getStartOfWeekIST, getTodayIST } from '@/lib/date-utils'
 import { dedupeRecipients, isPaymentReminderMailerConfigured, sendNoticeEmail } from '@/lib/gmail-reminders'
+import { runPool } from '@/lib/pool'
 import { sendPushToUsers } from '@/lib/send-push'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { askAiJson } from '@/lib/ai/json'
@@ -66,14 +67,14 @@ export async function GET(request: NextRequest) {
     let emailed = 0
     if (isPaymentReminderMailerConfigured()) {
       const appUrl = publicAppUrl()
-      for (const to of dedupeRecipients(targets.map((a) => a.email))) {
+      await runPool(dedupeRecipients(targets.map((a) => a.email)), 3, async (to) => {
         try {
           await sendNoticeEmail({ to, subject: title, text: message, appUrl: `${appUrl}/admin` })
           emailed++
         } catch (error) {
           console.warn('[weekly-report] email failed:', error instanceof Error ? error.message : error)
         }
-      }
+      })
     }
     const summary = { admins: targets.length, ai: !!ai, notified: insertError ? 0 : targets.length, pushSent: push.sent, emailed }
     await lock.release(summary)
