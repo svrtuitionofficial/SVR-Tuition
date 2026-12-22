@@ -95,7 +95,6 @@ Thumbs.db
 # Submodule Git Backups
 **/.git_backup*/
 **/.git_backup_*
-svr-tuition-mobile/.git/
 SVR-TUITION/.git/
 SVR Flutter/.git/
 
