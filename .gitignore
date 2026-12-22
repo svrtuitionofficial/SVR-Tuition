@@ -15,14 +15,13 @@ node_modules/
 out/
 **/out/
 
-# Expo / React Native Build Output
-.expo/
-**/.expo/
+# Build & Test Output
 dist/
 **/dist/
-web-build/
-**/web-build/
-expo-env.d.ts
+playwright-report/
+**/playwright-report/
+test-results/
+**/test-results/
 
 # Android / iOS / Flutter Native Builds
 **/android/build/
