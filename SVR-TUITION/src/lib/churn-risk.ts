@@ -49,8 +49,8 @@ export interface ChurnInputs {
   d21: string
 }
 
-function dayDiff(from: string, to: string): number {
-  return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400000)
+function dayDiffFromMs(from: string, toMs: number): number {
+  return Math.round((toMs - Date.parse(`${from}T00:00:00Z`)) / 86400000)
 }
 
 function examOf(row: Row): Row | null {
@@ -90,30 +90,51 @@ export function computeChurnRisk(input: ChurnInputs): StudentRisk[] {
   }
   const newestFirst = (a: Row, b: Row) => String(b.due_date).localeCompare(String(a.due_date))
   for (const rows of hwByBatch.values()) rows.sort(newestFirst)
-  const attBy = byStudent(attendance)
+
+  // Single pass over attendance: avoid allocating per-student row arrays and repeated filter() copies.
+  const attStats = new Map<string, [number, number, number, number]>()
+  for (const a of attendance) {
+    const sid = String(a.student_id ?? '')
+    let stats = attStats.get(sid)
+    if (!stats) {
+      stats = [0, 0, 0, 0] // [recentTotal, recentPresent, priorTotal, priorPresent]
+      attStats.set(sid, stats)
+    }
+    const isPresent = a.status !== 'absent' ? 1 : 0
+    if (String(a.date) >= d21) {
+      stats[0]++
+      stats[1] += isPresent
+    } else {
+      stats[2]++
+      stats[3] += isPresent
+    }
+  }
+
   const latestByStudent = new Map<string, Row>()
   for (const row of marks) {
     const id = String(row.student_id ?? '')
     if (!latestByStudent.has(id)) latestByStudent.set(id, row)
   }
   const payBy = byStudent(payments)
+  const todayMs = Date.parse(`${today}T00:00:00Z`)
 
   const result: StudentRisk[] = []
   for (const id of ids) {
     const flags: RiskFlag[] = []
     const reasons: string[] = []
 
-    const att = attBy.get(id) ?? []
-    const rate = (rows: Row[]) => (rows.length ? rows.filter((a) => a.status !== 'absent').length / rows.length : null)
-    const recentRows = att.filter((a) => String(a.date) >= d21)
-    const recent = rate(recentRows)
-    const prior = rate(att.filter((a) => String(a.date) < d21))
-    if (recent != null && prior != null && recentRows.length >= 2 && prior - recent > 0.2) {
-      flags.push('attendance')
-      reasons.push(`Attendance ${Math.round(recent * 100)}% (was ${Math.round(prior * 100)}%)`)
-    } else if (recent != null && recentRows.length >= 3 && recent < 0.5) {
-      flags.push('attendance')
-      reasons.push(`Attendance ${Math.round(recent * 100)}% last 3 weeks`)
+    const stats = attStats.get(id)
+    if (stats) {
+      const [recentTotal, recentPresent, priorTotal, priorPresent] = stats
+      const recent = recentTotal ? recentPresent / recentTotal : null
+      const prior = priorTotal ? priorPresent / priorTotal : null
+      if (recent != null && prior != null && recentTotal >= 2 && prior - recent > 0.2) {
+        flags.push('attendance')
+        reasons.push(`Attendance ${Math.round(recent * 100)}% (was ${Math.round(prior * 100)}%)`)
+      } else if (recent != null && recentTotal >= 3 && recent < 0.5) {
+        flags.push('attendance')
+        reasons.push(`Attendance ${Math.round(recent * 100)}% last 3 weeks`)
+      }
     }
 
     const batches = batchesOf.get(id) ?? new Set<string>()
@@ -151,7 +172,7 @@ export function computeChurnRisk(input: ChurnInputs): StudentRisk[] {
         : year && month
           ? `${year}-${String(month).padStart(2, '0')}-${DEADLINE_DAY}`
           : null
-      const d = dueDate ? dayDiff(dueDate, today) : 0
+      const d = dueDate ? dayDiffFromMs(dueDate, todayMs) : 0
       if (d > overdueDays) overdueDays = d
     }
     if (overdueDays > 15) {

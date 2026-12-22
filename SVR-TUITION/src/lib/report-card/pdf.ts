@@ -167,6 +167,12 @@ class Writer {
   }
 }
 
+let cachedLogoBytes: Buffer | null = null
+function getLogoBytes(): Buffer {
+  if (!cachedLogoBytes) cachedLogoBytes = Buffer.from(SVR_LOGO_JPEG_BASE64, 'base64')
+  return cachedLogoBytes
+}
+
 /** A4 monthly report card for one student. */
 export async function buildReportCardPdf(d: ReportCardData, generatedOn = new Date()): Promise<Uint8Array> {
   const doc = await PDFDocument.create()
@@ -178,7 +184,7 @@ export async function buildReportCardPdf(d: ReportCardData, generatedOn = new Da
   const bold = await doc.embedFont(StandardFonts.HelveticaBold)
   let logo: PDFImage | null = null
   try {
-    logo = await doc.embedJpg(Buffer.from(SVR_LOGO_JPEG_BASE64, 'base64'))
+    logo = await doc.embedJpg(getLogoBytes())
   } catch {
     logo = null // a broken asset must never stop the report card
   }

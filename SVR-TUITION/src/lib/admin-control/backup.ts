@@ -1,4 +1,4 @@
-import JSZip from 'jszip'
+import { buildZipBuffer } from '@/lib/fast-zip'
 import { deleteFileFromDrive, ensureFolderPath, listSubfolders, uploadFileToDriveInParentFolder } from '@/lib/google-drive'
 import { isDriveConfigured } from '@/lib/google-auth'
 import type { AnyDb } from './auth'
@@ -84,24 +84,25 @@ export async function exportTables(db: AnyDb, deadline = Date.now() + 45_000): P
 }
 
 export async function zipExport(exp: TableExport, createdAt = new Date()): Promise<Buffer> {
-  const zip = new JSZip()
-  zip.file(
-    'manifest.json',
-    JSON.stringify(
-      {
-        app: 'SVR Tuition',
-        created_at: createdAt.toISOString(),
-        format: 'One JSON array of rows per table (amounts in paise). Restore with the Supabase SQL editor or a script.',
-        counts: exp.counts,
-        skipped_missing_tables: exp.skipped,
-        truncated_by_time_limit: exp.truncated,
-      },
-      null,
-      2
-    )
-  )
-  for (const [name, content] of Object.entries(exp.files)) zip.file(name, content)
-  return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE', compressionOptions: { level: 6 } })
+  const entries = [
+    {
+      name: 'manifest.json',
+      data: JSON.stringify(
+        {
+          app: 'SVR Tuition',
+          created_at: createdAt.toISOString(),
+          format: 'One JSON array of rows per table (amounts in paise). Restore with the Supabase SQL editor or a script.',
+          counts: exp.counts,
+          skipped_missing_tables: exp.skipped,
+          truncated_by_time_limit: exp.truncated,
+        },
+        null,
+        2
+      ),
+    },
+    ...Object.entries(exp.files).map(([name, content]) => ({ name, data: content })),
+  ]
+  return buildZipBuffer(entries, { level: 6, date: createdAt })
 }
 
 async function recordStart(db: AnyDb, trigger: 'manual' | 'cron' | 'download', userId: string | null): Promise<string> {

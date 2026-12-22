@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient as createServerClient } from '@/lib/supabase/server'
 import { listFolderContents, isDescendantOfAny, downloadFileBufferFromDrive } from '@/lib/google-drive'
-import JSZip from 'jszip'
+import { buildZipBuffer, type ZipEntry } from '@/lib/fast-zip'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60 // Allow sufficient time for bundling multiple files
@@ -67,7 +67,7 @@ export async function GET(
       return NextResponse.json({ error: 'No documents found in this folder' }, { status: 404 })
     }
 
-    const zip = new JSZip()
+    const entries: ZipEntry[] = []
     const url = new URL(req.url)
     const rawFolderName = url.searchParams.get('name') || 'Question-Papers'
     const safeFolderName = rawFolderName.replace(/[^a-zA-Z0-9_\- ]/g, '_').trim() || 'Question-Papers'
@@ -98,7 +98,7 @@ export async function GET(
             }
             usedNames.add(uniqueName)
 
-            zip.file(uniqueName, buffer)
+            entries.push({ name: uniqueName, data: buffer })
           } catch (fileErr) {
             console.warn(`[Download All] Failed to download file ${file.id} (${file.name}):`, fileErr)
           }
@@ -106,12 +106,8 @@ export async function GET(
       )
     }
 
-    // 6. Generate ZIP buffer
-    const zipBuffer = await zip.generateAsync({
-      type: 'nodebuffer',
-      compression: 'DEFLATE',
-      compressionOptions: { level: 6 },
-    })
+    // 6. Generate ZIP buffer via native zlib (STORE mode automatically skips wasted DEFLATE on PDFs/images)
+    const zipBuffer = await buildZipBuffer(entries, { level: 6 })
 
     const encodedFileName = encodeURIComponent(`${safeFolderName}-Papers.zip`)
 

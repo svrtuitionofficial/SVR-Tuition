@@ -36,8 +36,15 @@ Future<List<_Row>> _all(PostgrestTransformBuilder<List<_Row>> Function(int from,
   }
 }
 
-int _dayDiff(String from, String to) =>
-    ((DateTime.parse('${to}T00:00:00Z').millisecondsSinceEpoch - DateTime.parse('${from}T00:00:00Z').millisecondsSinceEpoch) / 86400000).round();
+int _dayDiffFromMs(String from, int toMs) =>
+    ((toMs - DateTime.parse('${from}T00:00:00Z').millisecondsSinceEpoch) / 86400000).round();
+
+class _AttStats {
+  int recentTotal = 0;
+  int recentPresent = 0;
+  int priorTotal = 0;
+  int priorPresent = 0;
+}
 
 /// Pass studentIds to scope (tutor); omit to scan every active enrollment (admin).
 Future<List<StudentRisk>> loadChurnRisk([List<String>? studentIds]) async {
@@ -108,29 +115,42 @@ Future<List<StudentRisk>> loadChurnRisk([List<String>? studentIds]) async {
   for (final rows in hwByBatch.values) {
     mergeSort(rows, compare: newestFirst);
   }
-  final attBy = byStudent(attendance);
+  // Single pass over attendance: avoid allocating per-student row lists and filtered copies.
+  final attStats = <String, _AttStats>{};
+  for (final a in attendance) {
+    final s = attStats[a['student_id'] as String] ??= _AttStats();
+    final present = a['status'] != 'absent' ? 1 : 0;
+    if ((a['date'] as String).compareTo(d21) >= 0) {
+      s.recentTotal++;
+      s.recentPresent += present;
+    } else {
+      s.priorTotal++;
+      s.priorPresent += present;
+    }
+  }
   final latestByStudent = <String, _Row>{};
   for (final row in marks) {
     latestByStudent.putIfAbsent(row['student_id'] as String, () => row);
   }
   final payBy = byStudent(payments);
+  final todayMs = DateTime.parse('${today}T00:00:00Z').millisecondsSinceEpoch;
 
   final result = <StudentRisk>[];
   for (final id in ids) {
     final flags = <RiskFlag>[];
     final reasons = <String>[];
 
-    final att = attBy[id] ?? const [];
-    double? rate(List<_Row> rows) => rows.isNotEmpty ? rows.where((a) => a['status'] != 'absent').length / rows.length : null;
-    final recentRows = att.where((a) => (a['date'] as String).compareTo(d21) >= 0).toList();
-    final recent = rate(recentRows);
-    final prior = rate(att.where((a) => (a['date'] as String).compareTo(d21) < 0).toList());
-    if (recent != null && prior != null && recentRows.length >= 2 && prior - recent > 0.2) {
-      flags.add(RiskFlag.attendance);
-      reasons.add('Attendance ${(recent * 100).round()}% (was ${(prior * 100).round()}%)');
-    } else if (recent != null && recentRows.length >= 3 && recent < 0.5) {
-      flags.add(RiskFlag.attendance);
-      reasons.add('Attendance ${(recent * 100).round()}% last 3 weeks');
+    final s = attStats[id];
+    if (s != null) {
+      final recent = s.recentTotal > 0 ? s.recentPresent / s.recentTotal : null;
+      final prior = s.priorTotal > 0 ? s.priorPresent / s.priorTotal : null;
+      if (recent != null && prior != null && s.recentTotal >= 2 && prior - recent > 0.2) {
+        flags.add(RiskFlag.attendance);
+        reasons.add('Attendance ${(recent * 100).round()}% (was ${(prior * 100).round()}%)');
+      } else if (recent != null && s.recentTotal >= 3 && recent < 0.5) {
+        flags.add(RiskFlag.attendance);
+        reasons.add('Attendance ${(recent * 100).round()}% last 3 weeks');
+      }
     }
 
     final batches = batchesOf[id] ?? const <String>{};
@@ -167,7 +187,7 @@ Future<List<StudentRisk>> loadChurnRisk([List<String>? studentIds]) async {
       final dueDate = rawDue != null && rawDue.isNotEmpty
           ? rawDue.substring(0, rawDue.length < 10 ? rawDue.length : 10)
           : (year != null && year != 0 && month != null && month != 0 ? '${year.toInt()}-${month.toInt().toString().padLeft(2, '0')}-$_deadlineDay' : null);
-      final d = dueDate != null ? _dayDiff(dueDate, today) : 0;
+      final d = dueDate != null ? _dayDiffFromMs(dueDate, todayMs) : 0;
       return d > max ? d : max;
     });
     if (overdueDays > 15) {
