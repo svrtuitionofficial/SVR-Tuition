@@ -7,6 +7,7 @@ import { ClientMetrics } from "@/components/ui/ClientMetrics";
 import { StagingBanner } from "@/components/ui/StagingBanner";
 import { Toaster } from "sonner";
 import { MotionProvider } from "@/lib/motion";
+import { Analytics } from '@vercel/analytics/next';
 
 
 import { ThemeProvider } from "@/components/theme-provider";
@@ -158,6 +159,7 @@ export default function RootLayout({
             </DownloadProvider>
           </MotionProvider>
         </ThemeProvider>
+        <Analytics />
       </body>
     </html>
   );
