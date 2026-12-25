@@ -1,8 +1,9 @@
-# Flutter and iOS PWA feature comparison
+# Flutter and PWA feature comparison
 
-The comparison uses the Android Flutter checkout at `93053f0` and the Next.js PWA from the monorepo at `e7b9ff24a4a64bf9d9ddfeda50fcc136cbb5feb0`. The web changes live in `SVR-TUITION`.
-
-All 88 distinct destinations in the Flutter role menus now have matching PWA pages. The update adds 32 menu destinations and two report-card remarks pages linked from their existing workspaces.
+> **Updated Status (2026-12-25):**
+> * **Student & Parent unified:** Separate `/parent/*` routes were removed in both apps (`next.config.ts` and `role_nav.dart` redirect legacy `/parent/*` links to `/student/*`).
+> * **New shared feature — Schedule & Work Done:** Both PWA (`/admin/work-done`, `/tutor/work-done`, `/student/work-done`) and Flutter include monthly scheduling/work-done logging with `show_to_student` + field-level SQL redaction (`get_shared_work_done`), `syllabus_chapters` linking, `tuition_timings` auto-fill, Copy Yesterday / Copy Week → Month / Copy Prev. Month, daily & monthly student-safe WhatsApp copy, CSV export (PWA), absentee banner, and saved privacy presets.
+> * Volatile baseline SHAs and test counts are tracked in `git log` and CI rather than pinned here.
 
 | Role | Existing PWA workflows reviewed | New PWA workflows |
 | --- | --- | --- |

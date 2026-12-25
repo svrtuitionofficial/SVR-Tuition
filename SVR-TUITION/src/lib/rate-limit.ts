@@ -234,13 +234,22 @@ export function getRateLimitIdentity(request: Request): string {
   return `ip:${getClientIdentifier(request)}`
 }
 
+function safeEqual(a: string | null | undefined, b: string): boolean {
+  if (!a || a.length !== b.length) return false
+  let diff = 0
+  for (let i = 0; i < b.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i)
+  }
+  return diff === 0
+}
+
 /** Vercel cron (and manual cron triggers with CRON_SECRET) are never rate limited. */
 export function isCronRequest(request: Request, pathname: string): boolean {
   if (pathname.startsWith('/api/cron/')) return true
   const secret = process.env.CRON_SECRET
   if (!secret) return false
   const bearer = request.headers.get('authorization')?.match(/^Bearer\s+(.+)$/i)?.[1]
-  return bearer === secret || request.headers.get('x-cron-secret') === secret
+  return safeEqual(bearer, secret) || safeEqual(request.headers.get('x-cron-secret'), secret)
 }
 
 export function getRetryAfterSeconds(reset: number): number {
@@ -271,12 +280,19 @@ export async function checkApiRateLimit(request: Request, pathname: string): Pro
   if (!pathname.startsWith('/api/') || isCronRequest(request, pathname)) return null
   const ip = getClientIdentifier(request)
   const ceiling = await applyRateLimit(`ipc:${ip}`, API_IP_CEILING.limit, API_IP_CEILING.windowMs)
-  if (!ceiling.success) return tooManyRequests(ceiling)
+  if (!ceiling.success) {
+    console.warn('[rate-limit] 429 ip-ceiling', { path: pathname })
+    return tooManyRequests(ceiling)
+  }
 
   const policy = apiPolicyFor(pathname, request.method)
   const who = policy.by === 'ip' ? `ip:${ip}` : getRateLimitIdentity(request)
   const result = await applyRateLimit(`${policy.cls}:${who}`, policy.limit, policy.windowMs)
-  return result.success ? null : tooManyRequests(result)
+  if (!result.success) {
+    console.warn('[rate-limit] 429 class-limit', { cls: policy.cls, path: pathname })
+    return tooManyRequests(result)
+  }
+  return null
 }
 
 // ---------------------------------------------------------------------------

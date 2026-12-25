@@ -25,10 +25,16 @@ export type OfflineQueueEntry = {
   meta?: OfflineQueueMeta
 }
 
-const DB_NAME = 'svr-offline'
 const DB_VERSION = 1
 const CACHE_STORE = 'read-cache'
 const QUEUE_STORE = 'write-queue'
+
+export function getOfflineDbName(): string {
+  const raw = (process.env.NEXT_PUBLIC_APP_ENV || '').trim().toLowerCase()
+  return raw === 'staging' || raw === 'stage' || raw === 'preview'
+    ? 'svr-offline-staging'
+    : 'svr-offline'
+}
 
 function isBrowser() {
   return typeof window !== 'undefined' && typeof indexedDB !== 'undefined'
@@ -55,7 +61,7 @@ async function openDatabase(): Promise<IDBDatabase | null> {
   }
 
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, DB_VERSION)
+    const request = indexedDB.open(getOfflineDbName(), DB_VERSION)
 
     request.onupgradeneeded = () => {
       const db = request.result

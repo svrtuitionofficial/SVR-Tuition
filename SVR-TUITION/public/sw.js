@@ -7,12 +7,11 @@ const SW_ENV_TAG = (() => {
     return '';
   }
 })();
-const SW_VERSION = 'v11';
+const SW_VERSION = 'v12';
 const SHELL_CACHE = `svr-shell${SW_ENV_TAG}-${SW_VERSION}`;
 const RUNTIME_CACHE = `svr-runtime${SW_ENV_TAG}-${SW_VERSION}`;
 const API_CACHE = `svr-api${SW_ENV_TAG}-${SW_VERSION}`;
 const NAVIGATION_CACHE = `svr-pages${SW_ENV_TAG}-${SW_VERSION}`;
-const IDB_NAME = `SVRTuitionOffline${SW_ENV_TAG}`;
 const ALL_CACHES = [SHELL_CACHE, RUNTIME_CACHE, API_CACHE, NAVIGATION_CACHE];
 
 const API_CACHE_OPT_IN_HEADER = 'x-sw-cache';
@@ -41,11 +40,9 @@ const RUNTIME_ASSET_EXTENSIONS = new Set([
   'ico',
 ]);
 
-const NAVIGATION_CACHE_PREFIXES = ['/student', '/tutor', '/parent', '/admin'];
+const NAVIGATION_CACHE_PREFIXES = ['/student', '/tutor', '/admin'];
 
 const SAFE_API_READ_PREFIXES = [
-  '/api/notifications/unread',
-  '/api/student/chat/tutors',
   '/api/student/question-papers',
 ];
 
@@ -249,11 +246,14 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     (async () => {
-      // Delete old caches
+      // Delete only stale caches belonging to this environment tag (prevents staging/prod cross-wipe on shared origins).
       const cacheNames = await caches.keys();
+      const envCachePattern = SW_ENV_TAG
+        ? /^svr-(shell|runtime|api|pages)-staging-v\d+$/
+        : /^svr-(shell|runtime|api|pages)-v\d+$/;
       await Promise.all(
         cacheNames
-          .filter((name) => /^svr-(shell|runtime|api|pages)-(staging-)?v\d+$/.test(name) && !ALL_CACHES.includes(name))
+          .filter((name) => envCachePattern.test(name) && !ALL_CACHES.includes(name))
           .map((name) => caches.delete(name))
       );
       if (self.registration.navigationPreload) {
@@ -418,273 +418,24 @@ self.addEventListener('notificationclick', (event) => {
   );
 });
 
-// Background sync for offline actions with retries
+// Delegate Background Sync replay to the canonical foreground queue (`svr-offline` + `src/lib/offline-queue.ts`)
+// so ownerId scoping, navigator.locks serialization, 401 halt, and 429 retry semantics are never bypassed.
+// Existing legacy SVRTuitionOffline browser DB data is left untouched (non-destructive).
 self.addEventListener('sync', (event) => {
-  console.log('SW: sync event triggered with tag:', event.tag);
-
-  if (event.tag === 'sync-offline-queue') {
-    event.waitUntil(syncOfflineQueue());
-  } else if (event.tag.startsWith('sync-attendance-')) {
-    event.waitUntil(syncOfflineQueue());
-  } else if (event.tag.startsWith('sync-messages-')) {
-    event.waitUntil(syncOfflineQueue());
-  } else if (event.tag.startsWith('sync-homework-')) {
-    event.waitUntil(syncOfflineQueue());
-  } else if (event.tag.startsWith('sync-payment-')) {
-    event.waitUntil(syncOfflineQueue());
+  if (
+    event.tag === 'sync-offline-queue' ||
+    event.tag.startsWith('sync-attendance-') ||
+    event.tag.startsWith('sync-messages-') ||
+    event.tag.startsWith('sync-homework-') ||
+    event.tag.startsWith('sync-payment-')
+  ) {
+    event.waitUntil(notifyClientsToFlushOfflineQueue());
   }
 });
 
-// Periodic background sync for notifications and messages
-self.addEventListener('periodicsync', (event) => {
-  console.log('SW: periodic sync event triggered with tag:', event.tag);
-
-  if (event.tag === 'fetch-notifications') {
-    event.waitUntil(fetchNotifications());
-  } else if (event.tag === 'fetch-messages') {
-    event.waitUntil(fetchMessages());
+async function notifyClientsToFlushOfflineQueue() {
+  const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+  for (const client of clients) {
+    client.postMessage({ type: 'FLUSH_OFFLINE_QUEUE' });
   }
-});
-
-// Main sync handler that processes offline queue
-async function syncOfflineQueue() {
-  try {
-    const db = await openIndexedDB();
-    const queue = await getAllPendingData(db, 'offlineQueue') || [];
-
-    if (queue.length === 0) {
-      console.log('SW: offline queue is empty');
-      return;
-    }
-
-    console.log(`SW: processing ${queue.length} queued requests`);
-
-    for (const entry of queue) {
-      await retryQueuedRequest(db, entry);
-    }
-  } catch (error) {
-    console.error('SW: failed to sync offline queue:', error);
-    throw error;
-  }
-}
-
-// Retry a single queued request with exponential backoff
-async function retryQueuedRequest(db, entry) {
-  const maxRetries = 5;
-  const baseDelay = 1000; // 1 second
-
-  try {
-    const fetchOptions = {
-      method: entry.method || 'POST',
-      headers: entry.headers || { 'Content-Type': 'application/json' },
-      credentials: entry.credentials || 'include',
-    };
-
-    if (entry.body) {
-      fetchOptions.body = entry.body;
-    }
-
-    const response = await fetch(entry.url, fetchOptions);
-
-    if (response.ok) {
-      console.log(`SW: successfully synced request ${entry.id}`);
-      await deletePendingData(db, 'offlineQueue', entry.id);
-    } else if (response.status === 401) {
-      return;
-    } else if (response.status >= 400 && response.status < 500) {
-      // Don't retry client errors
-      console.warn(`SW: client error for ${entry.id}, removing from queue:`, response.status);
-      await deletePendingData(db, 'offlineQueue', entry.id);
-    } else {
-      // Server error or other retriable status
-      throw new Error(`HTTP ${response.status}`);
-    }
-  } catch (error) {
-    const retryCount = entry.retryCount || 0;
-
-    if (retryCount < maxRetries) {
-      const delay = baseDelay * Math.pow(2, retryCount); // Exponential backoff
-      const newEntry = {
-        ...entry,
-        retryCount: retryCount + 1,
-        lastError: error instanceof Error ? error.message : String(error),
-        lastRetry: Date.now(),
-      };
-
-      console.log(`SW: queued request ${entry.id} will retry (attempt ${retryCount + 1}/${maxRetries}) after ${delay}ms`);
-      await updatePendingData(db, 'offlineQueue', newEntry);
-
-      // Schedule retry
-      if (self.registration.sync) {
-        try {
-          await self.registration.sync.register(`sync-retry-${Date.now()}`);
-        } catch (syncError) {
-          console.warn('SW: failed to schedule sync retry:', syncError);
-        }
-      }
-    } else {
-      // Dead letter the request
-      console.error(`SW: request ${entry.id} exceeded max retries, removing from queue`);
-      const deadLetter = {
-        ...entry,
-        status: 'dead-lettered',
-        deadLetteredAt: Date.now(),
-      };
-      await updatePendingData(db, 'offlineQueue', deadLetter);
-    }
-  }
-}
-
-// Fetch new notifications and store in cache
-async function fetchNotifications() {
-  try {
-    const response = await fetch('/api/notifications/unread', {
-      method: 'GET',
-      credentials: 'include',
-      headers: { 'Accept': 'application/json' },
-    });
-
-    if (response.ok) {
-      const notifications = await response.json();
-      console.log(`SW: fetched ${notifications.length || 0} new notifications`);
-
-      // Store in IndexedDB for later display
-      const db = await openIndexedDB();
-      if (db && notifications && Array.isArray(notifications)) {
-        for (const notif of notifications) {
-          await savePendingData(db, 'cachedNotifications', notif);
-        }
-      }
-
-      // Show notification to user if available
-      if (notifications && notifications.length > 0) {
-        await showNotificationBatch(notifications);
-      }
-    } else {
-      console.warn('SW: failed to fetch notifications:', response.status);
-    }
-  } catch (error) {
-    console.error('SW: periodic notification fetch failed:', error);
-  }
-}
-
-// Fetch new messages and store in cache
-async function fetchMessages() {
-  try {
-    const response = await fetch('/api/student/chat/tutors', {
-      method: 'GET',
-      credentials: 'include',
-      headers: { 'Accept': 'application/json' },
-    });
-
-    if (response.ok) {
-      const messages = await response.json();
-      console.log(`SW: fetched new messages`);
-
-      // Store in IndexedDB for later display
-      const db = await openIndexedDB();
-      if (db && messages) {
-        await savePendingData(db, 'cachedMessages', messages);
-      }
-    } else {
-      console.warn('SW: failed to fetch messages:', response.status);
-    }
-  } catch (error) {
-    console.error('SW: periodic message fetch failed:', error);
-  }
-}
-
-// Show batch notification
-async function showNotificationBatch(notifications) {
-  if (notifications.length === 0) return;
-
-  const title = 'New Notifications';
-  const body = notifications.length === 1
-    ? notifications[0].title || 'You have 1 new notification'
-    : `You have ${notifications.length} new notifications`;
-
-  try {
-    await self.registration.showNotification(title, {
-      body,
-      icon: '/icon-192.png',
-      badge: '/badge-72.png',
-      tag: 'svr-batch-notifications',
-      data: { notifications },
-    });
-  } catch (error) {
-    console.warn('SW: failed to show notification batch:', error);
-  }
-}
-
-// IndexedDB helpers
-function openIndexedDB() {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open(IDB_NAME, 1);
-
-    request.onerror = () => reject(request.error);
-    request.onsuccess = () => resolve(request.result);
-
-    request.onupgradeneeded = () => {
-      const db = request.result;
-      if (!db.objectStoreNames.contains('offlineQueue')) {
-        db.createObjectStore('offlineQueue', { keyPath: 'id' });
-      }
-      if (!db.objectStoreNames.contains('pendingAttendance')) {
-        db.createObjectStore('pendingAttendance', { keyPath: 'id', autoIncrement: true });
-      }
-      if (!db.objectStoreNames.contains('pendingMessages')) {
-        db.createObjectStore('pendingMessages', { keyPath: 'id', autoIncrement: true });
-      }
-      if (!db.objectStoreNames.contains('cachedNotifications')) {
-        db.createObjectStore('cachedNotifications', { keyPath: 'id' });
-      }
-      if (!db.objectStoreNames.contains('cachedMessages')) {
-        db.createObjectStore('cachedMessages', { keyPath: 'id' });
-      }
-    };
-  });
-}
-
-function getAllPendingData(db, storeName) {
-  return new Promise((resolve, reject) => {
-    const transaction = db.transaction(storeName, 'readonly');
-    const store = transaction.objectStore(storeName);
-    const request = store.getAll();
-
-    request.onerror = () => reject(request.error);
-    request.onsuccess = () => resolve(request.result);
-  });
-}
-
-function savePendingData(db, storeName, data) {
-  return new Promise((resolve, reject) => {
-    const transaction = db.transaction(storeName, 'readwrite');
-    const store = transaction.objectStore(storeName);
-    const request = store.put(data);
-
-    request.onerror = () => reject(request.error);
-    request.onsuccess = () => resolve();
-  });
-}
-
-function updatePendingData(db, storeName, data) {
-  return new Promise((resolve, reject) => {
-    const transaction = db.transaction(storeName, 'readwrite');
-    const store = transaction.objectStore(storeName);
-    const request = store.put(data);
-
-    request.onerror = () => reject(request.error);
-    request.onsuccess = () => resolve();
-  });
-}
-
-function deletePendingData(db, storeName, id) {
-  return new Promise((resolve, reject) => {
-    const transaction = db.transaction(storeName, 'readwrite');
-    const store = transaction.objectStore(storeName);
-    const request = store.delete(id);
-
-    request.onerror = () => reject(request.error);
-    request.onsuccess = () => resolve();
-  });
 }

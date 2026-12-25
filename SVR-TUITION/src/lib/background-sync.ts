@@ -4,6 +4,7 @@
  */
 
 import { listOfflineQueue } from '@/lib/offline-store';
+import { flushOfflineQueue } from '@/lib/offline-queue';
 
 // Type definitions for Background Sync API (still experimental in some browsers)
 interface SyncManager {
@@ -33,18 +34,18 @@ export async function initializeBackgroundSync() {
   try {
     // Wait for service worker registration
     const registration = (await navigator.serviceWorker.ready) as unknown as SyncRegistration;
-    
-    // Register sync for offline queue
+
+    // Register sync for offline queue (delegates back to canonical foreground queue)
     if ('SyncManager' in window && registration.sync) {
       await registerOfflineQueueSync(registration);
-      console.log('✓ Background Sync registered for offline queue');
     }
 
-    // Register periodic sync for notifications (minimum 24 hours interval)
-    if (registration.periodicSync) {
-      await registerPeriodicSync(registration);
-      console.log('✓ Periodic Background Sync registered for notifications');
-    }
+    // Listen for SW flush requests so replay always runs with ownerId + navigator.locks.
+    navigator.serviceWorker.addEventListener('message', (event: MessageEvent) => {
+      if (event.data?.type === 'FLUSH_OFFLINE_QUEUE') {
+        void flushOfflineQueue();
+      }
+    });
   } catch (error) {
     console.warn('Background Sync initialization failed:', error);
   }
@@ -67,10 +68,10 @@ async function registerOfflineQueueSync(registration: SyncRegistration) {
 }
 
 /**
- * Register periodic sync for notifications
- * Minimum interval is typically 24 hours for Periodic Background Sync API
+ * Opt-in helper for periodic sync registration. Never called automatically on mount
+ * so browsers are not prompted for Notification permission without a user gesture.
  */
-async function registerPeriodicSync(registration: SyncRegistration) {
+export async function registerPeriodicSync(registration: SyncRegistration) {
   try {
     // Request permission from browser
     const permission = await (Notification as any).requestPermission?.();

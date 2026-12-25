@@ -1,8 +1,6 @@
-# Android TWA & Google Play Store Pipeline
+# Android App (`SVR Flutter` & Legacy TWA Shell)
 
-[![Android SDK](https://img.shields.io/badge/Android_SDK-Target_36-3DDC84?style=flat-square&logo=android)](https://developer.android.com)
-[![Architecture](https://img.shields.io/badge/Architecture-Trusted_Web_Activity-blue?style=flat-square)](https://developer.chrome.com/docs/android/trusted-web-activity/)
-[![Google Play](https://img.shields.io/badge/Google_Play-Console_Ready-green?style=flat-square&logo=google-play)](https://play.google.com/console)
+> **Current Primary Native App:** The production Android/iOS mobile app lives in `SVR Flutter/`. The sections below document the legacy Trusted Web Activity (TWA) shell (`android/`) maintained alongside Flutter.
 
 ## 1. Trusted Web Activity (TWA) Architecture
 
@@ -27,7 +25,7 @@ graph TD
 
 ## 2. Android Project Configuration (`android/app/build.gradle`)
 
-Located in [`android/app/build.gradle`](file:///c:/Users/ajith/OneDrive/Desktop/SVR%20TUITION/SVR-TUITION/android/app/build.gradle):
+Located in `android/app/build.gradle`:
 
 ```groovy
 android {
@@ -70,29 +68,18 @@ android {
 
 To eliminate the browser address bar, a two-way cryptographic trust relationship is established between the web domain and the Android APK signature.
 
-### 3.1 Server-Side Asset Declaration
-The manifest is hosted at [`public/.well-known/assetlinks.json`](file:///c:/Users/ajith/OneDrive/Desktop/SVR%20TUITION/SVR-TUITION/public/.well-known/assetlinks.json):
-```json
-[
-  {
-    "relation": ["delegate_permission/common.handle_all_urls"],
-    "target": {
-      "namespace": "android_app",
-      "package_name": "com.svrtuition.app",
-      "sha256_cert_fingerprints": [
-        "4F:2E:AC:84:7B:6C:D3:2F:E9:10:87:C6:B2:7D:F4:A2:18:74:9C:E3:FA:31:8B:25:7C:19:64:90:3E:C5:7D:6F"
-      ]
-    }
-  }
-]
-```
+### 3.1 Server-Side Asset Declaration (Owner Hold Active)
 
-### 3.2 Verification Testing via Google Digital Asset Links Tool
-Verify that the domain certificate matches the Android keystore:
+> **Owner Decision (2026-12-25):** Do **not** remove any SHA-256 fingerprint from either file until active Play Console, upload, and debug certificates are verified. Once verified, retain only active certificates and make both files identical.
+
+Asset links currently exist in **two** places:
+* Static file: `public/.well-known/assetlinks.json` (6 SHA-256 fingerprints; `next.config.ts` sets `Cache-Control: public, max-age=3600`).
+* Dynamic route handler: `src/app/.well-known/assetlinks.json/route.ts` (3 production fingerprints + staging `com.svrtuition.app.staging` differentiation; `max-age=86400` prod / `no-store` staging).
+
+Verify live output before changing either file:
 ```bash
 curl -i https://svr-tuition.vercel.app/.well-known/assetlinks.json
 ```
-Google Play will verify this endpoint before activating the standalone TWA experience on end-user devices.
 
 ---
 

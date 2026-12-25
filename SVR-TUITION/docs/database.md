@@ -1,12 +1,14 @@
 # Database Schema & Data Modeling
 
-[![PostgreSQL](https://img.shields.io/badge/Database-PostgreSQL_15+-336791?style=flat-square&logo=postgresql)](https://www.postgresql.org)
+[![PostgreSQL](https://img.shields.io/badge/Database-PostgreSQL_17-336791?style=flat-square&logo=postgresql)](https://www.postgresql.org)
 [![Supabase](https://img.shields.io/badge/Host-Supabase_Managed-3ECF8E?style=flat-square&logo=supabase)](https://supabase.com)
 [![RLS](https://img.shields.io/badge/Security-RLS_100%25_Coverage-green?style=flat-square)](https://supabase.com)
 
+> **Canonical Schema Types:** Full generated types for the live `public` schema (`103+` tables) live in [`src/types/database.generated.ts`](../src/types/database.generated.ts) (re-exported as `GeneratedDatabase` from [`src/types/database.ts`](../src/types/database.ts)). Existing manual domain aliases and the `27` hand-maintained table interfaces in `src/types/database.ts` remain intact for backward compatibility.
+
 ## 1. Data Model Overview
 
-The **SVR Tuition** data tier is built on PostgreSQL 15+ hosted on Supabase. It implements strong typing, relational foreign key cascades, automated timestamps, cryptographic UUID identifiers, and complete Row Level Security (RLS).
+The **SVR Tuition** data tier runs on **PostgreSQL 17** hosted on Supabase (`ap-south-1`, Mumbai): Production `SVR_Tution` (`vgdlqzytxbgphqfkqfyl`, PG `17.6`) and Staging `SVR-Staging` (`nenjrenrkssffvbxbjtt`, PG `17.12`). All public tables have Row Level Security (RLS) enabled.
 
 ```
 profiles
@@ -127,6 +129,7 @@ CREATE TABLE parent_student (
 
 ### 3.9 `payments`
 Fee tracking, transaction records, and invoice metadata.
+> **Monetary Unit Contract (Canonical):** `payments.amount` is stored in **paise** (integer minor units, e.g., `150000` = ₹1,500.00). Web (`src/lib/fee-format.ts`, `src/lib/finance-math.ts`, `src/lib/payment-activity.ts`, `src/lib/payroll-calculation.ts`) and Flutter (`lib/lib/date_utils.dart`) divide by `100` when displaying rupees.
 | Column | Type | Constraints | Description |
 | :--- | :--- | :--- | :--- |
 | `id` | `UUID` | `PRIMARY KEY DEFAULT uuid_generate_v4()` | Unique payment ID. |
@@ -145,31 +148,23 @@ Configures morning and evening batch timings and holiday schedules.
 - `id`, `batch_id` (nullable for institute-wide schedules), `date`, `morning_start_time`, `morning_end_time`, `morning_active`, `evening_start_time`, `evening_end_time`, `evening_active`, `is_holiday`, `holiday_reason`.
 - Validated with regex constraints: `CHECK (morning_start_time ~ '^[0-2][0-9]:[0-5][0-9]$')`.
 
-### 3.11 `offline_queue_sync_logs` & `database_maintenance_log`
-- `offline_queue_sync_logs`: Tracks all offline synchronization attempts, payloads, HTTP response statuses, and dead-letter records.
+### 3.11 `work_done_entries` & RPCs (Added 2026-12-25)
+Dedicated monthly Schedule & Work Done log for batches and individual students:
+* Columns include `scope_type` (`'batch' | 'student'`), `batch_id`, `student_id`, optional `chapter_id` (`REFERENCES public.syllabus_chapters(id) ON DELETE SET NULL`), `entry_date`, `start_time`, `end_time`, `subject`, `topic`, `portions_completed`, `pages_completed`, `notes`, `tutor_id`, `tutor_name_snapshot`, master toggle `show_to_student` (default `false`), and 7 per-field visibility flags (`show_notes` defaults `false`).
+* **Staff-only RLS:** Students and parents have **zero** direct `SELECT` policy.
+* **RPCs:** `public.get_shared_work_done(p_month_start, p_month_end, p_student_id)` (returns SQL `NULL` for unchecked fields), `public.copy_work_done_month(...)`, and `public.copy_work_done_week_to_month(...)` (copies entries as hidden drafts with portions & pages cleared).
+
+### 3.12 `offline_queue_sync_logs` & `database_maintenance_log`
+- `offline_queue_sync_logs`: Legacy table retained in schema; neither `src/lib/offline-queue.ts` nor `public/sw.js` writes to it (failed offline mutations remain local in IndexedDB `svr-offline`).
 - `database_maintenance_log`: Audit trail of database pruning, VACUUM executions, and index maintenance jobs.
 
 ---
 
-## 4. Indexing Strategy (`supabase_performance.sql`)
+## 4. Indexing Strategy & Duplicate Index Cleanup
 
-Foreign key and frequent query indexes maximize throughput:
-```sql
--- Foreign Key Indexes to eliminate sequential scans during JOINs and CASCADE DELETEs
-CREATE INDEX IF NOT EXISTS idx_attendance_student_id ON public.attendance(student_id);
-CREATE INDEX IF NOT EXISTS idx_attendance_batch_id ON public.attendance(batch_id);
-CREATE INDEX IF NOT EXISTS idx_marks_student_id ON public.marks(student_id);
-CREATE INDEX IF NOT EXISTS idx_marks_exam_id ON public.marks(exam_id);
-CREATE INDEX IF NOT EXISTS idx_messages_sender_id ON public.messages(sender_id);
-CREATE INDEX IF NOT EXISTS idx_messages_receiver_id ON public.messages(receiver_id);
-CREATE INDEX IF NOT EXISTS idx_payments_student_id ON public.payments(student_id);
-CREATE INDEX IF NOT EXISTS idx_enrollments_student_id ON public.enrollments(student_id);
-CREATE INDEX IF NOT EXISTS idx_enrollments_batch_id ON public.enrollments(batch_id);
+Migration `20261225150000_advisor_hardening_and_dedup_indexes.sql` dropped 16 redundant non-canonical indexes on Staging (preserving Production's canonical names), including `idx_attendance_batch_id` and `idx_enrollments_batch_id`. See the migration file for the exact list.
 
--- Partial Indexes for Fast Unread Notification Counts
-CREATE INDEX IF NOT EXISTS idx_notifications_unread_is_read 
-    ON notifications(user_id, is_read) WHERE is_read = false;
-```
+Partial covering indexes added for `work_done_entries` (`20261225150500_work_done_enhancements.sql`): `idx_work_done_chapter`, `idx_work_done_created_by`, and `idx_work_done_updated_by`.
 
 ---
 
@@ -182,12 +177,9 @@ Views use `WITH (security_invoker = true)` so that Row Level Security rules appl
 
 ---
 
-## 6. Migration Commands
+## 6. Migration & Type Generation Rules
 
-```bash
-# Push migrations to Supabase cloud
-npx supabase db push
+> **Warning — Do NOT run generic `npx supabase db push` or `supabase/seed.sql`:** Repository `migrations/` contains duplicate date-only prefixes and an unnumbered baseline `schema.sql` (see `docs/STAGING_RUNBOOK.md`). Apply individual reviewed migrations via Supabase MCP `apply_migration` or targeted SQL against Staging first, then Production.
 
-# Generate fresh TypeScript definitions from active database
-npx supabase gen types typescript --project-id vgdlqzytxbgphqfkqfyl > src/types/database.ts
-```
+To refresh generated TypeScript types without overwriting manual aliases:
+* Use Supabase MCP `generate_typescript_types(project_id="vgdlqzytxbgphqfkqfyl", schemas=["public"])` or `npx supabase gen types typescript --project-id vgdlqzytxbgphqfkqfyl > src/types/database.generated.ts`.

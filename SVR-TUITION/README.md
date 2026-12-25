@@ -4,11 +4,12 @@
 [![React](https://img.shields.io/badge/React-19.2.3-61DAFB?style=flat-square&logo=react)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.x-3178C6?style=flat-square&logo=typescript)](https://www.typescriptlang.org/)
 [![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-4.x-38B2AC?style=flat-square&logo=tailwind-css)](https://tailwindcss.com/)
-[![Supabase](https://img.shields.io/badge/Supabase-PostgreSQL_15+-3ECF8E?style=flat-square&logo=supabase)](https://supabase.com/)
-[![PWA / TWA](https://img.shields.io/badge/Android-SDK_36_TWA-3DDC84?style=flat-square&logo=android)](https://developer.android.com/)
-[![Vitest](https://img.shields.io/badge/Vitest-3.2.4_Passing-729B1B?style=flat-square&logo=vitest)](https://vitest.dev/)
-[![Playwright](https://img.shields.io/badge/Playwright-1.58.2_E2E-2EAD33?style=flat-square&logo=playwright)](https://playwright.dev/)
-[![Vercel](https://img.shields.io/badge/Vercel-Deployed-000000?style=flat-square&logo=vercel)](https://svr-tuition.vercel.app)
+[![Supabase](https://img.shields.io/badge/Supabase-PostgreSQL_17-3ECF8E?style=flat-square&logo=supabase)](https://supabase.com/)
+[![PWA / Flutter](https://img.shields.io/badge/Mobile-Flutter_%2B_Legacy_TWA-3DDC84?style=flat-square&logo=flutter)](https://flutter.dev/)
+[![Vitest](https://img.shields.io/badge/Tests-Vitest_Unit_%2B_Playwright_E2E-729B1B?style=flat-square&logo=vitest)](https://vitest.dev/)
+[![Vercel](https://img.shields.io/badge/Vercel-bom1_%2B_Analytics-000000?style=flat-square&logo=vercel)](https://svr-tuition.vercel.app)
+
+> **Canonical Documentation:** Detailed up-to-date configuration lives in code and focused docs: [offline-architecture.md](docs/offline-architecture.md) (`SW v12`, single `svr-offline` queue), [security.md](docs/security.md) (owner-approved rate limits & `microphone=(self)`), [database.md](docs/database.md) (`103+` tables, `database.generated.ts`, `payments.amount` in paise), [deployment.md](docs/deployment.md) (`8` crons, `bom1`, Node `24.x`), [BACKUP_RECOVERY.md](supabase/BACKUP_RECOVERY.md) (free-plan Google Drive backup), [android.md](docs/android.md), and [STAGING_RUNBOOK.md](../docs/STAGING_RUNBOOK.md). Student and Parent now share the unified `/student/*` portal.
 
 > **SVR Tuition** is a full-stack, enterprise-grade educational coaching management system, Progressive Web Application (PWA), and Google Play Store Trusted Web Activity (TWA) native Android app. Built for coaching institutes, tutors, students, and parents, it unifies attendance tracking, homework assignment and evaluation, examination marksheets, direct UPI payments, question bank distribution via Google Drive, bidirectional Google Sheets synchronization, Web Push notifications, and offline-first edge resilience.
 

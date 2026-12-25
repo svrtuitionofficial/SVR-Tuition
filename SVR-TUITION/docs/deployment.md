@@ -1,165 +1,63 @@
 # Production Deployment, Crons & Disaster Recovery
 
-[![Deploy](https://img.shields.io/badge/Deploy-Vercel_Production-black?style=flat-square&logo=vercel)](https://vercel.com)
-[![Database](https://img.shields.io/badge/Database-Supabase_Managed-3ECF8E?style=flat-square&logo=supabase)](https://supabase.com)
-[![Cron](https://img.shields.io/badge/Cron-Vercel_Scheduled_Tasks-blue?style=flat-square)](https://vercel.com/docs/cron-jobs)
+Canonical config files:
+* Production Vercel config: `SVR-TUITION/vercel.json`
+* Staging Vercel config: `SVR-TUITION/vercel.staging.json`
+* Backup & restore runbook (free plan): `SVR-TUITION/supabase/BACKUP_RECOVERY.md`
+* Staging & promotion runbook: `docs/STAGING_RUNBOOK.md`
 
-## 1. Production Architecture Overview
+## 1. Live Infrastructure Topology
 
-The **SVR Tuition** production topology leverages serverless infrastructure on **Vercel** combined with managed cloud databases and storage on **Supabase** and **Google Cloud Platform**:
+| System | Identifier / Setting | Notes |
+| :--- | :--- | :--- |
+| Vercel Team | `SVR` (`team_40EBWcgeT9ykKXwDVQzBTfHo`) | Hobby (free) plan |
+| Vercel Production | `svr-tuition-app` (`prj_YvQK3g0SrVEPPKaZHGy4UFyA55S0`) | `svr-tuition.vercel.app`, Node `24.x`, region `bom1` |
+| Vercel Staging | `svr-tuition-staging` (`prj_x2K31VZ9v5txNEsLF01LNyOpwoFX`) | Unlinked, Node `24.x`, region `bom1`, `crons: []` |
+| Vercel Legacy Duplicate | `svr-tuition` (`prj_rTBW5O4B2g7CkcFvkI7340kmUMkK`) | `framework: null`, `iad1` (consider pausing to save Hobby build minutes) |
+| Supabase Production | `SVR_Tution` (`vgdlqzytxbgphqfkqfyl`) | `ap-south-1` (Mumbai), Postgres `17.6`, Free plan |
+| Supabase Staging | `SVR-Staging` (`nenjrenrkssffvbxbjtt`) | `ap-south-1` (Mumbai), Postgres `17.12`, Free plan |
 
-```mermaid
-graph TD
-    subgraph Edge["Global Edge (Vercel)"]
-        DNS[DNS & SSL Termination] --> VercelEdge[Next.js 16 Edge Runtime]
-        VercelEdge --> ServerlessAPI[Serverless Route Handlers]
-        VercelCron[Vercel Cron Scheduler] --> ServerlessAPI
-    end
+Functions run in **`bom1` (Mumbai)** via `"regions": ["bom1"]` (`vercel.json` / `vercel.staging.json`) and `functionDefaultRegions: ["bom1"]`, co-located with Supabase `ap-south-1`.
 
-    subgraph Data["Persistence (Supabase AWS)"]
-        ServerlessAPI --> SupaPG[(PostgreSQL 15+ DB)]
-        ServerlessAPI --> SupaAuth[Supabase Auth Service]
-        SupaPG --> WAL[WAL Archives / S3 Backups]
-    end
+## 2. Build & Runtime Settings
 
-    subgraph External["External Cloud"]
-        ServerlessAPI --> GDrive[Google Drive v3 API]
-        ServerlessAPI --> GSheets[Google Sheets v4 API]
-        ServerlessAPI --> Gmail[Gmail SMTP Server]
-    end
-```
+* **Framework:** Next.js 16 (App Router, `src/proxy.ts` proxy runtime)
+* **Root Directory:** `SVR-TUITION`
+* **Node.js Version:** `24.x`
+* **Build Command:** `next build` (`npm.cmd run build` on Windows PowerShell)
 
----
+## 3. Environment Variables (Core + Staging Isolation)
 
-## 2. Vercel Deployment Workflow
+Configure in Vercel Dashboard (`Production` only on `svr-tuition-app`; staging values only on `svr-tuition-staging`):
+`NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `NEXT_PUBLIC_APP_URL`, `CRON_SECRET`, `FILE_ACCESS_SECRET`, `NEXT_PUBLIC_VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `GMAIL_USER`, `GMAIL_APP_PASSWORD`, `GOOGLE_SERVICE_ACCOUNT_EMAIL`, `GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY`, `GOOGLE_SHEETS_SPREADSHEET_ID`, `GOOGLE_DRIVE_ROOT_FOLDER_ID`, plus control flags `APP_ENV`, `NEXT_PUBLIC_APP_ENV`, `STAGING_DISABLE_CRONS`, and `RATE_LIMIT_ENABLED`.
 
-### 2.1 Git Integration
-1. Connect the repository branch `main` to the Vercel project.
-2. Ensure framework preset is detected as **Next.js**.
-3. Set the Root Directory to `SVR-TUITION`.
+## 4. Scheduled Cron Jobs (`SVR-TUITION/vercel.json`)
 
-### 2.2 Build Settings
-- **Build Command**: `next build`
-- **Output Directory**: `.next`
-- **Install Command**: `npm install`
-- **Node.js Version**: `20.x` or `22.x`
+Staging registers **zero** crons (`vercel.staging.json`: `"crons": []`). Production schedules **8** daily/weekly/monthly crons:
 
----
+| Path | Schedule (UTC) | Purpose |
+| :--- | :--- | :--- |
+| `/api/cron/payment-reminders` | `0 3 10-12 * *` | Fee reminders (10th–12th of month; idempotency via `cron_sent_items`) |
+| `/api/cron/daily-reminders` | `30 13 * * *` | 7:00 PM IST homework due tomorrow + tomorrow's tests |
+| `/api/cron/homework-due-today` | `30 2 * * *` | 8:00 AM IST homework due today |
+| `/api/cron/engagement` | `30 3 * * *` | Daily engagement/streak nudges |
+| `/api/cron/fee-due` | `30 3 * * *` | Daily fee-due checks |
+| `/api/cron/weekly-report` | `0 4 * * 1` | Monday weekly report |
+| `/api/cron/daily-backup` | `30 21 * * *` | 3:00 AM IST Google Drive backup (14-day retention) |
+| `/api/cron/scheduled-messages` | `0 1 * * *` | Scheduled message dispatch |
 
-## 3. Production Environment Variables Reference
+Every cron route calls `isAuthorizedCronRequest(request)` (`src/lib/cron-auth.ts`), which checks `Authorization: Bearer` or `x-cron-secret` using constant-time `timingSafeEqual`, enforces `STAGING_DISABLE_CRONS=true`, and fails closed when `CRON_SECRET` is missing in staging or production.
 
-Configure these in **Vercel Dashboard $\rightarrow$ Settings $\rightarrow$ Environment Variables**:
+## 5. Disaster Recovery (Free Plan)
 
-| Variable Name | Required | Target Environments | Description |
-| :--- | :---: | :--- | :--- |
-| `NEXT_PUBLIC_SUPABASE_URL` | Yes | Production, Preview | Supabase project URL (`https://xyz.supabase.co`). |
-| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Yes | Production, Preview | Public client anon key for frontend queries. |
-| `SUPABASE_SERVICE_ROLE_KEY` | Yes | Production, Preview | Elevated service key for backend admin operations. |
-| `NEXT_PUBLIC_APP_URL` | Yes | Production | Canonical public URL (`https://svr-tuition.vercel.app`). |
-| `CRON_SECRET` | Yes | Production | Bearer token used to authenticate Vercel Cron triggers. |
-| `FILE_ACCESS_SECRET` | Yes | Production | Cryptographic HMAC secret for secure file streaming. |
-| `NEXT_PUBLIC_VAPID_PUBLIC_KEY` | Yes | Production | Public VAPID key for browser push registrations. |
-| `VAPID_PRIVATE_KEY` | Yes | Production | Server-side private key for signing Web Push packets. |
-| `GMAIL_USER` | Yes | Production | Institutional Gmail address (`svr.tuition.official@gmail.com`). |
-| `GMAIL_APP_PASSWORD` | Yes | Production | 16-character Google App Password. |
-| `GOOGLE_SERVICE_ACCOUNT_EMAIL` | Yes | Production | GCP Service Account email address. |
-| `GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY` | Yes | Production | Full PEM private key (including newlines). |
-| `GOOGLE_SHEETS_SPREADSHEET_ID`| Yes | Production | Target Google Sheet workbook identifier. |
-| `GOOGLE_DRIVE_ROOT_FOLDER_ID` | Yes | Production | Root folder ID for question papers and files. |
+Continuous WAL PITR is **not** available on the Supabase Free plan. Follow [`supabase/BACKUP_RECOVERY.md`](../supabase/BACKUP_RECOVERY.md) for:
+* Automated daily Google Drive exports (`/api/cron/daily-backup`, 14-day retention, 24h RPO).
+* Pre-migration manual `pg_dump` snapshots and `SVR-Staging` restore drills.
 
----
-
-## 4. Automated Vercel Cron Jobs (`vercel.json`)
-
-Declared in [`vercel.json`](file:///c:/Users/ajith/OneDrive/Desktop/SVR%20TUITION/SVR-TUITION/vercel.json):
-
-```json
-{
-  "crons": [
-    {
-      "path": "/api/cron/payment-reminders",
-      "schedule": "0 3 10 * *"
-    },
-    {
-      "path": "/api/cron/daily-reminders",
-      "schedule": "30 13 * * *"
-    }
-  ]
-}
-```
-
-### 4.1 Payment Reminders Cron
-- **Schedule**: `0 3 10 * *` (Runs at 03:00 UTC on the 10th of every month)
-- **Operation**:
-  1. Queries all students with `pending` tuition fees for the current month.
-  2. Compiles personalized fee notices containing the child's name, monthly amount, and dynamic UPI payment deep links.
-  3. Dispatches multi-device Web Push notifications and Gmail reminders.
-
-### 4.2 Daily Reminders Cron
-- **Schedule**: `30 13 * * *` (Runs at 13:30 UTC / 19:00 IST daily)
-- **Operation**:
-  1. Scans batches scheduled for the following morning.
-  2. Alerts students with unfinished homework due the next day.
-  3. Notifies parents of scheduled parent-teacher meetings or upcoming exams.
-
-### 4.3 Cron Security Enforcement
-Every cron endpoint verifies the authorization header:
-```typescript
-const authHeader = request.headers.get('authorization')
-if (authHeader !== `Bearer ${process.env.CRON_SECRET}`) {
-  return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-}
-```
-
----
-
-## 5. Database Disaster Recovery & PITR Playbook
-
-As detailed in [`supabase/BACKUP_RECOVERY.md`](file:///c:/Users/ajith/OneDrive/Desktop/SVR%20TUITION/SVR-TUITION/supabase/BACKUP_RECOVERY.md):
-
-### 5.1 Backup Policies
-- **Point-in-Time Recovery (PITR)**: Continuous Write-Ahead Logging (WAL) archived to Amazon S3 with a **30-day retention window**.
-- **Manual Snapshots**: Pre-migration dumps stored securely offsite before running schema changes.
-
-### 5.2 Restoration Procedures
-
-#### Scenario 1: Accidental Institute-Wide Data Deletion
-1. Open **Supabase Dashboard $\rightarrow$ Project $\rightarrow$ Database $\rightarrow$ Backups**.
-2. Select **Restore to a point in time**.
-3. Choose the exact timestamp 5 minutes prior to the accidental incident.
-4. Supabase provisions a restored database instance with zero data loss.
-5. Update `NEXT_PUBLIC_SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` in Vercel to switch traffic.
-
-#### Scenario 2: Restoring a Single Table (e.g., `attendance`)
-```bash
-# 1. Export attendance table from restored temporary database
-pg_dump -h backup-db.supabase.co -U postgres -d postgres -t attendance > attendance_backup.sql
-
-# 2. Import into production database
-psql -h prod-db.supabase.co -U postgres -d postgres < attendance_backup.sql
-```
-
----
-
-## 6. Production Health Checks & Benchmarking
-
-Execute automated audit commands against the production environment:
+## 6. Health & Audit Scripts
 
 ```bash
-# Verify cloud connectivity (Supabase, Drive, Sheets, Gmail)
 node scripts/check-connectivity.mjs
-
-# Run production scoring audit (PWA, Service Worker, Security headers)
 node scripts/score-production-audit.mjs
-
-# Run client performance audit
 node scripts/performance-audit.mjs
-```
-Expected output:
-```
-✓ Supabase Database: OK (34ms)
-✓ Google Sheets Master Ledger: OK (128ms)
-✓ Google Drive Question Papers Folder: OK (195ms)
-✓ Web Push VAPID Configuration: OK
-✓ Overall Production Health Score: 100/100
 ```

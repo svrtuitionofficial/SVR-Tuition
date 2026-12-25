@@ -76,3 +76,85 @@ test('private dashboard HTML is never persisted', async () => {
   expect(cache.put).not.toHaveBeenCalled()
   expect(cache.delete).toHaveBeenCalledOnce()
 })
+
+test('Vercel telemetry and auth routes bypass the service worker', () => {
+  const { request } = worker()
+  expect(request('/_vercel/insights/script.js')).toBeUndefined()
+  expect(request('/_vercel/insights/view')).toBeUndefined()
+  expect(request('/_vercel/speed-insights/script.js')).toBeUndefined()
+  expect(request('/auth/callback?code=123')).toBeUndefined()
+})
+
+test('failed uncached navigation returns inline 503 offline HTML', async () => {
+  const { request, fetch } = worker()
+  fetch.mockRejectedValue(new Error('offline'))
+  const res = await request('/enquire', 'navigate')
+  expect(res?.status).toBe(503)
+  expect(res?.headers.get('cache-control')).toBe('no-store')
+  expect(await res?.text()).toContain('Connection unavailable')
+})
+
+test('redirected navigation responses are never persisted', async () => {
+  const { request, cache, fetch, background } = worker()
+  const redirected = {
+    ok: true,
+    redirected: true,
+    url: 'https://school.example/student',
+    headers: new Headers({ 'content-type': 'text/html' }),
+    clone: () => redirected,
+    text: async () => 'redirect',
+  }
+  fetch.mockResolvedValue(redirected as unknown as Response)
+  await request('/student', 'navigate')
+  await Promise.all(background)
+  expect(cache.put).not.toHaveBeenCalled()
+})
+
+test('activate deletes only stale caches for the matching environment tag', async () => {
+  const keys = vi.fn().mockResolvedValue([
+    'svr-shell-v11',
+    'svr-shell-v12',
+    'svr-shell-staging-v11',
+    'svr-shell-staging-v12',
+  ])
+  const del = vi.fn().mockResolvedValue(true)
+  const listeners = new Map<string, (ev: unknown) => void>()
+  runInNewContext(script, {
+    URL,
+    Response,
+    fetch: vi.fn(),
+    caches: { keys, delete: del, open: vi.fn() },
+    self: {
+      location: { origin: 'https://school.example', href: 'https://school.example/sw.js' },
+      clients: { claim: vi.fn().mockResolvedValue(undefined) },
+      registration: {},
+      addEventListener: (name: string, handler: (ev: unknown) => void) => listeners.set(name, handler),
+    },
+  })
+  let pending: Promise<unknown> | undefined
+  listeners.get('activate')?.({ waitUntil: (p: Promise<unknown>) => { pending = p } })
+  await pending
+  expect(del).toHaveBeenCalledWith('svr-shell-v11')
+  expect(del).not.toHaveBeenCalledWith('svr-shell-staging-v11')
+  expect(del).not.toHaveBeenCalledWith('svr-shell-v12')
+})
+
+test('sync event delegates replay to foreground clients instead of touching legacy SW IndexedDB', async () => {
+  const postMessage = vi.fn()
+  const listeners = new Map<string, (ev: unknown) => void>()
+  runInNewContext(script, {
+    URL,
+    Response,
+    fetch: vi.fn(),
+    caches: { open: vi.fn() },
+    self: {
+      location: { origin: 'https://school.example', href: 'https://school.example/sw.js' },
+      clients: { matchAll: vi.fn().mockResolvedValue([{ postMessage }]) },
+      addEventListener: (name: string, handler: (ev: unknown) => void) => listeners.set(name, handler),
+    },
+  })
+  let pending: Promise<unknown> | undefined
+  listeners.get('sync')?.({ tag: 'sync-offline-queue', waitUntil: (p: Promise<unknown>) => { pending = p } })
+  await pending
+  expect(postMessage).toHaveBeenCalledWith({ type: 'FLUSH_OFFLINE_QUEUE' })
+})

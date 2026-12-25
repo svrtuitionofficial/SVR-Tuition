@@ -1,5 +1,14 @@
+import { timingSafeEqual } from 'node:crypto'
 import type { NextRequest } from 'next/server'
 import { assertStagingServerConfig, isStaging, shouldEnforceFailClosedConfig } from '@/lib/staging-guard'
+
+function secretMatches(provided: string | null, expected: string): boolean {
+  if (!provided) return false
+  const a = Buffer.from(provided)
+  const b = Buffer.from(expected)
+  if (a.length !== b.length) return false
+  return timingSafeEqual(a, b)
+}
 
 /** Vercel cron (Bearer CRON_SECRET) or a manual call with x-cron-secret; fails closed on misconfigured/staging/prod envs. */
 export function isAuthorizedCronRequest(request: NextRequest): boolean {
@@ -16,5 +25,5 @@ export function isAuthorizedCronRequest(request: NextRequest): boolean {
   }
   const authorizationHeader = request.headers.get('authorization')
   const bearerToken = authorizationHeader?.startsWith('Bearer ') ? authorizationHeader.slice('Bearer '.length) : null
-  return bearerToken === secret || request.headers.get('x-cron-secret') === secret
+  return secretMatches(bearerToken, secret) || secretMatches(request.headers.get('x-cron-secret'), secret)
 }

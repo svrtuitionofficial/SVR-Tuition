@@ -1,133 +1,49 @@
 # Offline-First Architecture & Service Worker
 
-[![Offline](https://img.shields.io/badge/Offline-Service_Worker_v5-orange?style=flat-square)](https://developer.mozilla.org)
-[![Storage](https://img.shields.io/badge/Storage-IndexedDB_Queue-blue?style=flat-square)](https://developer.mozilla.org)
-[![Sync](https://img.shields.io/badge/Sync-Background_Sync_API-green?style=flat-square)](https://developer.mozilla.org)
+Canonical source of truth:
+* Foreground store & queue: `SVR-TUITION/src/lib/offline-store.ts`, `SVR-TUITION/src/lib/offline-queue.ts`, `SVR-TUITION/src/lib/background-sync.ts`
+* Service Worker: `SVR-TUITION/public/sw.js` (`SW_VERSION = 'v12'`)
 
-## 1. The Offline-First Philosophy
+## 1. Single Canonical Offline Store
 
-In coaching institute environments, classroom connectivity is frequently degraded by structural signal shielding, network congestion, or power interruptions. **SVR Tuition** treats network connectivity as an opportunistic enhancement rather than a hard prerequisite.
+All page-side offline caching and mutation queuing uses **one** IndexedDB database via `src/lib/offline-store.ts`:
 
-### Guiding Principles
-1. **Critical Actions Must Never Block**: Faculty tutors must be able to record attendance and students must be able to review their timetables and homework without an active internet connection.
-2. **Deterministic Mutation Queuing**: Any state-changing action performed offline is safely serialized to persistent device storage and reconciled automatically when connectivity returns.
-3. **Transparent State Feedback**: The user interface clearly communicates whether the app is operating in cached mode, syncing in the background, or fully online.
+* **Database name (`getOfflineDbName()`):** `svr-offline` (production) or `svr-offline-staging` (`NEXT_PUBLIC_APP_ENV` = `staging` / `stage` / `preview`).
+* **Object stores (version 1):**
+  * `read-cache` (`keyPath: 'key'`): `{ key, value, updatedAt, expiresAt }`. Returns stale data by default when offline (`returnStale = true`).
+  * `write-queue` (`keyPath: 'id'`): `OfflineQueueEntry` including `ownerId?: string`, `failed?: boolean`, `retryCount`, `lastError`, `method: string`, and `meta?: { kind?: string; clientId?: string }`.
 
----
+The older SW-side IndexedDB replay path (`SVRTuitionOffline*`) was retired non-destructively in `SW_VERSION = 'v12'` because it had no writers, bypassed `ownerId` checks and Web Locks, deleted non-401 `4xx` (including `429`), and looped on dead-lettered rows. Pre-existing browser databases are not automatically deleted.
 
-## 2. Service Worker v5 Architecture (`public/sw.js`)
+## 2. Queue Replay & Safety Guarantees (`src/lib/offline-queue.ts`)
 
-The platform deploys a custom 789-line Service Worker implementing four segregated cache partitions:
+* **Entry points:** `sendOrQueueRequest()`, `listMyOfflineChanges()`, `recoverOfflineChange(id, 'retry' | 'discard')`, `flushOfflineQueue()`.
+* **Account isolation:** Every queued mutation stores `ownerId` from the active Supabase session; replay checks `entry.ownerId === session.user.id` before and during flushing.
+* **Serialization:** `flushOfflineQueue()` acquires `navigator.locks.request('svr-offline-queue', ...)`.
+* **HTTP error policy:**
+  * `2xx`: removed from `write-queue`, emits `offline-queue:flushed`.
+  * `401`: halts immediately without deleting pending mutations.
+  * `429` and `5xx` / network errors: retries with exponential backoff (`MAX_RETRIES = 8`, `MAX_BACKOFF_MS = 300000`). Marks `failed: true` and emits `offline-queue:dead-letter` when exhausted.
+  * Other `4xx`: held locally with `failed: true` and emits `offline-queue:failed` for explicit owner retry/discard via `OfflineStatusBanner.tsx`.
+* **Binary bodies:** `Blob` and `FormData` cannot be serialized offline and fail fast with an explicit error message.
+* **Dead-letter storage:** Failed mutations remain local in IndexedDB (`failed: true`) for owner recovery. Neither `offline-queue.ts` nor `sw.js` writes to `public.offline_queue_sync_logs`.
 
-```mermaid
-graph TD
-    Request[HTTP Fetch Event] --> StrategyFilter{Request Type}
+## 3. Service Worker (`public/sw.js`, `v12`)
 
-    StrategyFilter -->|Navigation Request| NavCache[Navigation Cache<br/>Stale-While-Revalidate]
-    StrategyFilter -->|Static Asset / Shell| ShellCache[Shell & Runtime Cache<br/>Cache-First with Network Fallback]
-    StrategyFilter -->|API with x-sw-cache: public-swr| APICache[API Cache<br/>Stale-While-Revalidate]
-    StrategyFilter -->|Sensitive API / Mutation| NetworkOnly[Network Only<br/>Offline Error / Mutation Queue]
+* **Cache partitions (environment-tagged):** `svr-shell[-staging]-v12`, `svr-runtime[-staging]-v12`, `svr-api[-staging]-v12`, `svr-pages[-staging]-v12`.
+* **Environment-safe cleanup:** On `activate`, production SW deletes only non-staging `svr-*-v*` caches; staging SW deletes only `svr-*-staging-v*` caches (preventing cross-wipe on shared origins like `localhost`).
+* **Shell precache (`STATIC_ASSETS`):** `['/','/manifest.json','/icon-192.png','/icon-512.png']`.
+* **Navigation strategy:** **Network-first** (`networkFirstNavigation` with Navigation Preload). Failed uncached navigations return an inline `503 Offline` HTML response (`Cache-Control: no-store`). Redirected responses and `private`/`no-store`/`no-cache` responses are never cached.
+* **Navigation cache prefixes:** `['/student', '/tutor', '/admin']` (`/parent` removed in `v12`).
+* **Runtime assets:** Cache-first for `/_next/static/*`; stale-while-revalidate for other static extensions. No custom byte-size cap is enforced in `sw.js`.
+* **API caching:** Only GET requests matching `SAFE_API_READ_PREFIXES` (`/api/student/question-papers`) with `x-sw-cache: public-swr` or `Cache-Control: public` (and never `private`/`no-store`/`no-cache`).
+* **Hard bypass rules:** Skips non-GET, cross-origin, `/auth/`, `/_vercel/` (Analytics & Speed Insights), `Authorization` headers, `?token`/`?key`/`?code` query params, and `/_next/image` URLs targeting `/api/` or carrying `?token`.
+* **Background Sync delegation:** `sync` events post `{ type: 'FLUSH_OFFLINE_QUEUE' }` to open window clients; `initializeBackgroundSync()` listens and invokes the canonical foreground `flushOfflineQueue()`. It does **not** request `Notification` permission without a user gesture.
+* **SW registration:** Always runs in `src/components/ui/pwa-install-prompt.tsx` (even when the install banner is dismissed or running standalone/TWA).
 
-    NavCache -->|Offline & Not Cached| FallbackPage["Serve /offline Page"]
-```
+## 4. Verification Tests
 
-### 2.1 Cache Partition Specifications
-| Cache Partition | Identifier | Targeted Assets | Invalidation Strategy |
-| :--- | :--- | :--- | :--- |
-| **Shell Cache** | `svr-shell-v5` | `/`, `/offline`, `/manifest.json`, PWA icons | Updated upon service worker install/activate. |
-| **Runtime Cache** | `svr-runtime-v5` | `_next/static/*.js`, `*.css`, web fonts, images | Cached on first fetch with size caps. |
-| **Navigation Cache** | `svr-pages-v5` | `/student/*`, `/tutor/*`, `/parent/*`, `/admin/*` | Stale-While-Revalidate: serves cached HTML instantly, updates in background. |
-| **API Cache** | `svr-api-v5` | Safe GET routes (`/api/student/question-papers`) | Opt-in header `x-sw-cache: public-swr`. Sensitive auth and payment endpoints are excluded. |
-
----
-
-## 3. Persistent Client Storage: IndexedDB (`src/lib/offline-store.ts`)
-
-For structured offline persistence, the application initializes an IndexedDB database named `svr-offline` (Version 1) with two distinct stores:
-
-### 3.1 `read-cache` Store
-- **Key Path**: `key (string)`
-- **Payload**: `{ key, value, updatedAt, expiresAt }`
-- **Behavior**: Provides sub-millisecond local reads for student rosters, homework assignments, and timetable cards. If an entry's TTL has expired while offline, the system returns the stale data to prevent an empty screen while flagging it as stale.
-
-### 3.2 `write-queue` Store
-- **Key Path**: `id (UUID)`
-- **Payload Structure**:
-  ```typescript
-  export type OfflineQueueEntry = {
-    id: string
-    url: string
-    method: 'POST' | 'PATCH' | 'PUT' | 'DELETE'
-    headers: Record<string, string>
-    body: string | null
-    credentials: RequestCredentials | null
-    createdAt: number
-    retryCount: number
-    lastError?: string | null
-    meta?: {
-      kind?: 'attendance' | 'homework-submission' | 'profile-update'
-      clientId?: string
-    }
-  }
-  ```
-
----
-
-## 4. Offline Attendance Workflow & Mutation Sync
-
-The attendance system demonstrates the full offline lifecycle:
-
-```mermaid
-sequenceDiagram
-    autonumber
-    actor Tutor as Faculty Tutor
-    participant UI as Attendance Grid Component
-    participant Hook as useOfflineAttendance Hook
-    participant IDB as IndexedDB (write-queue)
-    participant Worker as Background Sync / Service Worker
-    participant Server as /api/tutor/attendance/save-sheet
-    participant DB as Postgres Database
-
-    Note over Tutor, UI: Class is conducted offline (No Internet)
-    Tutor->>UI: Marks 30 students Present/Absent
-    UI->>Hook: markAttendanceBatch(records)
-    Hook->>IDB: enqueueOfflineMutation(payload)
-    Hook-->>UI: Optimistic UI confirmation (Green checkmarks)
-    UI-->>Tutor: "30 records saved locally. Will sync when online."
-
-    Note over Worker, Server: Connectivity Restored (Wi-Fi reconnected)
-    Worker->>IDB: listOfflineQueue()
-    Worker->>Server: POST /api/tutor/attendance/save-sheet (Batch)
-    Server->>DB: Upsert attendance records
-    Server-->>Worker: HTTP 200 OK
-    Worker->>IDB: removeOfflineQueueEntry(id)
-    Worker->>UI: Broadcast SYNC_COMPLETED
-    UI-->>Tutor: Toast: "All offline records successfully synced!"
-```
-
----
-
-## 5. Background Sync API & Exponential Backoff
-
-Implemented in [`src/lib/background-sync.ts`](file:///c:/Users/ajith/OneDrive/Desktop/SVR%20TUITION/SVR-TUITION/src/lib/background-sync.ts):
-
-### 5.1 Registration
-When a mutation is queued while offline, the client registers a one-shot sync event with the browser:
-```typescript
-if ('SyncManager' in window && registration.sync) {
-  await registration.sync.register('sync-offline-queue');
-}
-```
-Even if the tutor closes the browser tab or turns off their screen, the Android OS / browser wakes the Service Worker as soon as network connectivity is restored.
-
-### 5.2 Conflict Resolution & Retry Limits
-- **Retry Policy**: Failed sync requests are retried up to 5 times using exponential backoff:
-  $$\text{Delay} = 1000\text{ ms} \times 2^{\text{retryCount}}$$
-- **Dead-Letter Logging**: If an entry fails after 5 retries (e.g., due to an irrecoverable 400 validation error), it is removed from the client queue and recorded in the database table `public.offline_queue_sync_logs` with `dead_lettered = true` for administrative inspection.
-
----
-
-## 6. UI Status Indicators & Connectivity Hooks
-
-- **`OfflineStatusBanner.tsx`**: Renders an animated status bar when the device is disconnected, indicating the number of pending queued mutations.
-- **`useOnlineSync.ts`**: React hook that monitors `navigator.onLine`, `window.addEventListener('online')`, and `window.addEventListener('offline')` to trigger queue flushes immediately upon reconnection.
+Covered by Vitest:
+* `src/lib/offline-store.test.ts` (cache TTL/stale mode, queue CRUD, staging DB-name isolation)
+* `src/lib/offline-queue.test.ts` (`409` owner recovery, `401` halt, `429` retry + `MAX_RETRIES`, mid-flush user switch, `navigator.locks`, `FormData`/`Blob` rejection)
+* `src/lib/service-worker.test.ts` (storage failure, quota error, `/_vercel/` & `/auth/` bypass, `503` fallback, redirect skip, staging/prod cache cleanup isolation, `FLUSH_OFFLINE_QUEUE` delegation)

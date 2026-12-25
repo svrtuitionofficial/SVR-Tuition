@@ -2,8 +2,15 @@
 
 [![Architecture](https://img.shields.io/badge/Architecture-Next.js_16_App_Router-black?style=flat-square)](https://nextjs.org)
 [![Runtime](https://img.shields.io/badge/Runtime-React_19_RSC-61DAFB?style=flat-square)](https://react.dev)
-[![Database](https://img.shields.io/badge/Database-Supabase_PostgreSQL-3ECF8E?style=flat-square)](https://supabase.com)
-[![Offline](https://img.shields.io/badge/Offline-PWA_Service_Worker_v5-orange?style=flat-square)](https://developer.mozilla.org)
+[![Database](https://img.shields.io/badge/Database-Supabase_PostgreSQL_17-3ECF8E?style=flat-square)](https://supabase.com)
+[![Offline](https://img.shields.io/badge/Offline-PWA_Service_Worker_v12-orange?style=flat-square)](https://developer.mozilla.org)
+
+> **Updated Architecture Summary (2026-12-25):**
+> * **Clients:** Next.js 16 PWA, native `SVR Flutter/` app, and legacy Android TWA shell (`android/`).
+> * **Unified Portal:** Student and Parent share one account and portal under `/student/*` (`next.config.ts` and `src/proxy.ts` redirect legacy `/parent/*`).
+> * **Offline:** Single canonical IndexedDB (`svr-offline` / `svr-offline-staging`) via `src/lib/offline-store.ts` and `src/lib/offline-queue.ts`; `public/sw.js` (`v12`) uses network-first navigation and delegates `sync` events back to foreground `flushOfflineQueue()`. See [offline-architecture.md](offline-architecture.md).
+> * **Security & Rate Limits:** Fixed-window per-instance limiter + `dbRateLimit()` (`src/lib/rate-limit.ts`), owner-approved limits & `microphone=(self)`, cookie-free Vercel Web Analytics + Speed Insights (`/_vercel/` bypassed in `proxy.ts` & `sw.js`). See [security.md](security.md).
+> * **Compute:** Vercel `bom1` (Mumbai) co-located with Supabase `ap-south-1`, `8` production crons (`vercel.json`), zero staging crons (`vercel.staging.json`). See [deployment.md](deployment.md).
 
 ## 1. Architectural Overview
 
@@ -89,10 +96,10 @@ The application is structured around the Next.js 16 App Router using React 19 Se
   - Eliminates client hydration overhead for static UI layouts.
 - **Client Components (`'use client'`)**:
   - Reserved strictly for interactive surfaces requiring DOM events, React hooks, or Web APIs:
-    - Attendance marking grids ([`src/components/tutor/attendance/`](file:///c:/Users/ajith/OneDrive/Desktop/SVR%20TUITION/SVR-TUITION/src/components/tutor/attendance/))
-    - Direct UPI payment modal with QR generation ([`src/components/ui/UPIPayment.tsx`](file:///c:/Users/ajith/OneDrive/Desktop/SVR%20TUITION/SVR-TUITION/src/components/ui/UPIPayment.tsx))
-    - Offline queue listeners ([`src/hooks/use-offline-attendance.ts`](file:///c:/Users/ajith/OneDrive/Desktop/SVR%20TUITION/SVR-TUITION/src/hooks/use-offline-attendance.ts))
-    - Hardware profiling engine ([`src/lib/device-performance.ts`](file:///c:/Users/ajith/OneDrive/Desktop/SVR%20TUITION/SVR-TUITION/src/lib/device-performance.ts))
+    - Attendance marking grids (`src/components/tutor/attendance/`)
+    - Direct UPI payment modal with QR generation (`src/components/ui/UPIPayment.tsx`)
+    - Offline queue listeners (`src/hooks/use-offline-attendance.ts`)
+    - Hardware profiling engine (`src/lib/device-performance.ts`)
 
 ---
 

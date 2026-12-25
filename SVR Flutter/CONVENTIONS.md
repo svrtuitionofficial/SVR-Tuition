@@ -1,8 +1,6 @@
-# SVR Tuition — Flutter port conventions
+# SVR Tuition — Flutter conventions
 
-Port of the React Native app in `../src` (Expo 57). Feature-for-feature, screen-for-screen. Read the RN
-source file you are porting **in full** before writing Dart. Preserve every Supabase query, API call,
-validation rule, copy string, colour, and layout decision. Do not invent features; do not drop any.
+Native Flutter app maintaining feature parity with the Next.js PWA (`../SVR-TUITION`). *(Historical note: the former React Native / Expo app `svr-tuition-mobile/` was removed in `ec84f4e`; the table below retains legacy path mappings for reference only.)* Preserve every Supabase query, API call, validation rule, copy string, colour, and layout decision across Flutter and PWA.
 
 Source tree mapping (RN → Flutter):
 

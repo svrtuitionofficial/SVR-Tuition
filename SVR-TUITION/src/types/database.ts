@@ -1415,3 +1415,6 @@ export const MAX_FILES_PER_ENTITY = {
   avatar: 1,
   corrected_submission: 1,
 } as const
+
+// Full live-generated schema types (non-destructive opt-in; existing manual types remain intact).
+export type { Database as GeneratedDatabase } from './database.generated'

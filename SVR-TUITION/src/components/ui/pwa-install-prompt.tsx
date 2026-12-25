@@ -132,16 +132,17 @@ export function PwaInstallPrompt() {
     setIsDismissed(dismissed)
     setIsEligibleIOS(isAppleMobileBrowser())
 
-    // If already in app or dismissed, no need to listen for prompt
-    if (inApp || dismissed) {
-      return
-    }
-
+    // Always register the service worker even when running standalone/TWA or after prompt dismissal.
     if ('serviceWorker' in navigator) {
       const swUrl = isStaging() ? '/sw.js?env=staging' : '/sw.js'
       navigator.serviceWorker.register(swUrl, { scope: '/' }).catch(() => {
         // SW registration handled gracefully
       })
+    }
+
+    // If already in app or dismissed, no need to listen for install prompt
+    if (inApp || dismissed) {
+      return
     }
 
     // Catch early captured prompt if available
