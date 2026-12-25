@@ -21,7 +21,6 @@ import {
   ShieldAlert,
   ShieldCheck,
   UserCog,
-  UserRound,
   Users,
   Wallet,
   Clock,
@@ -87,11 +86,10 @@ const tone: Record<string, { bg: string; fg: string; border: string }> = {
   amber: { bg: 'bg-amber-500/12 dark:bg-amber-400/20', fg: 'text-amber-600 dark:text-amber-300', border: 'border-amber-500/30 dark:border-amber-400/40' },
 }
 
-/** The shell tab roots (students / tutors / batches / payments) plus parents: the people & money areas. */
+/** The shell tab roots (students / tutors / batches / payments): student & parent share one account. */
 const coreLinks: { path: string; label: string; icon: LucideIcon; color: string }[] = [
   { path: '/admin/students', label: 'Students', icon: Users, color: 'blue' },
   { path: '/admin/tutors', label: 'Tutors', icon: UserCog, color: 'teal' },
-  { path: '/admin/parents', label: 'Parents', icon: UserRound, color: 'violet' },
   { path: '/admin/batches', label: 'Batches', icon: Calendar, color: 'indigo' },
   { path: '/admin/payments', label: 'Payments', icon: CreditCard, color: 'amber' },
 ]
@@ -227,11 +225,11 @@ export function AdminDashboard() {
       {can('/admin/search') && (
         <Link
           href="/admin/search"
-          aria-label="Search students, tutors, parents and batches"
+          aria-label="Search students, tutors, and batches"
           className="flex min-h-11 items-center gap-2 rounded-xl border border-border/60 bg-background px-4 py-2.5 text-sm text-muted-foreground shadow-sm transition-colors hover:border-border hover:bg-muted/40"
         >
           <Search className="h-4 w-4 shrink-0" />
-          <span className="truncate">Search students, tutors, parents...</span>
+          <span className="truncate">Search students, tutors, batches...</span>
         </Link>
       )}
 
@@ -369,7 +367,6 @@ function PeopleCountsCard({ overview: o, can }: { overview: AdminOverview; can: 
   const items = [
     can('/admin/students') && { label: 'Students', value: String(o.studentsActive), icon: Users, color: 'blue', path: '/admin/students' },
     can('/admin/tutors') && { label: 'Tutors', value: String(o.tutorsActive), icon: UserCog, color: 'teal', path: '/admin/tutors' },
-    can('/admin/parents') && { label: 'Parents', value: o.parentsTotal == null ? '—' : String(o.parentsTotal), icon: UserRound, color: 'violet', path: '/admin/parents' },
     can('/admin/batches') && { label: 'Batches', value: String(o.batchesActive), icon: Calendar, color: 'indigo', path: '/admin/batches' },
   ].filter(Boolean) as { label: string; value: string; icon: LucideIcon; color: string; path: string }[]
   if (items.length === 0) return null

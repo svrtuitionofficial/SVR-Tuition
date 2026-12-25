@@ -247,7 +247,7 @@ class AdminSearchScreen extends HookConsumerWidget {
     final term = ilikeTerm(useDebouncedText(controller, 250));
     final ready = term.length >= searchMinChars;
 
-    final kinds = searchKindsFor(ref.watch(adminScopeProvider));
+    final kinds = searchKindsFor(ref.watch(adminScopeProvider)).where((k) => k != SearchKind.parents).toList();
     final scopeTag = kinds.map((k) => k.index).join();
     final uid = ref.watch(userIdProvider) ?? '';
     final recentsKey = '${StorageKeys.cachePrefix}admin-search-recents:$uid';

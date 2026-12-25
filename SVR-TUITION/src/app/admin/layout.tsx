@@ -16,7 +16,6 @@ const navItems: NavItem[] = [
   { href: '/admin/search', label: 'Search', icon: 'Search', section: 'MANAGEMENT' },
   { href: '/admin/students', label: 'Students', icon: 'Users', section: 'MANAGEMENT' },
   { href: '/admin/tutors', label: 'Tutors', icon: 'UserCog', section: 'MANAGEMENT' },
-  { href: '/admin/parents', label: 'Parents', icon: 'UserRound', section: 'MANAGEMENT' },
   { href: '/admin/batches', label: 'Batches', icon: 'Calendar', section: 'MANAGEMENT' },
   { href: '/admin/capacity', label: 'Batch Capacity', icon: 'Grid3x3', section: 'MANAGEMENT' },
   { href: '/admin/linking', label: 'Link Audit', icon: 'Link2', section: 'MANAGEMENT' },

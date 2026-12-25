@@ -139,7 +139,7 @@ export default function AdminSearchPage() {
   const ready = term.length >= searchMinChars
 
   const scope = useAdminScope()
-  const kinds = useMemo(() => searchKindsFor(scope), [scope])
+  const kinds = useMemo(() => searchKindsFor(scope).filter((k) => k !== 'parents'), [scope])
   const scopeTag = kinds.join(',')
 
   const [uid, setUid] = useState('')

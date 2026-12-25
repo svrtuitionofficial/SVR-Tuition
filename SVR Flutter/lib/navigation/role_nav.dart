@@ -88,7 +88,6 @@ const Map<UserRole, List<RoleNavItem>> roleNav = {
     RoleNavItem(label: 'Schedule & Work Done', icon: LucideIcons.calendarCheck2, path: '/admin/work-done'),
     RoleNavItem(label: 'Students', icon: LucideIcons.users, path: '/admin/students', tab: true),
     RoleNavItem(label: 'Tutors', icon: LucideIcons.userCog, path: '/admin/tutors', tab: true),
-    RoleNavItem(label: 'Parents', icon: LucideIcons.userRound, path: '/admin/parents'),
     RoleNavItem(label: 'Import Students', icon: LucideIcons.fileUp, path: '/admin/import'),
     RoleNavItem(label: 'Batches', icon: LucideIcons.calendar, path: '/admin/batches', tab: true),
     RoleNavItem(label: 'Batch Capacity', icon: LucideIcons.grid3x3, path: '/admin/capacity'),
@@ -179,7 +178,7 @@ const Map<UserRole, RoleTheme> roleTheme = {
   UserRole.parent: RoleTheme(Color(0xffd97706), [Color(0xffd97706), Color(0xffea580c)], Color(0x24d97706)),
 };
 
-const roleRoot = {UserRole.student: '/student', UserRole.tutor: '/tutor', UserRole.parent: '/parent', UserRole.admin: '/admin'};
+const roleRoot = {UserRole.student: '/student', UserRole.tutor: '/tutor', UserRole.parent: '/student', UserRole.admin: '/admin'};
 
 final rolePathRe = RegExp(r'^/(student|tutor|parent|admin)(?:[/?]|$)');
 
@@ -213,26 +212,32 @@ String? screenForWebPath(String? path) {
   return null;
 }
 
+/// Student and parent share one unified account & portal.
+/// Maps any legacy `/parent/*` path to its `/student/*` equivalent while preserving query params.
+String? mapLegacyParentPath(String path) {
+  final q = path.contains('?') ? path.substring(path.indexOf('?')) : '';
+  final clean = path.split('?').first.replaceAll(RegExp(r'/+$'), '');
+  if (clean == '/parent') return '/student$q';
+  if (!clean.startsWith('/parent/')) return null;
+  final twin = clean.replaceFirst(RegExp(r'^/parent'), '/student');
+  if (RegExp(r'^/student/(calendar|work-done|attendance|results|payments|notifications|profile|doubts|insights|rewards)(/[^/]+)?$').hasMatch(twin)) {
+    return '$twin$q';
+  }
+  return '/student$q';
+}
+
 /// Resolve a web-style role path for the signed-in role. Only the caller's own role tree is reachable;
-/// parents get the /parent twin of /student links (backend notifications are written with /student paths
-/// for the whole family).
+/// student and parent share the single unified `/student` portal so legacy `/parent/*` links rewrite there.
 String? roleTarget(String? path, UserRole? role) {
   if (path == null || path.isEmpty || role == null) return null;
-  final p = path.startsWith('/') ? path : '/$path';
+  final raw = path.startsWith('/') ? path : '/$path';
+  final p = mapLegacyParentPath(raw) ?? raw;
   // The notification backend defaults link-less rows to /student/notifications for every recipient: each role
   // opens its own inbox (tutors/admins previously got nothing on tap).
   if (RegExp(r'^/(student|tutor|parent|admin)/notifications$').hasMatch(p.split('?').first)) return '${roleRoot[role]}/notifications';
   final m = rolePathRe.firstMatch(p);
   if (m == null) return null;
   if (m.group(1) == role.name) return screenForWebPath(p);
-  if (role == UserRole.parent && m.group(1) == 'student') {
-    // Student-only areas (homework, papers, exams, quizzes, materials, chat) have no parent twin: land on the
-    // family calendar, which is where a parent sees those items.
-    final twin = screenForWebPath(p.replaceFirst(RegExp(r'^/student'), '/parent'));
-    if (twin != null) return twin;
-    if (RegExp(r'^/student/(homework|test-papers|question-papers|papers|exams|quizzes|materials)').hasMatch(p)) return '/parent/calendar';
-    if (RegExp(r'^/student/chat').hasMatch(p)) return '/parent';
-    return null;
-  }
+  if (role == UserRole.parent && m.group(1) == 'student') return screenForWebPath(p);
   return null;
 }

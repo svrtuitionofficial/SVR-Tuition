@@ -8,7 +8,6 @@ const navItems: NavItem[] = [
   { href: '/parent', label: 'Dashboard', icon: 'BarChart3', section: 'ACADEMIC OVERVIEW' },
   { href: '/parent/results', label: 'Results', icon: 'BookOpen', section: 'ACADEMIC OVERVIEW' },
   { href: '/parent/calendar', label: 'Calendar', icon: 'CalendarDays', section: 'SCHEDULE & ATTENDANCE' },
-  { href: '/parent/work-done', label: 'Work Done Log', icon: 'CalendarCheck2', section: 'SCHEDULE & ATTENDANCE' },
   { href: '/parent/attendance', label: 'Attendance', icon: 'Calendar', section: 'SCHEDULE & ATTENDANCE' },
   { href: '/parent/payments', label: 'Payments', icon: 'CreditCard', section: 'FEES & PAYMENTS' },
   { href: '/parent/insights', label: 'Progress Insights', icon: 'BarChart3', section: 'LEARNING & PROGRESS', prefetch: false },

@@ -332,12 +332,12 @@ export function WorkDoneWorkspace({
       toast.error(error.message || 'Could not update visibility')
       return
     }
-    toast.success(nextShow ? 'Now visible to student & parent' : 'Hidden from student & parent')
+    toast.success(nextShow ? 'Now visible to student/parent account' : 'Hidden from student/parent account')
   }
 
   const handleBulkVisibility = async (show: boolean) => {
     if (!activeTargetId || entries.length === 0) return
-    const verb = show ? 'share all entries in this month with students & parents (using each entry’s privacy checkboxes)' : 'hide all entries in this month from students & parents'
+    const verb = show ? 'share all entries in this month with student/parent accounts (using each entry’s privacy checkboxes)' : 'hide all entries in this month from student/parent accounts'
     if (!window.confirm(`Are you sure you want to ${verb}?`)) return
 
     const ids = entries.map((e) => e.id)

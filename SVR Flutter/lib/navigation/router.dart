@@ -171,6 +171,9 @@ final routerProvider = Provider<GoRouter>((ref) {
 
       final role = auth.role!;
       final root = roleRoot[role]!;
+      // Student & parent share one unified portal: rewrite any legacy /parent/* URL to /student/*.
+      final legacyStudent = mapLegacyParentPath(full);
+      if (legacyStudent != null) return legacyStudent;
       // Flush a pending deep link once the role stack is available.
       final pending = ref.read(pendingPathProvider);
       if (pending != null) {

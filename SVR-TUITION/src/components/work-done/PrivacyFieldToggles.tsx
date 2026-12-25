@@ -86,7 +86,7 @@ export function PrivacyFieldToggles({
               htmlFor="work-done-show-student"
               className="text-sm font-semibold text-slate-900 dark:text-slate-100 cursor-pointer"
             >
-              Show to Student &amp; Parent
+              Show to Student / Parent
             </Label>
           </div>
           <p className="text-xs text-slate-600 dark:text-slate-400">
@@ -108,7 +108,7 @@ export function PrivacyFieldToggles({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300">
               <Lock className="h-3 w-3" />
-              Choose what students &amp; parents can see
+              Choose what students / parents can see
             </span>
             <div className="flex flex-wrap gap-1.5">
               <button

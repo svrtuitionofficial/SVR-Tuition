@@ -1,7 +1,7 @@
 import { type NextRequest, NextResponse } from 'next/server'
 import { updateSession } from '@/lib/supabase/middleware'
 import { checkApiRateLimit, getClientIdentifier, ratelimit, tooManyRequests } from '@/lib/rate-limit'
-import { canRoleAccessPath, getDashboardPathForRole } from '@/lib/role-permissions'
+import { canRoleAccessPath, getDashboardPathForRole, mapLegacyParentPath } from '@/lib/role-permissions'
 import { adminCanOpen, parseAdminSections, type AdminSection } from '@/lib/admin-scope'
 import { assertStagingServerConfig, shouldEnforceFailClosedConfig } from '@/lib/staging-guard'
 
@@ -270,6 +270,14 @@ export async function proxy(request: NextRequest) {
     // Sign out inactive users
     await supabase.auth.signOut()
     return NextResponse.redirect(new URL('/login?error=account_disabled', request.url))
+  }
+
+  // Student & parent share one unified account & portal: redirect legacy /parent/* links to /student/*.
+  if (pathname === '/parent' || pathname.startsWith('/parent/')) {
+    const mapped = mapLegacyParentPath(`${pathname}${request.nextUrl.search}`)
+    if (mapped) {
+      return NextResponse.redirect(new URL(mapped, request.url))
+    }
   }
 
   // Check role-based access

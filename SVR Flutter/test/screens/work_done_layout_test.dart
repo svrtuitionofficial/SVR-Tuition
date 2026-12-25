@@ -31,7 +31,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Show to Student & Parent'), findsOneWidget);
+      expect(find.text('Show to Student / Parent'), findsOneWidget);
       expect(find.text('Subject'), findsOneWidget);
       expect(find.text('Notes'), findsOneWidget);
       expect(tester.takeException(), isNull);

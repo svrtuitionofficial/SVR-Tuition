@@ -212,7 +212,14 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Missing required fields' }, { status: 400 })
     }
 
-    if (!['student', 'tutor', 'parent'].includes(role)) {
+    if (role === 'parent') {
+      return NextResponse.json(
+        { error: 'Student and parent share one account. Create a student account and enter parent contact details there.' },
+        { status: 400 }
+      )
+    }
+
+    if (!['student', 'tutor'].includes(role)) {
       return NextResponse.json({ error: 'Invalid role' }, { status: 400 })
     }
 

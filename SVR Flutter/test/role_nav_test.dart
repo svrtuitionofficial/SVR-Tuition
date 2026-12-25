@@ -59,9 +59,14 @@ void main() {
     });
   }
 
-  test('parents get the /parent twin of /student links; other cross-role links are refused', () {
-    expect(roleTarget('/student/payments?pay=x', UserRole.parent), '/parent/payments?pay=x');
-    expect(roleTarget('/student/homework', UserRole.parent), '/parent/calendar', reason: 'student-only areas land on the family calendar for parents');
+  test('legacy /parent/* links rewrite to /student/*; other cross-role links are refused', () {
+    expect(roleTarget('/student/payments?pay=x', UserRole.parent), '/student/payments?pay=x');
+    expect(roleTarget('/parent/payments?pay=x', UserRole.student), '/student/payments?pay=x');
+    expect(roleTarget('/parent/work-done', UserRole.student), '/student/work-done');
+    expect(roleTarget('/student/homework', UserRole.parent), '/student/homework', reason: 'student and parent share the unified /student portal');
+    expect(mapLegacyParentPath('/parent'), '/student');
+    expect(mapLegacyParentPath('/parent/unknown'), '/student');
+    expect(mapLegacyParentPath('/student/calendar'), null);
     expect(roleTarget('/tutor', UserRole.student), null);
     expect(roleTarget('/admin/students', UserRole.tutor), null);
     expect(roleTarget('student/homework', UserRole.student), '/student/homework');

@@ -56,7 +56,7 @@ class PrivacyFieldToggles extends ConsumerWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const AppText('Show to Student & Parent', variant: TextVariant.label),
+                    const AppText('Show to Student / Parent', variant: TextVariant.label),
                     AppText(
                       shared
                           ? 'Visible ($count/$totalWorkDonePrivacyFields fields shared). Unchecked fields stay hidden on the server.'

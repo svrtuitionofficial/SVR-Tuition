@@ -231,7 +231,7 @@ class AdminSearchField extends ConsumerWidget {
     final c = ref.watch(colorsProvider);
     return Semantics(
       button: true,
-      label: 'Search students, tutors, parents and batches',
+      label: 'Search students, tutors and batches',
       excludeSemantics: true,
       child: Tap(
         onTap: onTap,
@@ -244,7 +244,7 @@ class AdminSearchField extends ConsumerWidget {
             spacing: Spacing.sm,
             children: [
               Icon(LucideIcons.search, size: 18, color: c.mutedForeground),
-              const Expanded(child: AppText('Search students, tutors, parents...', tone: TextTone.muted, maxLines: 1, overflow: TextOverflow.ellipsis)),
+              const Expanded(child: AppText('Search students, tutors, batches...', tone: TextTone.muted, maxLines: 1, overflow: TextOverflow.ellipsis)),
             ],
           ),
         ),
@@ -273,7 +273,6 @@ class AdminDashboardBento extends StatelessWidget {
     final people = <PeopleCount>[
       if (can('/admin/students')) (label: 'Students', value: o.studentsActive, icon: LucideIcons.users, color: Palette.blue[600]!, path: '/admin/students'),
       if (can('/admin/tutors')) (label: 'Tutors', value: o.tutorsActive, icon: LucideIcons.userCog, color: Palette.teal[600]!, path: '/admin/tutors'),
-      if (o.parentsTotal != null && can('/admin/parents')) (label: 'Parents', value: o.parentsTotal!, icon: LucideIcons.userRound, color: Palette.violet[600]!, path: '/admin/parents'),
       if (can('/admin/batches')) (label: 'Batches', value: o.batchesActive, icon: LucideIcons.calendar, color: Palette.indigo[600]!, path: '/admin/batches'),
     ];
     final actions = [for (final a in adminQuickActions) if (can(a.path)) a];
