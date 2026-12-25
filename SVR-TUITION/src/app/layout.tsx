@@ -4,6 +4,7 @@ import type { Metadata, Viewport } from "next";
 import "./globals.css";
 import { PwaInstallPrompt } from "@/components/ui/pwa-install-prompt";
 import { ClientMetrics } from "@/components/ui/ClientMetrics";
+import { VercelAnalytics } from "@/components/ui/VercelAnalytics";
 import { StagingBanner } from "@/components/ui/StagingBanner";
 import { Toaster } from "sonner";
 import { MotionProvider } from "@/lib/motion";
@@ -152,6 +153,7 @@ export default function RootLayout({
             <DownloadProvider>
               <StagingBanner />
               <ClientMetrics />
+              {!stagingEnv && <VercelAnalytics />}
               {children}
               <Toaster position="top-center" richColors />
               <PwaInstallPrompt />

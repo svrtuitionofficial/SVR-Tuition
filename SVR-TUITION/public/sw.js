@@ -309,8 +309,8 @@ self.addEventListener('fetch', (event) => {
   // Skip cross-origin requests
   if (!isSameOrigin(url)) return;
 
-  // Skip auth route requests
-  if (url.pathname.startsWith('/auth/')) return;
+  // Skip auth routes and Vercel telemetry/insights requests
+  if (url.pathname.startsWith('/auth/') || url.pathname.startsWith('/_vercel/')) return;
 
   if (request.headers.get('authorization') || ['token', 'key', 'code'].some(k => url.searchParams.has(k))) return;
 
