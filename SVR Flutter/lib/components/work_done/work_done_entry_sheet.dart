@@ -1,0 +1,420 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_hooks/flutter_hooks.dart';
+import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
+
+import '../../lib/confirm.dart';
+import '../../lib/work_done.dart';
+import '../../models/work_done_entry.dart';
+import '../../theme/theme.dart';
+import '../../ui/ui.dart';
+import 'privacy_field_toggles.dart';
+
+class WorkDoneBatchOption {
+  final String id;
+  final String name;
+  final String subject;
+  const WorkDoneBatchOption({required this.id, required this.name, required this.subject});
+}
+
+class WorkDonePersonOption {
+  final String id;
+  final String name;
+  final String? email;
+  const WorkDonePersonOption({required this.id, required this.name, this.email});
+}
+
+class WorkDoneSaveResult {
+  final Map<String, dynamic> row;
+  final WorkDoneBulkMode bulkMode;
+  final List<int> selectedWeekdays;
+  final String? existingId;
+  const WorkDoneSaveResult({
+    required this.row,
+    required this.bulkMode,
+    required this.selectedWeekdays,
+    this.existingId,
+  });
+}
+
+const _weekdayItems = <(int, String)>[
+  (1, 'Mon'),
+  (2, 'Tue'),
+  (3, 'Wed'),
+  (4, 'Thu'),
+  (5, 'Fri'),
+  (6, 'Sat'),
+  (0, 'Sun'),
+];
+
+class WorkDoneEntrySheet extends HookConsumerWidget {
+  final String initialDate;
+  final String initialScope;
+  final String? initialBatchId;
+  final String? initialStudentId;
+  final String currentUserId;
+  final List<WorkDoneBatchOption> batches;
+  final List<WorkDonePersonOption> students;
+  final List<WorkDonePersonOption> tutors;
+  final List<String> recentSubjects;
+  final WorkDoneEntry? existingEntry;
+  final Future<void> Function(WorkDoneSaveResult result) onSave;
+  final Future<void> Function(String id)? onDelete;
+
+  const WorkDoneEntrySheet({
+    super.key,
+    required this.initialDate,
+    required this.initialScope,
+    required this.initialBatchId,
+    required this.initialStudentId,
+    required this.currentUserId,
+    required this.batches,
+    required this.students,
+    required this.tutors,
+    required this.recentSubjects,
+    this.existingEntry,
+    required this.onSave,
+    this.onDelete,
+  });
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final c = ref.watch(colorsProvider);
+    final toast = ref.read(toastProvider);
+    final existing = existingEntry;
+
+    final scope = useState(existing?.scopeType ?? initialScope);
+    final batchId = useState<String?>(existing?.batchId ?? initialBatchId ?? batches.firstOrNull?.id);
+    final studentId = useState<String?>(existing?.studentId ?? initialStudentId ?? students.firstOrNull?.id);
+    final entryDate = useState(existing?.entryDate ?? initialDate);
+    final startTime = useState(existing?.startTime ?? '');
+    final endTime = useState(existing?.endTime ?? '');
+    final subjectCtrl = useTextEditingController(text: existing?.subject ?? '');
+    final topicCtrl = useTextEditingController(text: existing?.topic ?? '');
+    final portionsCtrl = useTextEditingController(text: existing?.portionsCompleted ?? '');
+    final pagesCtrl = useTextEditingController(text: existing?.pagesCompleted ?? '');
+    final notesCtrl = useTextEditingController(text: existing?.notes ?? '');
+    final tutorId = useState<String?>(existing?.tutorId ?? (currentUserId.isEmpty ? null : currentUserId));
+    final privacy = useState<WorkDonePrivacyFlags>(
+      existing != null ? WorkDonePrivacyFlags.fromEntry(existing) : defaultWorkDonePrivacy,
+    );
+
+    final bulkMode = useState(WorkDoneBulkMode.single);
+    final anchorDow = useMemoized(() => (DateTime.tryParse(initialDate)?.weekday ?? 1) % 7, [initialDate]);
+    final selectedWeekdays = useState<Set<int>>({anchorDow});
+    final errors = useState<Map<String, String>>(const {});
+    final saving = useState(false);
+    final deleting = useState(false);
+
+    // Rebuild live preview as text changes.
+    useListenable(subjectCtrl);
+    useListenable(topicCtrl);
+    useListenable(portionsCtrl);
+    useListenable(pagesCtrl);
+    useListenable(notesCtrl);
+
+    final chips = useMemoized(() {
+      final seen = <String>{};
+      final out = <String>[];
+      for (final s in [...recentSubjects, ...commonWorkDoneSubjects]) {
+        final t = s.trim();
+        if (t.isEmpty || !seen.add(t.toLowerCase())) continue;
+        out.add(t);
+        if (out.length >= 10) break;
+      }
+      return out;
+    }, [recentSubjects]);
+
+    final tutorName = useMemoized(() {
+      final tid = tutorId.value;
+      if (tid == null) return null;
+      return tutors.where((t) => t.id == tid).firstOrNull?.name ?? existing?.tutorNameSnapshot;
+    }, [tutorId.value, tutors, existing?.tutorNameSnapshot]);
+
+    final preview = buildSharedWorkDonePreview(
+      subject: subjectCtrl.text,
+      startTime: startTime.value,
+      endTime: endTime.value,
+      topic: topicCtrl.text,
+      portionsCompleted: portionsCtrl.text,
+      pagesCompleted: pagesCtrl.text,
+      notes: notesCtrl.text,
+      privacy: privacy.value,
+      tutorName: tutorName,
+    );
+
+    Future<void> submit() async {
+      final errs = validateWorkDoneDraft(
+        scopeType: scope.value,
+        batchId: batchId.value,
+        studentId: studentId.value,
+        entryDate: entryDate.value,
+        startTime: startTime.value,
+        endTime: endTime.value,
+        subject: subjectCtrl.text,
+        privacy: privacy.value,
+      );
+      if (existing == null && bulkMode.value == WorkDoneBulkMode.weekdays && selectedWeekdays.value.isEmpty) {
+        errs['bulk'] = 'Select at least one weekday';
+      }
+      errors.value = errs;
+      if (errs.isNotEmpty) {
+        toast.error(errs.values.first);
+        return;
+      }
+
+      saving.value = true;
+      try {
+        await onSave(WorkDoneSaveResult(
+          existingId: existing?.id,
+          bulkMode: existing == null ? bulkMode.value : WorkDoneBulkMode.single,
+          selectedWeekdays: selectedWeekdays.value.toList(),
+          row: {
+            'scope_type': scope.value,
+            'batch_id': scope.value == 'batch' ? batchId.value : null,
+            'student_id': scope.value == 'student' ? studentId.value : null,
+            'entry_date': entryDate.value,
+            'start_time': startTime.value.trim().isEmpty ? null : startTime.value.trim(),
+            'end_time': endTime.value.trim().isEmpty ? null : endTime.value.trim(),
+            'subject': subjectCtrl.text.trim(),
+            'topic': topicCtrl.text.trim().isEmpty ? null : topicCtrl.text.trim(),
+            'portions_completed': portionsCtrl.text.trim().isEmpty ? null : portionsCtrl.text.trim(),
+            'pages_completed': pagesCtrl.text.trim().isEmpty ? null : pagesCtrl.text.trim(),
+            'notes': notesCtrl.text.trim().isEmpty ? null : notesCtrl.text.trim(),
+            'tutor_id': tutorId.value ?? (currentUserId.isEmpty ? null : currentUserId),
+            'show_to_student': privacy.value.showToStudent,
+            'show_subject': privacy.value.showSubject,
+            'show_timing': privacy.value.showTiming,
+            'show_topic': privacy.value.showTopic,
+            'show_portions': privacy.value.showPortions,
+            'show_pages': privacy.value.showPages,
+            'show_tutor': privacy.value.showTutor,
+            'show_notes': privacy.value.showNotes,
+          },
+        ));
+        if (context.mounted) Navigator.of(context).pop();
+      } catch (e) {
+        toast.error('Could not save entry', e.toString());
+      } finally {
+        if (context.mounted) saving.value = false;
+      }
+    }
+
+    Future<void> remove() async {
+      if (existing == null || onDelete == null) return;
+      final ok = await confirm(
+        context,
+        'Delete this schedule / work-done entry?',
+        title: 'Delete entry',
+        confirmLabel: 'Delete',
+        destructive: true,
+      );
+      if (!ok) return;
+      deleting.value = true;
+      try {
+        await onDelete!(existing.id);
+        if (context.mounted) Navigator.of(context).pop();
+      } catch (e) {
+        toast.error('Could not delete entry', e.toString());
+      } finally {
+        if (context.mounted) deleting.value = false;
+      }
+    }
+
+    return PopScope(
+      canPop: !saving.value && !deleting.value,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: Spacing.md,
+        children: [
+          if (existing == null)
+            Segmented<String>(
+              value: scope.value,
+              onChanged: (v) => scope.value = v,
+              options: const [
+                SegmentOption(value: 'batch', label: 'Batch'),
+                SegmentOption(value: 'student', label: 'Individual Student'),
+              ],
+            ),
+          if (scope.value == 'batch')
+            AppSelect<String>(
+              label: 'Batch',
+              value: batchId.value,
+              placeholder: 'Select batch',
+              options: [
+                for (final b in batches) SelectOption(value: b.id, label: '${b.name} (${b.subject})'),
+              ],
+              onChanged: (v) {
+                if (existing == null) batchId.value = v;
+              },
+            )
+          else
+            AppSelect<String>(
+              label: 'Student',
+              value: studentId.value,
+              placeholder: 'Select student',
+              searchable: students.length > 8,
+              options: [
+                for (final s in students) SelectOption(value: s.id, label: s.name),
+              ],
+              onChanged: (v) {
+                if (existing == null) studentId.value = v;
+              },
+            ),
+          DateField(
+            label: 'Date',
+            value: entryDate.value,
+            error: errors.value['entry_date'],
+            onChanged: (v) => entryDate.value = v,
+          ),
+          Row(
+            spacing: Spacing.sm,
+            children: [
+              Expanded(
+                child: DateField(
+                  label: 'Start time',
+                  mode: DateFieldMode.time,
+                  value: startTime.value,
+                  placeholder: 'Optional',
+                  error: errors.value['start_time'],
+                  onChanged: (v) => startTime.value = v,
+                ),
+              ),
+              Expanded(
+                child: DateField(
+                  label: 'End time',
+                  mode: DateFieldMode.time,
+                  value: endTime.value,
+                  placeholder: 'Optional',
+                  error: errors.value['end_time'],
+                  onChanged: (v) => endTime.value = v,
+                ),
+              ),
+            ],
+          ),
+          AppInput(
+            label: 'Subject',
+            required: true,
+            controller: subjectCtrl,
+            placeholder: 'e.g., Science, Mathematics',
+            error: errors.value['subject'],
+          ),
+          Wrap(
+            spacing: Spacing.xs,
+            runSpacing: Spacing.xs,
+            children: [
+              for (final chip in chips)
+                AppChip(
+                  label: chip,
+                  selected: subjectCtrl.text.trim().toLowerCase() == chip.toLowerCase(),
+                  onTap: () => subjectCtrl.text = chip,
+                ),
+            ],
+          ),
+          AppInput(
+            label: 'Topic / Chapter',
+            controller: topicCtrl,
+            placeholder: 'e.g., Ch 4: Light & Reflection',
+          ),
+          AppInput(
+            label: 'Portions Completed',
+            controller: portionsCtrl,
+            placeholder: 'What was taught or completed today...',
+            multiline: true,
+          ),
+          AppInput(
+            label: 'Page Numbers Completed',
+            controller: pagesCtrl,
+            placeholder: 'e.g., 45–52, Ex 4.2',
+          ),
+          if (tutors.isNotEmpty)
+            AppSelect<String>(
+              label: 'Tutor',
+              value: tutorId.value,
+              options: [for (final t in tutors) SelectOption(value: t.id, label: t.name)],
+              onChanged: (v) => tutorId.value = v,
+            ),
+          AppInput(
+            label: 'Notes / Remarks (private unless checked)',
+            controller: notesCtrl,
+            placeholder: 'Optional note or remark...',
+            multiline: true,
+          ),
+          PrivacyFieldToggles(
+            privacy: privacy.value,
+            preview: preview,
+            error: errors.value['privacy'],
+            onChanged: (next) {
+              privacy.value = next;
+              if (errors.value.containsKey('privacy')) {
+                errors.value = {...errors.value}..remove('privacy');
+              }
+            },
+          ),
+          if (existing == null) ...[
+            const FieldLabel('Repeat / Plan for Month'),
+            Wrap(
+              spacing: Spacing.xs,
+              runSpacing: Spacing.xs,
+              children: [
+                AppChip(label: 'Only this day', selected: bulkMode.value == WorkDoneBulkMode.single, onTap: () => bulkMode.value = WorkDoneBulkMode.single),
+                AppChip(label: 'Pick days', selected: bulkMode.value == WorkDoneBulkMode.weekdays, onTap: () => bulkMode.value = WorkDoneBulkMode.weekdays),
+                AppChip(label: 'Mon–Fri', selected: bulkMode.value == WorkDoneBulkMode.monFri, onTap: () => bulkMode.value = WorkDoneBulkMode.monFri),
+                AppChip(label: 'Saturdays', selected: bulkMode.value == WorkDoneBulkMode.saturdays, onTap: () => bulkMode.value = WorkDoneBulkMode.saturdays),
+                AppChip(label: 'All month', selected: bulkMode.value == WorkDoneBulkMode.allMonth, onTap: () => bulkMode.value = WorkDoneBulkMode.allMonth),
+              ],
+            ),
+            if (bulkMode.value == WorkDoneBulkMode.weekdays)
+              Wrap(
+                spacing: Spacing.xs,
+                runSpacing: Spacing.xs,
+                children: [
+                  for (final (day, label) in _weekdayItems)
+                    AppChip(
+                      label: label,
+                      selected: selectedWeekdays.value.contains(day),
+                      onTap: () {
+                        final next = {...selectedWeekdays.value};
+                        if (!next.add(day)) next.remove(day);
+                        selectedWeekdays.value = next;
+                      },
+                    ),
+                ],
+              ),
+            if (errors.value['bulk'] != null)
+              AppText(errors.value['bulk']!, variant: TextVariant.small, tone: TextTone.destructive),
+          ],
+          const SizedBox(height: Spacing.xs),
+          Row(
+            spacing: Spacing.sm,
+            children: [
+              if (existing != null && onDelete != null)
+                AppButton(
+                  title: 'Delete',
+                  variant: ButtonVariant.destructive,
+                  size: ButtonSize.sm,
+                  loading: deleting.value,
+                  onPressed: saving.value ? null : remove,
+                  icon: const Icon(LucideIcons.trash2, size: 15, color: Palette.white),
+                ),
+              const Spacer(),
+              AppButton(
+                title: 'Cancel',
+                variant: ButtonVariant.outline,
+                size: ButtonSize.sm,
+                onPressed: saving.value || deleting.value ? null : () => Navigator.of(context).pop(),
+              ),
+              AppButton(
+                title: existing != null ? 'Update' : 'Save',
+                size: ButtonSize.sm,
+                loading: saving.value,
+                onPressed: deleting.value ? null : submit,
+                icon: Icon(LucideIcons.check, size: 16, color: c.primaryForeground),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}

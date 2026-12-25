@@ -1133,6 +1133,93 @@ export type Database = {
         }
         Relationships: []
       }
+      work_done_entries: {
+        Row: {
+          id: string
+          scope_type: 'batch' | 'student'
+          batch_id: string | null
+          student_id: string | null
+          entry_date: string
+          start_time: string | null
+          end_time: string | null
+          subject: string
+          topic: string | null
+          portions_completed: string | null
+          pages_completed: string | null
+          notes: string | null
+          tutor_id: string | null
+          tutor_name_snapshot: string | null
+          show_to_student: boolean
+          show_subject: boolean
+          show_timing: boolean
+          show_topic: boolean
+          show_portions: boolean
+          show_pages: boolean
+          show_tutor: boolean
+          show_notes: boolean
+          created_by: string | null
+          updated_by: string | null
+          created_at: string
+          updated_at: string
+        }
+        Insert: {
+          id?: string
+          scope_type: 'batch' | 'student'
+          batch_id?: string | null
+          student_id?: string | null
+          entry_date: string
+          start_time?: string | null
+          end_time?: string | null
+          subject: string
+          topic?: string | null
+          portions_completed?: string | null
+          pages_completed?: string | null
+          notes?: string | null
+          tutor_id?: string | null
+          tutor_name_snapshot?: string | null
+          show_to_student?: boolean
+          show_subject?: boolean
+          show_timing?: boolean
+          show_topic?: boolean
+          show_portions?: boolean
+          show_pages?: boolean
+          show_tutor?: boolean
+          show_notes?: boolean
+          created_by?: string | null
+          updated_by?: string | null
+          created_at?: string
+          updated_at?: string
+        }
+        Update: {
+          id?: string
+          scope_type?: 'batch' | 'student'
+          batch_id?: string | null
+          student_id?: string | null
+          entry_date?: string
+          start_time?: string | null
+          end_time?: string | null
+          subject?: string
+          topic?: string | null
+          portions_completed?: string | null
+          pages_completed?: string | null
+          notes?: string | null
+          tutor_id?: string | null
+          tutor_name_snapshot?: string | null
+          show_to_student?: boolean
+          show_subject?: boolean
+          show_timing?: boolean
+          show_topic?: boolean
+          show_portions?: boolean
+          show_pages?: boolean
+          show_tutor?: boolean
+          show_notes?: boolean
+          created_by?: string | null
+          updated_by?: string | null
+          created_at?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
     }
     Views: {
       overdue_payments: {
@@ -1282,6 +1369,10 @@ export type AccessLogInsert = Database['public']['Tables']['access_logs']['Inser
 export type TuitionTiming = Database['public']['Tables']['tuition_timings']['Row']
 export type TuitionTimingInsert = Database['public']['Tables']['tuition_timings']['Insert']
 export type TuitionTimingUpdate = Database['public']['Tables']['tuition_timings']['Update']
+
+export type WorkDoneEntry = Database['public']['Tables']['work_done_entries']['Row']
+export type WorkDoneEntryInsert = Database['public']['Tables']['work_done_entries']['Insert']
+export type WorkDoneEntryUpdate = Database['public']['Tables']['work_done_entries']['Update']
 
 // View types
 export type OverduePayment = Database['public']['Views']['overdue_payments']['Row']

@@ -31,6 +31,7 @@ const sectionOfArea: Record<string, AdminSection> = {
   import: 'people',
   batches: 'batches',
   timings: 'batches',
+  'work-done': 'batches',
   capacity: 'batches',
   exams: 'academics',
   'question-papers': 'academics',

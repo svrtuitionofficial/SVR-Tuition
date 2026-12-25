@@ -22,6 +22,7 @@ const navItems: NavItem[] = [
   { href: '/admin/linking', label: 'Link Audit', icon: 'Link2', section: 'MANAGEMENT' },
   { href: '/admin/import', label: 'Import Students', icon: 'FileUp', section: 'MANAGEMENT' },
   { href: '/admin/timings', label: 'Tuition Timings', icon: 'Clock', section: 'ACADEMICS' },
+  { href: '/admin/work-done', label: 'Schedule & Work Done', icon: 'CalendarCheck2', section: 'ACADEMICS' },
   { href: '/admin/exams', label: 'Exams', icon: 'BookOpen', section: 'ACADEMICS' },
   { href: '/admin/question-papers', label: 'Question Papers', icon: 'FileText', section: 'ACADEMICS' },
   { href: '/admin/report-cards', label: 'Report Cards', icon: 'FileChartColumn', section: 'ACADEMICS' },

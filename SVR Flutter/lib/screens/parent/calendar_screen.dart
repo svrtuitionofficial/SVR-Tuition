@@ -8,6 +8,8 @@ import '../../core/supabase.dart';
 import '../../hooks/use_async_data.dart';
 import '../../lib/calendar_events.dart';
 import '../../lib/date_utils.dart';
+import '../../lib/work_done.dart';
+import '../../models/work_done_entry.dart';
 import '../../models/profile.dart';
 import '../../theme/theme.dart';
 import '../../ui/ui.dart';
@@ -104,13 +106,36 @@ Future<List<_FamilyEvent>> _loadEvents(List<Profile> students) async {
         );
       }(),
   ];
-  final timings = await supabase.from('tuition_timings').select().gte('date', today).lte('date', DateTime.now().add(const Duration(days: 45)).toIso8601String().substring(0, 10));
+  final maxDate = DateTime.now().add(const Duration(days: 45)).toIso8601String().substring(0, 10);
+  final timings = await supabase.from('tuition_timings').select().gte('date', today).lte('date', maxDate);
   for (final t in timings) {
     final bid = t['batch_id'] as String?;
     if (bid != null && !batchIds.contains(bid)) continue;
     for (final event in buildDailyTuitionTimingEvents([{...t, 'batch_name': batchName(bid)}])) {
       events.add(_FamilyEvent(event, bid == null ? studentIds : batchStudents[bid] ?? []));
     }
+  }
+  try {
+    final byId = <String, (SharedWorkDoneEntry, Set<String>)>{};
+    for (final sid in studentIds) {
+      final raw = await supabase.rpc('get_shared_work_done', params: {'p_month_start': today, 'p_month_end': maxDate, 'p_student_id': sid});
+      for (final m in (raw as List? ?? const []).whereType<Map>()) {
+        final item = SharedWorkDoneEntry.fromJson(Map<String, dynamic>.from(m));
+        final cur = byId[item.id];
+        if (cur != null) {
+          cur.$2.add(sid);
+        } else {
+          byId[item.id] = (item, {sid});
+        }
+      }
+    }
+    for (final (item, sids) in byId.values) {
+      for (final ev in buildSharedWorkDoneEvents([item])) {
+        events.add(_FamilyEvent(ev, sids.toList()));
+      }
+    }
+  } catch (_) {
+    // Graceful fallback before the work-done migration is deployed.
   }
   for (final e in exams) {
     final batchId = e['batch_id'] as String;

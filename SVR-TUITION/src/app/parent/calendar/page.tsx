@@ -13,6 +13,7 @@ import {
   combineDateAndTime,
 } from '@/lib/calendar-events'
 import { getTodayIST } from '@/lib/date-utils'
+import { buildSharedWorkDoneEvents, type SharedWorkDoneEntry } from '@/lib/work-done'
 
 interface ParentExamRow {
   id: string
@@ -198,9 +199,28 @@ export default function ParentCalendarPage() {
 
       const maxDate = new Date(Date.now() + 45 * 86400000).toISOString().slice(0, 10)
       const timingsBase = supabase.from('tuition_timings').select('*').gte('date', todayDate).lte('date', maxDate)
-      const { data: timings, error: timingsError } = await (batchIds.length > 0 ? timingsBase.or(`batch_id.is.null,batch_id.in.(${batchIds.join(',')})`) : timingsBase.is('batch_id', null))
+      const [{ data: timings, error: timingsError }, workDoneResponses] = await Promise.all([
+        batchIds.length > 0 ? timingsBase.or(`batch_id.is.null,batch_id.in.(${batchIds.join(',')})`) : timingsBase.is('batch_id', null),
+        Promise.all(
+          studentIds.map((sid: string) =>
+            supabase.rpc('get_shared_work_done', {
+              p_month_start: todayDate,
+              p_month_end: maxDate,
+              p_student_id: sid,
+            })
+          )
+        ),
+      ])
       if (timingsError) console.error('Schedule could not be loaded', timingsError.message)
       const timingEvents = buildDailyTuitionTimingEvents((timings || []).map((t: TuitionTiming) => ({ ...t, batch_name: batches.find(b => b.id === t.batch_id)?.name })))
+      const seenWorkDone = new Map<string, SharedWorkDoneEntry>()
+      for (const res of workDoneResponses) {
+        if (res.error) continue
+        for (const item of (res.data || []) as SharedWorkDoneEntry[]) {
+          seenWorkDone.set(item.id, item)
+        }
+      }
+      const workDoneEvents = buildSharedWorkDoneEvents(Array.from(seenWorkDone.values()))
       const scheduleEvents = buildBatchScheduleEvents(batches, {
         daysAhead: 45,
         category: 'Class',
@@ -312,7 +332,7 @@ export default function ParentCalendarPage() {
         })
 
       const allEvents = [
-        ...scheduleEvents, ...timingEvents,
+        ...scheduleEvents, ...timingEvents, ...workDoneEvents,
         ...examEvents,
         ...homeworkEvents,
         ...testPaperEvents,

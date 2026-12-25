@@ -29,6 +29,7 @@ const _sectionOfArea = {
   'import': AdminSection.people,
   'batches': AdminSection.batches,
   'timings': AdminSection.batches,
+  'work-done': AdminSection.batches,
   'capacity': AdminSection.batches,
   'exams': AdminSection.academics,
   'question-papers': AdminSection.academics,

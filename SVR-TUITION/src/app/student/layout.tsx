@@ -19,6 +19,7 @@ const navItems: NavItem[] = [
   { href: '/student/results', label: 'View Results', icon: 'BarChart3', section: 'PERFORMANCE & SCHEDULE' },
   { href: '/student/exams', label: 'Exam Timetable', icon: 'ClipboardList', section: 'PERFORMANCE & SCHEDULE' },
   { href: '/student/calendar', label: 'Calendar', icon: 'CalendarDays', section: 'PERFORMANCE & SCHEDULE' },
+  { href: '/student/work-done', label: 'Work Done Log', icon: 'CalendarCheck2', section: 'ACADEMICS & STUDY' },
   { href: '/student/payments', label: 'Fee Status', icon: 'CreditCard', section: 'PERFORMANCE & SCHEDULE' },
   { href: '/student/insights', label: 'Progress Insights', icon: 'BarChart3', section: 'LEARNING & PROGRESS', prefetch: false },
   { href: '/student/mock-tests', label: 'Mock Tests', icon: 'ListChecks', section: 'LEARNING & PROGRESS', prefetch: false },

@@ -12,6 +12,7 @@ import {
   combineDateAndTime,
 } from '@/lib/calendar-events'
 import { getTodayIST } from '@/lib/date-utils'
+import { buildSharedWorkDoneEvents, type SharedWorkDoneEntry } from '@/lib/work-done'
 
 interface StudentExamRow {
   id: string
@@ -73,7 +74,7 @@ export default function StudentCalendarPage() {
       if (enrollmentError) throw enrollmentError
       const batchIds = (enrollments ?? []).map((row: { batch_id: string }) => row.batch_id)
 
-      const [batchesResult, examsResult, homeworkResult, batchPapersResult, directPapersResult, quizzesResult] =
+      const [batchesResult, examsResult, homeworkResult, batchPapersResult, directPapersResult, quizzesResult, workDoneResult] =
         await Promise.all([
           batchIds.length ? supabase
             .from('batches')
@@ -112,6 +113,11 @@ export default function StudentCalendarPage() {
             .select('id, title, batch_name, created_at')
             .gte('created_at', monthStart + 'T00:00:00+05:30')
             .lt('created_at', nextMonth + 'T00:00:00+05:30'),
+          supabase.rpc('get_shared_work_done', {
+            p_month_start: monthStart,
+            p_month_end: new Date(Date.UTC(year, monthNumber, 0)).toISOString().slice(0, 10),
+            p_student_id: null,
+          }),
         ])
 
       if (!isMounted) return
@@ -192,7 +198,8 @@ export default function StudentCalendarPage() {
         start: quiz.created_at,
         category: 'Quiz',
       }))
-      const allEvents = [...scheduleEvents, ...timingEvents, ...examEvents, ...homeworkEvents, ...testPaperEvents, ...quizEvents].sort(
+      const workDoneEvents = workDoneResult.error ? [] : buildSharedWorkDoneEvents((workDoneResult.data ?? []) as SharedWorkDoneEntry[])
+      const allEvents = [...scheduleEvents, ...timingEvents, ...examEvents, ...homeworkEvents, ...testPaperEvents, ...quizEvents, ...workDoneEvents].sort(
         (a, b) => new Date(a.start).getTime() - new Date(b.start).getTime()
       )
 

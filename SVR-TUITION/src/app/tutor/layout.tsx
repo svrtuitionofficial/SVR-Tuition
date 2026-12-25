@@ -9,6 +9,7 @@ const navItems: NavItem[] = [
   { href: '/tutor/broadcasts', label: 'Broadcasts', icon: 'Megaphone', section: 'CORE' },
   { href: '/tutor/doubts', label: 'Doubt Desk', icon: 'MessageCircleQuestionMark', section: 'CORE' },
   { href: '/tutor/timings', label: 'Tuition Timings', icon: 'Clock', section: 'CLASSES & TIMINGS' },
+  { href: '/tutor/work-done', label: 'Schedule & Work Done', icon: 'CalendarCheck2', section: 'CLASSES & TIMINGS' },
   { href: '/tutor/batches', label: 'My Batches', icon: 'Calendar', section: 'CLASSES & TIMINGS' },
   { href: '/tutor/students', label: 'My Students', icon: 'UsersRound', section: 'CLASSES & TIMINGS' },
   { href: '/tutor/calendar', label: 'Calendar', icon: 'CalendarDays', section: 'CLASSES & TIMINGS' },

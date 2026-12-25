@@ -443,6 +443,12 @@ class AdminBatchesScreen extends HookConsumerWidget {
                                   ),
                                 ),
                                 AppIconButton(
+                                  label: 'Schedule & Work Done',
+                                  size: 44,
+                                  onPressed: () => context.push('/admin/work-done?batchId=${b.batch.id}'),
+                                  icon: Icon(LucideIcons.calendarCheck2, size: 18, color: Palette.blue[600]),
+                                ),
+                                AppIconButton(
                                   label: 'Edit batch',
                                   size: 44,
                                   onPressed: () => openEdit(b),

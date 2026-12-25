@@ -12,7 +12,7 @@ import { ShowMore } from '@/components/admin/ShowMore'
 import { createClient } from '@/lib/supabase/client'
 import { selectAll } from '@/lib/select-all'
 import { useWindowed } from '@/lib/use-windowed'
-import { Plus, Search, Edit, Users, X, Trash2, RotateCcw, ArrowLeft, ArrowRight, CheckCircle2, UserCog } from 'lucide-react'
+import { Plus, Search, Edit, Users, X, Trash2, RotateCcw, ArrowLeft, ArrowRight, CheckCircle2, UserCog, CalendarCheck2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { useDebouncedSearch } from '@/hooks/use-debounced-search'
 import { useDataCache } from '@/hooks/use-data-cache'
@@ -382,6 +382,12 @@ export default function BatchesPage() {
                       {batch.is_active ? <Trash2 className="h-4 w-4 text-red-600" /> : <RotateCcw className="h-4 w-4 text-emerald-600" />}
                     </Button>
                   </div>
+                  <Button asChild variant="outline" size="sm" className="w-full justify-center gap-1.5">
+                    <Link href={`/admin/work-done?batchId=${batch.id}`}>
+                      <CalendarCheck2 className="h-4 w-4 text-sky-600" />
+                      Schedule &amp; Work Done
+                    </Link>
+                  </Button>
                 </CardContent>
               </Card>
             ))}

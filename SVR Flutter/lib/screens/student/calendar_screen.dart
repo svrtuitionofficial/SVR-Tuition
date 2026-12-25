@@ -8,6 +8,8 @@ import '../../core/supabase.dart';
 import '../../hooks/use_async_data.dart';
 import '../../lib/calendar_events.dart';
 import '../../lib/date_utils.dart';
+import '../../lib/work_done.dart';
+import '../../models/work_done_entry.dart';
 import '../../lib/files.dart' show downloadAndShare;
 import '../../shell/role_shell.dart';
 import '../../ui/ui.dart';
@@ -54,6 +56,14 @@ Future<List<CalendarEventItem>> _loadEvents(String uid, DateTime month) async {
   final events = buildBatchScheduleEvents(batchList, daysAhead: 45, category: 'Class').where((event) => event.start.startsWith(monthStart.substring(0, 7))).toList();
   final timings = await supabase.from('tuition_timings').select().gte('date', monthStart).lt('date', nextMonth);
   events.addAll(buildDailyTuitionTimingEvents(timings.where((t) => t['batch_id'] == null || batchIds.contains(t['batch_id'])).map((t) => {...t, 'batch_name': bn[t['batch_id']]}).toList()));
+  try {
+    final monthEnd = DateTime(month.year, month.month + 1, 0).toIso8601String().substring(0, 10);
+    final raw = await supabase.rpc('get_shared_work_done', params: {'p_month_start': monthStart, 'p_month_end': monthEnd, 'p_student_id': null});
+    final shared = (raw as List? ?? const []).whereType<Map>().map((m) => SharedWorkDoneEntry.fromJson(Map<String, dynamic>.from(m))).toList();
+    events.addAll(buildSharedWorkDoneEvents(shared));
+  } catch (_) {
+    // Graceful fallback before the work-done migration is deployed.
+  }
   for (final e in exams) {
     final start = combineDateAndTime(e['exam_date'].toString(), (e['start_time'] as String?)?.isNotEmpty == true ? e['start_time'] as String : '09:00');
     final endTime = e['end_time'] as String?;

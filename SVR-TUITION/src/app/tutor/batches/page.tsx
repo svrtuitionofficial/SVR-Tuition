@@ -3,7 +3,7 @@ import { Button } from '@/components/ui/button'
 import { createClient } from '@/lib/supabase/server'
 import { getCurrentUser } from '@/app/auth/actions'
 import { redirect } from 'next/navigation'
-import { Users, Calendar, ClipboardCheck } from 'lucide-react'
+import { Users, Calendar, ClipboardCheck, CalendarCheck2 } from 'lucide-react'
 import { Batch } from '@/types/database'
 import Link from 'next/link'
 import { BatchMessageDialog } from './BatchMessageDialog'
@@ -116,6 +116,12 @@ export default async function TutorBatchesPage() {
                   </p>
                 )}
                 <div className="flex flex-col gap-2 pt-2">
+                  <Button asChild variant="outline" className="w-full justify-center">
+                    <Link href={`/tutor/work-done?batchId=${batch.id}`}>
+                      <CalendarCheck2 className="h-4 w-4 text-sky-600" />
+                      Schedule &amp; Work Done
+                    </Link>
+                  </Button>
                   <Button asChild variant="outline" className="w-full justify-center">
                     <Link href={`/tutor/attendance?batch=${batch.id}`}>
                       <ClipboardCheck className="h-4 w-4" />

@@ -108,6 +108,8 @@ import '../screens/shared/messaging_hub_screen.dart';
 import '../screens/shared/mock_tests_screen.dart';
 import '../screens/shared/rewards_screen.dart';
 import '../screens/shared/syllabus_screen.dart';
+import '../screens/shared/work_done_screen.dart';
+import '../screens/shared/work_done_viewer_screen.dart';
 import '../screens/tutor/topic_mastery_screen.dart';
 import '../shell/role_shell.dart';
 import 'role_nav.dart';
@@ -226,6 +228,7 @@ final routerProvider = Provider<GoRouter>((ref) {
       GoRoute(path: '/student/attendance', builder: (_, _) => const StudentAttendanceScreen()),
       GoRoute(path: '/student/payments', builder: (_, s) => StudentPaymentsScreen(payId: s.uri.queryParameters['pay'] ?? s.uri.queryParameters['payId'])),
       GoRoute(path: '/student/calendar', builder: (_, _) => const StudentCalendarScreen()),
+      GoRoute(path: '/student/work-done', builder: (_, _) => const WorkDoneViewerScreen()),
       GoRoute(path: '/student/exams', builder: (_, _) => const StudentExamsScreen()),
       GoRoute(path: '/student/test-papers', builder: (_, _) => const StudentTestPapersScreen()),
       GoRoute(path: '/student/question-papers', builder: (_, _) => const StudentQuestionPapersScreen()),
@@ -254,6 +257,7 @@ final routerProvider = Provider<GoRouter>((ref) {
         ],
       ),
       GoRoute(path: '/tutor/timings', builder: (_, _) => const TutorTimingsScreen()),
+      GoRoute(path: '/tutor/work-done', builder: (_, s) => WorkDoneScreen(initialBatchId: s.uri.queryParameters['batchId'], initialStudentId: s.uri.queryParameters['studentId'])),
       GoRoute(path: '/tutor/calendar', builder: (_, _) => const TutorCalendarScreen()),
       GoRoute(path: '/tutor/batches', builder: (_, _) => const TutorBatchesScreen()),
       GoRoute(path: '/tutor/attendance', builder: (_, s) => TutorAttendanceScreen(batchId: s.uri.queryParameters['batchId'], preset: s.uri.queryParameters['preset'])),
@@ -291,6 +295,7 @@ final routerProvider = Provider<GoRouter>((ref) {
       ),
       // v4.0
       GoRoute(path: '/parent/insights', builder: (_, _) => const InsightsScreen()),
+      GoRoute(path: '/parent/work-done', builder: (_, _) => const WorkDoneViewerScreen(isParent: true)),
       GoRoute(path: '/parent/rewards', builder: (_, _) => const RewardsScreen()),
       ..._sharedRoutes('/parent'),
 
@@ -306,6 +311,7 @@ final routerProvider = Provider<GoRouter>((ref) {
         ],
       ),
       GoRoute(path: '/admin/timings', builder: (_, _) => const AdminTimingsScreen()),
+      GoRoute(path: '/admin/work-done', builder: (_, s) => WorkDoneScreen(initialBatchId: s.uri.queryParameters['batchId'], initialStudentId: s.uri.queryParameters['studentId'])),
       GoRoute(path: '/admin/attendance', builder: (_, _) => const TutorAttendanceScreen()),
       GoRoute(path: '/admin/homework', builder: (_, _) => const TutorHomeworkScreen()),
       GoRoute(path: '/admin/homework/:id/submissions', builder: (_, s) => TutorHomeworkSubmissionsScreen(id: s.pathParameters['id']!)),

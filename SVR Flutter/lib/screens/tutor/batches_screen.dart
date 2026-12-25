@@ -109,6 +109,7 @@ class TutorBatchesScreen extends HookConsumerWidget {
           item: item,
           atRisk: (risk.data ?? const <RiskRow>[]).where((r) => item.studentIds.contains(r.risk.studentId)).toList(),
           onAttendance: () => context.push(Uri(path: '/tutor/attendance', queryParameters: {'batchId': item.batch.id}).toString()),
+          onWorkDone: () => context.push(Uri(path: '/tutor/work-done', queryParameters: {'batchId': item.batch.id}).toString()),
           onMessage: () => showBatchMessageSheet(context, batches: [for (final x in all) BatchLite(id: x.batch.id, name: x.batch.name)], fixedBatch: BatchLite(id: item.batch.id, name: item.batch.name)),
           onChat: (r) => context.push(Uri(path: '/tutor/chat/${r.risk.studentId}', queryParameters: {'name': r.name}).toString()),
         );
@@ -160,9 +161,10 @@ class TutorBatchCard extends ConsumerWidget {
   final BatchWithCount item;
   final List<RiskRow> atRisk;
   final VoidCallback onAttendance;
+  final VoidCallback? onWorkDone;
   final VoidCallback onMessage;
   final ValueChanged<RiskRow> onChat;
-  const TutorBatchCard({super.key, required this.item, required this.atRisk, required this.onAttendance, required this.onMessage, required this.onChat});
+  const TutorBatchCard({super.key, required this.item, required this.atRisk, required this.onAttendance, this.onWorkDone, required this.onMessage, required this.onChat});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -241,6 +243,8 @@ class TutorBatchCard extends ConsumerWidget {
                     children: [
                       SizedBox(width: w, child: AppButton(title: 'Mark Attendance', size: ButtonSize.sm, onPressed: onAttendance, disabled: !b.isActive, icon: const Icon(LucideIcons.clipboardCheck, size: 16, color: Palette.white))),
                       SizedBox(width: w, child: AppButton(title: 'Message Batch', size: ButtonSize.sm, variant: ButtonVariant.outline, onPressed: onMessage, disabled: !b.isActive, icon: Icon(LucideIcons.megaphone, size: 16, color: c.foreground))),
+                      if (onWorkDone != null)
+                        SizedBox(width: box.maxWidth, child: AppButton(title: 'Schedule & Work Done', size: ButtonSize.sm, variant: ButtonVariant.outline, onPressed: onWorkDone, disabled: !b.isActive, icon: Icon(LucideIcons.calendarCheck2, size: 16, color: Palette.blue[600]))),
                     ],
                   );
                 },
