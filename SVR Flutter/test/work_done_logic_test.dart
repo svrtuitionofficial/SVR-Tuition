@@ -114,4 +114,56 @@ void main() {
     expect(events.first.description, 'Class 8 • Pages: 45-52');
     expect(events.first.category, 'Work Done');
   });
+
+  test('WhatsApp message redacts drafts & unchecked fields and previousWeekMonday handles Sunday', () {
+    final msg = formatWorkDoneWhatsAppMessage(const [
+      WorkDoneEntry(
+        id: '1',
+        scopeType: 'batch',
+        batchId: 'b1',
+        entryDate: '2026-04-10',
+        subject: 'Secret Draft',
+        showToStudent: false,
+        showSubject: true,
+        showTiming: true,
+        showTopic: true,
+        showPortions: true,
+        showPages: true,
+        showTutor: true,
+        showNotes: false,
+        createdAt: '',
+        updatedAt: '',
+      ),
+      WorkDoneEntry(
+        id: '2',
+        scopeType: 'batch',
+        batchId: 'b1',
+        entryDate: '2026-04-10',
+        startTime: '17:00',
+        endTime: '18:00',
+        subject: 'Science',
+        topic: 'Optics',
+        pagesCompleted: '45-52',
+        notes: 'Private note',
+        showToStudent: true,
+        showSubject: true,
+        showTiming: true,
+        showTopic: false,
+        showPortions: false,
+        showPages: true,
+        showTutor: false,
+        showNotes: false,
+        createdAt: '',
+        updatedAt: '',
+      ),
+    ], 'Class 8', '2026-04-10');
+
+    expect(msg, contains('*Science*'));
+    expect(msg, contains('Pages: 45-52'));
+    expect(msg, isNot(contains('Secret Draft')));
+    expect(msg, isNot(contains('Optics')));
+    expect(msg, isNot(contains('Private note')));
+    expect(previousWeekMonday('2026-04-15'), '2026-04-06');
+    expect(previousWeekMonday('2026-04-12'), '2026-03-30');
+  });
 }

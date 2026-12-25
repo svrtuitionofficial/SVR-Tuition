@@ -1,10 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show PostgresChangeEvent;
 
-import '../../core/api.dart' show errorMessage;
+import '../../core/api.dart' show api, errorMessage;
 import '../../core/supabase.dart';
 import '../../lib/confirm.dart';
 import '../../lib/date_utils.dart' show getTodayIST, monthNames;
@@ -207,8 +208,29 @@ class WorkDoneWorkspace extends HookConsumerWidget {
       );
     }
 
-    void openDaySheet(String dateStr) {
+    void openDaySheet(String dateStr) async {
       final list = byDate[dateStr] ?? const [];
+      var absentees = <String>[];
+      if (scope.value == 'batch' && selectedBatchId.value != null) {
+        try {
+          final rows = await supabase
+              .from('attendance')
+              .select('student_id, profiles:student_id(full_name, email)')
+              .eq('batch_id', selectedBatchId.value!)
+              .eq('date', dateStr)
+              .eq('status', 'absent');
+          for (final row in rows) {
+            final raw = row['profiles'];
+            final p = raw is List ? (raw.isNotEmpty ? raw.first as Map? : null) : raw as Map?;
+            final n = (p?['full_name'] as String?)?.isNotEmpty == true ? p!['full_name'] as String : p?['email'] as String?;
+            if (n != null && n.isNotEmpty) absentees.add(n);
+          }
+        } catch (_) {}
+      }
+      if (!context.mounted) return;
+      final scopeLabel = scope.value == 'batch'
+          ? (batches.where((b) => b.id == selectedBatchId.value).firstOrNull?.name ?? 'Batch')
+          : (students.where((s) => s.id == selectedStudentId.value).firstOrNull?.name ?? 'Student');
       showAppSheet<void>(
         context,
         title: dateStr,
@@ -217,15 +239,69 @@ class WorkDoneWorkspace extends HookConsumerWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           spacing: Spacing.sm,
           children: [
-            AppButton(
-              title: 'Add Session',
-              size: ButtonSize.sm,
-              icon: Icon(LucideIcons.plus, size: 15, color: c.primaryForeground),
-              onPressed: () {
-                Navigator.of(sheetCtx).pop();
-                openEntrySheet(date: dateStr);
-              },
+            Wrap(
+              spacing: Spacing.xs,
+              runSpacing: Spacing.xs,
+              children: [
+                AppButton(
+                  title: 'Add Session',
+                  size: ButtonSize.sm,
+                  icon: Icon(LucideIcons.plus, size: 15, color: c.primaryForeground),
+                  onPressed: () {
+                    Navigator.of(sheetCtx).pop();
+                    openEntrySheet(date: dateStr);
+                  },
+                ),
+                if (list.isNotEmpty)
+                  AppButton(
+                    title: 'WhatsApp Copy',
+                    size: ButtonSize.sm,
+                    variant: ButtonVariant.outline,
+                    icon: Icon(LucideIcons.messageCircle, size: 15, color: Palette.emerald[600]),
+                    onPressed: () async {
+                      final msg = formatWorkDoneWhatsAppMessage(list, scopeLabel, dateStr);
+                      if (msg.isEmpty) {
+                        toast.info('Share at least one entry first');
+                        return;
+                      }
+                      await Clipboard.setData(ClipboardData(text: msg));
+                      toast.success('Copied student-safe summary');
+                    },
+                  ),
+                if (list.any((e) => e.showToStudent) && targetId != null)
+                  AppButton(
+                    title: 'Notify',
+                    size: ButtonSize.sm,
+                    variant: ButtonVariant.outline,
+                    icon: Icon(LucideIcons.bell, size: 15, color: Palette.blue[600]),
+                    onPressed: () async {
+                      final n = list.where((e) => e.showToStudent).length;
+                      try {
+                        await api<Map<String, dynamic>>('/api/notifications/send', body: {
+                          'title': 'Work Done Updated ($dateStr)',
+                          'message': '$n class update${n == 1 ? '' : 's'} shared for $scopeLabel.',
+                          'type': 'class',
+                          'link': '/student/work-done',
+                          'recipients': scope.value == 'batch' ? ['batch:$targetId'] : [targetId],
+                        });
+                        toast.success('Notification sent');
+                      } catch (e) {
+                        toast.error('Notification failed', errorMessage(e, ''));
+                      }
+                    },
+                  ),
+              ],
             ),
+            if (absentees.isNotEmpty)
+              Container(
+                padding: const EdgeInsets.all(Spacing.sm),
+                decoration: BoxDecoration(
+                  color: isDark ? const Color.fromRGBO(245, 158, 11, 0.12) : Palette.amber[50],
+                  borderRadius: BorderRadius.circular(Radii.md),
+                  border: Border.all(color: Palette.amber[300]!),
+                ),
+                child: AppText('Absent (${absentees.length}): ${absentees.join(', ')}', variant: TextVariant.small),
+              ),
             for (final entry in list)
               _WorkDoneRowCard(
                 entry: entry,
@@ -247,6 +323,34 @@ class WorkDoneWorkspace extends HookConsumerWidget {
           ],
         ),
       );
+    }
+
+    Future<void> copyLastWeekToMonth() async {
+      if (targetId == null) return;
+      final srcMonday = previousWeekMonday(todayIso);
+      final ok = await confirm(
+        context,
+        'Copy the week starting $srcMonday onto every matching weekday in ${monthNames[month - 1]} $year as hidden drafts? Portions and page numbers are cleared.',
+        title: 'Copy Week to Month',
+        confirmLabel: 'Copy',
+      );
+      if (!ok) return;
+      copying.value = true;
+      try {
+        final count = await supabase.rpc('copy_work_done_week_to_month', params: {
+          'p_scope_type': scope.value,
+          'p_batch_id': scope.value == 'batch' ? targetId : null,
+          'p_student_id': scope.value == 'student' ? targetId : null,
+          'p_source_week_start': srcMonday,
+          'p_target_month': monthStart,
+        });
+        toast.success('Copied ${count ?? 0} weekday-aligned entries as hidden drafts');
+        await fetchEntries();
+      } catch (e) {
+        toast.error('Copy failed', errorMessage(e, ''));
+      } finally {
+        if (context.mounted) copying.value = false;
+      }
     }
 
     Future<void> copyPrevMonth() async {
@@ -317,6 +421,15 @@ class WorkDoneWorkspace extends HookConsumerWidget {
               disabled: targetId == null,
               icon: Icon(LucideIcons.plus, size: 16, color: c.primaryForeground),
               onPressed: () => openEntrySheet(date: todayIso),
+            ),
+            AppButton(
+              title: 'Copy Week → Month',
+              size: ButtonSize.sm,
+              variant: ButtonVariant.outline,
+              loading: copying.value,
+              disabled: targetId == null,
+              icon: Icon(LucideIcons.copy, size: 15, color: c.foreground),
+              onPressed: copyLastWeekToMonth,
             ),
             AppButton(
               title: 'Copy Prev. Month',
@@ -650,6 +763,7 @@ class _WorkDoneRowCard extends ConsumerWidget {
                 ],
               ),
             if ((entry.notes ?? '').isNotEmpty) AppText('Note: ${entry.notes}', variant: TextVariant.small, tone: TextTone.muted),
+            if (entry.updatedAt.isNotEmpty) AppText('Updated ${entry.updatedAt.length >= 16 ? entry.updatedAt.substring(0, 16).replaceFirst('T', ' ') : entry.updatedAt}', variant: TextVariant.small, tone: TextTone.muted),
             Row(
               mainAxisAlignment: MainAxisAlignment.end,
               spacing: Spacing.xs,

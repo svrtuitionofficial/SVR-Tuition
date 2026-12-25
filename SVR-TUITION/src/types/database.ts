@@ -1139,6 +1139,7 @@ export type Database = {
           scope_type: 'batch' | 'student'
           batch_id: string | null
           student_id: string | null
+          chapter_id: string | null
           entry_date: string
           start_time: string | null
           end_time: string | null
@@ -1167,6 +1168,7 @@ export type Database = {
           scope_type: 'batch' | 'student'
           batch_id?: string | null
           student_id?: string | null
+          chapter_id?: string | null
           entry_date: string
           start_time?: string | null
           end_time?: string | null
@@ -1195,6 +1197,7 @@ export type Database = {
           scope_type?: 'batch' | 'student'
           batch_id?: string | null
           student_id?: string | null
+          chapter_id?: string | null
           entry_date?: string
           start_time?: string | null
           end_time?: string | null

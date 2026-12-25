@@ -469,6 +469,7 @@ export default function AdminLinkingPage() {
                 </CardContent>
               </Card>
 
+              {(d.parents.length > 0 || d.parentLinks.length > 0) && (
               <Card>
                 <CardHeader>
                   <CardTitle className="flex items-center gap-2 text-lg">
@@ -497,6 +498,7 @@ export default function AdminLinkingPage() {
                   </Button>
                 </CardContent>
               </Card>
+              )}
             </div>
           ) : (
             <Card className="border-blue-200/70 bg-blue-50/70 dark:border-blue-900/40 dark:bg-blue-950/20">
@@ -539,6 +541,7 @@ export default function AdminLinkingPage() {
               </CardContent>
             </Card>
 
+            {(d.parents.length > 0 || d.parentLinks.length > 0) && (
             <Card>
               <CardHeader>
                 <CardTitle className="text-base">Parent Audit Records ({filteredParentLinks.length})</CardTitle>
@@ -551,6 +554,7 @@ export default function AdminLinkingPage() {
                 <ShowMore remaining={parentRows.remaining} pageSize={parentRows.pageSize} onTap={parentRows.showMore} />
               </CardContent>
             </Card>
+            )}
           </div>
         </>
       ) : null}

@@ -3,15 +3,18 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 import {
+  Bell,
   BookOpen,
   CalendarDays,
   ChevronLeft,
   ChevronRight,
   Copy,
+  Download,
   Edit2,
   Eye,
   EyeOff,
   List,
+  MessageCircle,
   Plus,
   RefreshCw,
   Trash2,
@@ -28,13 +31,17 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { downloadCSV } from '@/lib/csv-export'
 import { getTodayIST } from '@/lib/date-utils'
 import { toast } from 'sonner'
 import type { WorkDoneEntry, WorkDoneEntryInsert } from '@/types/database'
 import {
+  buildSharedWorkDoneCsvRows,
   countVisibleFields,
   expandBulkDates,
   formatWorkDoneTimeRange,
+  formatWorkDoneWhatsAppMessage,
+  previousWeekMonday,
   TOTAL_PRIVACY_FIELDS,
   type WorkDoneBulkMode,
   type WorkDoneDraft,
@@ -110,6 +117,8 @@ export function WorkDoneWorkspace({
   const [loading, setLoading] = useState(true)
   const [togglingId, setTogglingId] = useState<string | null>(null)
   const [copying, setCopying] = useState(false)
+  const [notifying, setNotifying] = useState(false)
+  const [absentees, setAbsentees] = useState<string[]>([])
 
   // Dialog states
   const [entryDialogOpen, setEntryDialogOpen] = useState(false)
@@ -246,12 +255,13 @@ export function WorkDoneWorkspace({
 
   const handleSave = async (
     draft: WorkDoneDraft,
-    options: { bulkMode: WorkDoneBulkMode; selectedWeekdays: number[]; existingId?: string }
+    options: { bulkMode: WorkDoneBulkMode; selectedWeekdays: number[]; existingId?: string; chapterId?: string | null }
   ) => {
     const baseRow = {
       scope_type: draft.scope_type,
       batch_id: draft.scope_type === 'batch' ? draft.batch_id : null,
       student_id: draft.scope_type === 'student' ? draft.student_id : null,
+      chapter_id: draft.scope_type === 'batch' ? options.chapterId ?? null : null,
       start_time: draft.start_time.trim() || null,
       end_time: draft.end_time.trim() || null,
       subject: draft.subject.trim(),
@@ -386,6 +396,125 @@ export function WorkDoneWorkspace({
     }
   }
 
+  const handleCopyLastWeekToMonth = async () => {
+    if (!activeTargetId) return
+    const srcMonday = previousWeekMonday(todayIso)
+    const toLabel = `${MONTH_NAMES[monthCursor.month0]} ${monthCursor.year}`
+    if (
+      !window.confirm(
+        `Copy the week starting ${srcMonday} onto every matching weekday in ${toLabel} as hidden drafts? Portions and page numbers will be cleared.`
+      )
+    ) {
+      return
+    }
+    setCopying(true)
+    try {
+      const { data, error } = await supabase.rpc('copy_work_done_week_to_month', {
+        p_scope_type: scope,
+        p_batch_id: scope === 'batch' ? activeTargetId : null,
+        p_student_id: scope === 'student' ? activeTargetId : null,
+        p_source_week_start: srcMonday,
+        p_target_month: monthStart,
+      })
+      if (error) throw error
+      toast.success(`Copied ${data ?? 0} weekday-aligned entr${Number(data) === 1 ? 'y' : 'ies'} as hidden drafts`)
+      await fetchEntries()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to copy last week')
+    } finally {
+      setCopying(false)
+    }
+  }
+
+  const handleExportSharedCsv = () => {
+    const rows = buildSharedWorkDoneCsvRows(entries, activeScopeLabel)
+    if (rows.length === 0) {
+      toast.info('No shared entries to export this month')
+      return
+    }
+    const headers = Object.keys(rows[0])
+    const csvEscape = (v: string) => (/[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v)
+    const csv = [
+      headers.join(','),
+      ...rows.map((r) => headers.map((h) => csvEscape(r[h] ?? '')).join(',')),
+    ].join('\n')
+    downloadCSV(csv, `work-done-${monthValue}.csv`)
+    toast.success(`Exported ${rows.length} shared entries`)
+  }
+
+  const handleCopyWhatsApp = async (items: WorkDoneEntry[], dateLabel: string) => {
+    const text = formatWorkDoneWhatsAppMessage(items, activeScopeLabel, dateLabel)
+    if (!text) {
+      toast.info('Share at least one entry first before copying for WhatsApp')
+      return
+    }
+    try {
+      await navigator.clipboard.writeText(text)
+      toast.success('Copied student-safe summary for WhatsApp')
+    } catch {
+      toast.error('Could not copy to clipboard')
+    }
+  }
+
+  const handleNotifyShared = async (dateLabel: string) => {
+    if (!activeTargetId) return
+    const sharedCountForDay = dayPanelEntries.filter((e) => e.show_to_student).length
+    if (sharedCountForDay === 0) {
+      toast.info('Share at least one entry before notifying')
+      return
+    }
+    setNotifying(true)
+    try {
+      const res = await fetch('/api/notifications/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: `Work Done Updated (${dateLabel})`,
+          message: `${sharedCountForDay} class update${sharedCountForDay === 1 ? '' : 's'} shared for ${activeScopeLabel}.`,
+          type: 'class',
+          link: '/student/work-done',
+          recipients: scope === 'batch' ? [`batch:${activeTargetId}`] : [activeTargetId],
+        }),
+      })
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}))
+        throw new Error(body.error || 'Could not send notification')
+      }
+      toast.success('Notification sent to student/parent account')
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Notification failed')
+    } finally {
+      setNotifying(false)
+    }
+  }
+
+  useEffect(() => {
+    if (!dayPanelDate || scope !== 'batch' || !selectedBatchId) {
+      setAbsentees([])
+      return
+    }
+    let alive = true
+    void (async () => {
+      const { data } = await supabase
+        .from('attendance')
+        .select('student_id, profiles:student_id(full_name, email)')
+        .eq('batch_id', selectedBatchId)
+        .eq('date', dayPanelDate)
+        .eq('status', 'absent')
+      if (!alive) return
+      const names = (data || [])
+        .map((row: { profiles: unknown }) => {
+          const p = (Array.isArray(row.profiles) ? row.profiles[0] : row.profiles) as { full_name?: string | null; email?: string } | null
+          return p?.full_name || p?.email || null
+        })
+        .filter((n: string | null): n is string => Boolean(n))
+      setAbsentees(names)
+    })()
+    return () => {
+      alive = false
+    }
+  }, [supabase, dayPanelDate, scope, selectedBatchId])
+
   const activeScopeLabel = useMemo(() => {
     if (scope === 'batch') {
       return batches.find((b) => b.id === selectedBatchId)?.name ?? 'No batch selected'
@@ -429,12 +558,32 @@ export function WorkDoneWorkspace({
             <Button
               variant="outline"
               size="sm"
+              onClick={() => void handleCopyLastWeekToMonth()}
+              disabled={!activeTargetId || copying}
+              className="gap-1.5"
+            >
+              <Copy className="h-3.5 w-3.5" />
+              Copy Week → Month
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
               onClick={() => void handleCopyPreviousMonth()}
               disabled={!activeTargetId || copying}
               className="gap-1.5"
             >
               <Copy className="h-3.5 w-3.5" />
               {copying ? 'Copying...' : 'Copy Prev. Month'}
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleExportSharedCsv}
+              disabled={entries.length === 0}
+              className="gap-1.5"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Export CSV
             </Button>
           </div>
         </div>
@@ -802,6 +951,37 @@ export function WorkDoneWorkspace({
             </DialogTitle>
           </DialogHeader>
           <div className="space-y-2.5 pt-2">
+            {dayPanelEntries.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-8 gap-1.5 text-xs"
+                  onClick={() => void handleCopyWhatsApp(dayPanelEntries, dayPanelDate || '')}
+                >
+                  <MessageCircle className="h-3.5 w-3.5 text-emerald-600" />
+                  Copy for WhatsApp
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={notifying}
+                  className="h-8 gap-1.5 text-xs"
+                  onClick={() => void handleNotifyShared(dayPanelDate || '')}
+                >
+                  <Bell className="h-3.5 w-3.5 text-sky-600" />
+                  {notifying ? 'Sending...' : 'Notify Shared'}
+                </Button>
+              </div>
+            )}
+            {absentees.length > 0 && (
+              <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
+                <span className="font-semibold">Absent on this day ({absentees.length}): </span>
+                {absentees.join(', ')}
+              </div>
+            )}
             {dayPanelEntries.length === 0 ? (
               <p className="py-6 text-center text-sm text-muted-foreground">No sessions on this day.</p>
             ) : (
@@ -897,6 +1077,9 @@ function EntryRowCard({
           {entry.notes && (
             <p className="text-[11px] italic text-muted-foreground mt-1">Note: {entry.notes}</p>
           )}
+          <p className="text-[10px] text-muted-foreground/80 mt-1">
+            Updated {new Date(entry.updated_at).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}
+          </p>
         </div>
         <div className="flex items-center gap-1 shrink-0">
           <Switch

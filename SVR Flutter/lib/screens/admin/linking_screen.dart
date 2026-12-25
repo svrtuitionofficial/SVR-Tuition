@@ -717,21 +717,22 @@ class AdminLinkingScreen extends HookConsumerWidget {
                     CheckRow(compact: true, checked: isPrimaryTutor.value, onToggle: () => isPrimaryTutor.value = !isPrimaryTutor.value, title: 'Set as primary tutor for this batch'),
                     AppButton(title: 'Apply Tutor Link Repair', onPressed: addTutorLink, loading: submitting.value),
                   ]),
-                  repairCard('Repair Parent-Student Link', [
-                    AppSelect<String>(
-                      label: 'Parent',
-                      placeholder: parentOpts.isEmpty ? 'No parent profiles found' : 'Select parent',
-                      value: sel(parent.value),
-                      onChanged: (v) => parent.value = v,
-                      options: parentOpts,
-                      searchable: true,
-                      disabled: !d.parentLinkingAvailable,
-                    ),
-                    AppSelect<String>(label: 'Student', value: sel(parentStudent.value), onChanged: (v) => parentStudent.value = v, options: studentOpts, searchable: true),
-                    AppInput(placeholder: 'Relationship (parent, guardian...)', value: relationship.value, onChanged: (v) => relationship.value = v),
-                    CheckRow(compact: true, checked: isPrimaryParent.value, onToggle: () => isPrimaryParent.value = !isPrimaryParent.value, title: 'Set as primary guardian'),
-                    AppButton(title: 'Apply Parent Link Repair', onPressed: addParentLink, loading: submitting.value, disabled: !d.parentLinkingAvailable),
-                  ]),
+                  if (d.parents.isNotEmpty || d.parentLinks.isNotEmpty)
+                    repairCard('Repair Parent-Student Link', [
+                      AppSelect<String>(
+                        label: 'Parent',
+                        placeholder: parentOpts.isEmpty ? 'No parent profiles found' : 'Select parent',
+                        value: sel(parent.value),
+                        onChanged: (v) => parent.value = v,
+                        options: parentOpts,
+                        searchable: true,
+                        disabled: !d.parentLinkingAvailable,
+                      ),
+                      AppSelect<String>(label: 'Student', value: sel(parentStudent.value), onChanged: (v) => parentStudent.value = v, options: studentOpts, searchable: true),
+                      AppInput(placeholder: 'Relationship (parent, guardian...)', value: relationship.value, onChanged: (v) => relationship.value = v),
+                      CheckRow(compact: true, checked: isPrimaryParent.value, onToggle: () => isPrimaryParent.value = !isPrimaryParent.value, title: 'Set as primary guardian'),
+                      AppButton(title: 'Apply Parent Link Repair', onPressed: addParentLink, loading: submitting.value, disabled: !d.parentLinkingAvailable),
+                    ]),
                 ])
               else
                 AppCard(
@@ -767,12 +768,13 @@ class AdminLinkingScreen extends HookConsumerWidget {
                   'No tutor links',
                   tutorRows,
                 ),
-                recordsCard(
-                  'Parent Audit Records (${filteredParentLinks.length})',
-                  [for (final l in parentRows.visible) auditRow(l.id, _profileLabel(maps.parent[l.parentId]), '${_profileLabel(maps.student[l.studentId])} · ${l.relationship}${l.isPrimary ? ' - Primary' : ''}', null, () => removeParentLink(l.id))],
-                  'No parent links',
-                  parentRows,
-                ),
+                if (d.parents.isNotEmpty || d.parentLinks.isNotEmpty)
+                  recordsCard(
+                    'Parent Audit Records (${filteredParentLinks.length})',
+                    [for (final l in parentRows.visible) auditRow(l.id, _profileLabel(maps.parent[l.parentId]), '${_profileLabel(maps.student[l.studentId])} · ${l.relationship}${l.isPrimary ? ' - Primary' : ''}', null, () => removeParentLink(l.id))],
+                    'No parent links',
+                    parentRows,
+                  ),
               ]),
             ],
           ],

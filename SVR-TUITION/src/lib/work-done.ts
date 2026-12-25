@@ -250,3 +250,87 @@ export function buildSharedWorkDoneEvents(entries: readonly SharedWorkDoneEntry[
     })
     .sort((a, b) => new Date(a.start).getTime() - new Date(b.start).getTime())
 }
+
+/** Input shape compatible with full staff WorkDoneEntry rows (privacy flags strictly respected). */
+export interface ExportableWorkDoneEntry extends WorkDonePrivacyFlags {
+  entry_date: string
+  start_time: string | null
+  end_time: string | null
+  subject: string
+  topic: string | null
+  portions_completed: string | null
+  pages_completed: string | null
+  notes: string | null
+  tutor_name_snapshot?: string | null
+}
+
+/** Storage key for remembering a tutor's default privacy preset per batch/scope. */
+export function privacyPresetStorageKey(scope: WorkDoneScope, targetId: string | null): string {
+  return `svr:work-done-privacy:${scope}:${targetId || 'default'}`
+}
+
+/**
+ * Formats a WhatsApp-ready summary containing ONLY student-visible entries and checked fields.
+ * Private drafts (`show_to_student = false`) and unchecked fields are strictly omitted.
+ */
+export function formatWorkDoneWhatsAppMessage(
+  entries: readonly ExportableWorkDoneEntry[],
+  scopeLabel: string,
+  dateOrMonthLabel: string
+): string {
+  const shared = entries.filter((e) => e.show_to_student)
+  if (shared.length === 0) return ''
+
+  const lines: string[] = [
+    `*SVR Tuition — Work Done*`,
+    `${scopeLabel} • ${dateOrMonthLabel}`,
+    '',
+  ]
+
+  for (const e of shared) {
+    const parts: string[] = []
+    if (e.show_subject && e.subject.trim()) parts.push(`*${e.subject.trim()}*`)
+    if (e.show_timing) {
+      const t = formatWorkDoneTimeRange(e.start_time, e.end_time)
+      if (t) parts.push(`(${t})`)
+    }
+    const header = parts.join(' ') || 'Class Update'
+    lines.push(`• ${header}`)
+    if (e.show_topic && e.topic?.trim()) lines.push(`  Topic: ${e.topic.trim()}`)
+    if (e.show_portions && e.portions_completed?.trim()) lines.push(`  Portions: ${e.portions_completed.trim()}`)
+    if (e.show_pages && e.pages_completed?.trim()) lines.push(`  Pages: ${e.pages_completed.trim()}`)
+    if (e.show_tutor && e.tutor_name_snapshot?.trim()) lines.push(`  Tutor: ${e.tutor_name_snapshot.trim()}`)
+    if (e.show_notes && e.notes?.trim()) lines.push(`  Note: ${e.notes.trim()}`)
+  }
+
+  return lines.join('\n')
+}
+
+/** Builds CSV rows for a monthly export containing ONLY student-visible fields. */
+export function buildSharedWorkDoneCsvRows(
+  entries: readonly ExportableWorkDoneEntry[],
+  scopeLabel: string
+): Record<string, string>[] {
+  return entries
+    .filter((e) => e.show_to_student)
+    .map((e) => ({
+      Date: e.entry_date,
+      BatchOrStudent: scopeLabel,
+      Subject: e.show_subject ? e.subject : '',
+      Timing: e.show_timing ? formatWorkDoneTimeRange(e.start_time, e.end_time) : '',
+      Topic: e.show_topic ? e.topic ?? '' : '',
+      Portions: e.show_portions ? e.portions_completed ?? '' : '',
+      Pages: e.show_pages ? e.pages_completed ?? '' : '',
+      Tutor: e.show_tutor ? e.tutor_name_snapshot ?? '' : '',
+      Notes: e.show_notes ? e.notes ?? '' : '',
+    }))
+}
+
+/** Returns YYYY-MM-DD for the Monday of the week preceding `anchorDate`. */
+export function previousWeekMonday(anchorDate: string): string {
+  const base = new Date(`${anchorDate}T12:00:00Z`)
+  const dow = base.getUTCDay() // 0 = Sun, 1 = Mon ...
+  const diffToCurrentMonday = dow === 0 ? -6 : 1 - dow
+  base.setUTCDate(base.getUTCDate() + diffToCurrentMonday - 7)
+  return base.toISOString().slice(0, 10)
+}

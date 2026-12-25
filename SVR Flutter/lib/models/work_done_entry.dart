@@ -8,6 +8,7 @@ class WorkDoneEntry {
   final String scopeType; // 'batch' | 'student'
   final String? batchId;
   final String? studentId;
+  final String? chapterId;
   final String entryDate; // YYYY-MM-DD
   final String? startTime; // HH:MM
   final String? endTime; // HH:MM
@@ -36,6 +37,7 @@ class WorkDoneEntry {
     required this.scopeType,
     this.batchId,
     this.studentId,
+    this.chapterId,
     required this.entryDate,
     this.startTime,
     this.endTime,
@@ -65,6 +67,7 @@ class WorkDoneEntry {
         scopeType: _strOr(j['scope_type'], 'batch'),
         batchId: _asStr(j['batch_id']),
         studentId: _asStr(j['student_id']),
+        chapterId: _asStr(j['chapter_id']),
         entryDate: _strOr(j['entry_date'], ''),
         startTime: _asStr(j['start_time']),
         endTime: _asStr(j['end_time']),
@@ -94,6 +97,7 @@ class WorkDoneEntry {
         'scope_type': scopeType,
         'batch_id': batchId,
         'student_id': studentId,
+        'chapter_id': chapterId,
         'entry_date': entryDate,
         'start_time': startTime,
         'end_time': endTime,
@@ -133,6 +137,7 @@ class WorkDoneEntry {
         scopeType: scopeType,
         batchId: batchId,
         studentId: studentId,
+        chapterId: chapterId,
         entryDate: entryDate,
         startTime: startTime,
         endTime: endTime,

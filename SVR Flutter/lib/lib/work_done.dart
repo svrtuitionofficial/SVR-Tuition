@@ -250,3 +250,38 @@ List<CalendarEventItem> buildSharedWorkDoneEvents(List<SharedWorkDoneEntry> entr
   events.sort((a, b) => (DateTime.tryParse(a.start)?.millisecondsSinceEpoch ?? 0).compareTo(DateTime.tryParse(b.start)?.millisecondsSinceEpoch ?? 0));
   return events;
 }
+
+/// Storage key for remembering a tutor's preferred privacy preset per scope.
+String privacyPresetStorageKey(String scope, String? targetId) => 'work-done-privacy:$scope:${targetId ?? 'default'}';
+
+/// Formats a WhatsApp-ready summary containing ONLY student-visible entries and checked fields.
+String formatWorkDoneWhatsAppMessage(List<WorkDoneEntry> entries, String scopeLabel, String dateOrMonthLabel) {
+  final shared = entries.where((e) => e.showToStudent).toList();
+  if (shared.isEmpty) return '';
+
+  final lines = <String>['*SVR Tuition — Work Done*', '$scopeLabel • $dateOrMonthLabel', ''];
+  for (final e in shared) {
+    final parts = <String>[];
+    if (e.showSubject && e.subject.trim().isNotEmpty) parts.add('*${e.subject.trim()}*');
+    if (e.showTiming) {
+      final t = formatWorkDoneTimeRange(e.startTime, e.endTime);
+      if (t.isNotEmpty) parts.add('($t)');
+    }
+    lines.add('• ${parts.isEmpty ? 'Class Update' : parts.join(' ')}');
+    if (e.showTopic && (e.topic?.trim() ?? '').isNotEmpty) lines.add('  Topic: ${e.topic!.trim()}');
+    if (e.showPortions && (e.portionsCompleted?.trim() ?? '').isNotEmpty) lines.add('  Portions: ${e.portionsCompleted!.trim()}');
+    if (e.showPages && (e.pagesCompleted?.trim() ?? '').isNotEmpty) lines.add('  Pages: ${e.pagesCompleted!.trim()}');
+    if (e.showTutor && (e.tutorNameSnapshot?.trim() ?? '').isNotEmpty) lines.add('  Tutor: ${e.tutorNameSnapshot!.trim()}');
+    if (e.showNotes && (e.notes?.trim() ?? '').isNotEmpty) lines.add('  Note: ${e.notes!.trim()}');
+  }
+  return lines.join('\n');
+}
+
+/// Returns YYYY-MM-DD for the Monday of the week preceding [anchorDate].
+String previousWeekMonday(String anchorDate) {
+  final base = DateTime.parse('${anchorDate}T12:00:00Z');
+  final dow = base.weekday % 7; // Sun = 0, Mon = 1 ...
+  final diffToCurrentMonday = dow == 0 ? -6 : 1 - dow;
+  final target = base.add(Duration(days: diffToCurrentMonday - 7));
+  return target.toIso8601String().substring(0, 10);
+}

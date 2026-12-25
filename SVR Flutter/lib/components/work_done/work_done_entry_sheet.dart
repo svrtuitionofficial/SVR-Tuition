@@ -3,6 +3,8 @@ import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import '../../core/storage.dart';
+import '../../core/supabase.dart';
 import '../../lib/confirm.dart';
 import '../../lib/work_done.dart';
 import '../../models/work_done_entry.dart';
@@ -95,9 +97,49 @@ class WorkDoneEntrySheet extends HookConsumerWidget {
     final pagesCtrl = useTextEditingController(text: existing?.pagesCompleted ?? '');
     final notesCtrl = useTextEditingController(text: existing?.notes ?? '');
     final tutorId = useState<String?>(existing?.tutorId ?? (currentUserId.isEmpty ? null : currentUserId));
-    final privacy = useState<WorkDonePrivacyFlags>(
-      existing != null ? WorkDonePrivacyFlags.fromEntry(existing) : defaultWorkDonePrivacy,
-    );
+    final initialPrivacy = useMemoized(() {
+      if (existing != null) return WorkDonePrivacyFlags.fromEntry(existing);
+      final target = initialScope == 'batch' ? initialBatchId : initialStudentId;
+      final saved = Storage.getJSONSync<Map<String, dynamic>>(privacyPresetStorageKey(initialScope, target), const {});
+      if (saved.isEmpty) return defaultWorkDonePrivacy;
+      return WorkDonePrivacyFlags(
+        showToStudent: false,
+        showSubject: saved['show_subject'] is bool ? saved['show_subject'] as bool : defaultWorkDonePrivacy.showSubject,
+        showTiming: saved['show_timing'] is bool ? saved['show_timing'] as bool : defaultWorkDonePrivacy.showTiming,
+        showTopic: saved['show_topic'] is bool ? saved['show_topic'] as bool : defaultWorkDonePrivacy.showTopic,
+        showPortions: saved['show_portions'] is bool ? saved['show_portions'] as bool : defaultWorkDonePrivacy.showPortions,
+        showPages: saved['show_pages'] is bool ? saved['show_pages'] as bool : defaultWorkDonePrivacy.showPages,
+        showTutor: saved['show_tutor'] is bool ? saved['show_tutor'] as bool : defaultWorkDonePrivacy.showTutor,
+        showNotes: saved['show_notes'] is bool ? saved['show_notes'] as bool : defaultWorkDonePrivacy.showNotes,
+      );
+    }, [existing?.id, initialScope, initialBatchId, initialStudentId]);
+    final privacy = useState<WorkDonePrivacyFlags>(initialPrivacy);
+    final chapters = useState<List<({String id, String title})>>(const []);
+    final chapterId = useState<String?>(existing?.chapterId);
+
+    useEffect(() {
+      if (scope.value != 'batch' || batchId.value == null || batchId.value!.isEmpty) {
+        chapters.value = const [];
+        return null;
+      }
+      var alive = true;
+      supabase
+          .from('syllabus_chapters')
+          .select('id, title')
+          .eq('batch_id', batchId.value!)
+          .order('sort', ascending: true)
+          .then((rows) {
+        if (!alive || !context.mounted) return;
+        chapters.value = [
+          for (final r in rows)
+            if (r['id'] is String && r['title'] is String)
+              (id: r['id'] as String, title: r['title'] as String),
+        ];
+      }).catchError((_) {
+        if (alive && context.mounted) chapters.value = const [];
+      });
+      return () => alive = false;
+    }, [scope.value, batchId.value]);
 
     final bulkMode = useState(WorkDoneBulkMode.single);
     final anchorDow = useMemoized(() => (DateTime.tryParse(initialDate)?.weekday ?? 1) % 7, [initialDate]);
@@ -165,6 +207,22 @@ class WorkDoneEntrySheet extends HookConsumerWidget {
 
       saving.value = true;
       try {
+        // Remember field-level privacy preferences for future entries in this scope.
+        final presetKey = privacyPresetStorageKey(scope.value, scope.value == 'batch' ? batchId.value : studentId.value);
+        await Storage.setJSON(presetKey, {
+          'show_subject': privacy.value.showSubject,
+          'show_timing': privacy.value.showTiming,
+          'show_topic': privacy.value.showTopic,
+          'show_portions': privacy.value.showPortions,
+          'show_pages': privacy.value.showPages,
+          'show_tutor': privacy.value.showTutor,
+          'show_notes': privacy.value.showNotes,
+        });
+        final linkedChapterTitle = chapterId.value == null
+            ? null
+            : chapters.value.where((ch) => ch.id == chapterId.value).firstOrNull?.title;
+        final resolvedTopic = topicCtrl.text.trim().isNotEmpty ? topicCtrl.text.trim() : linkedChapterTitle;
+
         await onSave(WorkDoneSaveResult(
           existingId: existing?.id,
           bulkMode: existing == null ? bulkMode.value : WorkDoneBulkMode.single,
@@ -173,11 +231,12 @@ class WorkDoneEntrySheet extends HookConsumerWidget {
             'scope_type': scope.value,
             'batch_id': scope.value == 'batch' ? batchId.value : null,
             'student_id': scope.value == 'student' ? studentId.value : null,
+            'chapter_id': scope.value == 'batch' ? chapterId.value : null,
             'entry_date': entryDate.value,
             'start_time': startTime.value.trim().isEmpty ? null : startTime.value.trim(),
             'end_time': endTime.value.trim().isEmpty ? null : endTime.value.trim(),
             'subject': subjectCtrl.text.trim(),
-            'topic': topicCtrl.text.trim().isEmpty ? null : topicCtrl.text.trim(),
+            'topic': (resolvedTopic == null || resolvedTopic.isEmpty) ? null : resolvedTopic,
             'portions_completed': portionsCtrl.text.trim().isEmpty ? null : portionsCtrl.text.trim(),
             'pages_completed': pagesCtrl.text.trim().isEmpty ? null : pagesCtrl.text.trim(),
             'notes': notesCtrl.text.trim().isEmpty ? null : notesCtrl.text.trim(),
@@ -245,7 +304,10 @@ class WorkDoneEntrySheet extends HookConsumerWidget {
                 for (final b in batches) SelectOption(value: b.id, label: '${b.name} (${b.subject})'),
               ],
               onChanged: (v) {
-                if (existing == null) batchId.value = v;
+                if (existing == null) {
+                  batchId.value = v;
+                  chapterId.value = null;
+                }
               },
             )
           else
@@ -311,6 +373,24 @@ class WorkDoneEntrySheet extends HookConsumerWidget {
                 ),
             ],
           ),
+          if (scope.value == 'batch' && chapters.value.isNotEmpty)
+            AppSelect<String>(
+              label: 'Link Syllabus Chapter (Optional)',
+              value: chapterId.value ?? '',
+              placeholder: 'None',
+              options: [
+                const SelectOption(value: '', label: 'None'),
+                for (final ch in chapters.value) SelectOption(value: ch.id, label: ch.title),
+              ],
+              onChanged: (v) {
+                final next = v.isEmpty ? null : v;
+                chapterId.value = next;
+                if (next != null && topicCtrl.text.trim().isEmpty) {
+                  final ch = chapters.value.where((x) => x.id == next).firstOrNull;
+                  if (ch != null) topicCtrl.text = ch.title;
+                }
+              },
+            ),
           AppInput(
             label: 'Topic / Chapter',
             controller: topicCtrl,

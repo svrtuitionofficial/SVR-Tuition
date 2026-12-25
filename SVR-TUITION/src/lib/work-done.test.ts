@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import {
+  buildSharedWorkDoneCsvRows,
   buildSharedWorkDoneEvents,
   buildSharedWorkDonePreview,
   countVisibleFields,
   DEFAULT_WORK_DONE_PRIVACY,
   expandBulkDates,
   formatWorkDoneSummary,
+  formatWorkDoneWhatsAppMessage,
   hasAnyVisibleField,
+  previousWeekMonday,
   validateWorkDoneDraft,
   type WorkDoneDraft,
 } from './work-done'
@@ -121,5 +124,49 @@ describe('work-done helpers', () => {
     expect(events[0].description).toBe('Class 8 • Pages: 45-52')
     expect(events[0].description).not.toContain('null')
     expect(events[0].category).toBe('Work Done')
+  })
+
+  it('WhatsApp message and CSV strictly redact hidden entries and unchecked fields', () => {
+    const entries = [
+      baseDraft({
+        show_to_student: false,
+        subject: 'Secret Draft',
+      }),
+      baseDraft({
+        show_to_student: true,
+        subject: 'Science',
+        topic: 'Optics',
+        portions_completed: 'Ch 4',
+        pages_completed: '45-52',
+        notes: 'Private internal note',
+        show_subject: true,
+        show_timing: true,
+        show_topic: false,
+        show_portions: false,
+        show_pages: true,
+        show_tutor: false,
+        show_notes: false,
+      }),
+    ]
+    const msg = formatWorkDoneWhatsAppMessage(entries, 'Class 8', '2026-04-10')
+    expect(msg).toContain('*Science*')
+    expect(msg).toContain('Pages: 45-52')
+    expect(msg).not.toContain('Secret Draft')
+    expect(msg).not.toContain('Optics')
+    expect(msg).not.toContain('Private internal note')
+
+    const rows = buildSharedWorkDoneCsvRows(entries, 'Class 8')
+    expect(rows).toHaveLength(1)
+    expect(rows[0].Subject).toBe('Science')
+    expect(rows[0].Topic).toBe('')
+    expect(rows[0].Notes).toBe('')
+    expect(rows[0].Pages).toBe('45-52')
+  })
+
+  it('computes previous week Monday cleanly including Sunday anchors', () => {
+    // Wed 2026-04-15 -> prev week Monday is 2026-04-06
+    expect(previousWeekMonday('2026-04-15')).toBe('2026-04-06')
+    // Sun 2026-04-12 -> prev week Monday is 2026-03-30
+    expect(previousWeekMonday('2026-04-12')).toBe('2026-03-30')
   })
 })

@@ -20,10 +20,12 @@ import {
   Users,
 } from 'lucide-react'
 import { toast } from 'sonner'
+import { createClient } from '@/lib/supabase/client'
 import type { WorkDoneEntry } from '@/types/database'
 import {
   COMMON_SUBJECTS,
   DEFAULT_WORK_DONE_PRIVACY,
+  privacyPresetStorageKey,
   validateWorkDoneDraft,
   type WorkDoneBulkMode,
   type WorkDoneDraft,
@@ -74,6 +76,7 @@ interface WorkDoneEntryDialogProps {
       bulkMode: WorkDoneBulkMode
       selectedWeekdays: number[]
       existingId?: string
+      chapterId?: string | null
     }
   ) => Promise<void>
   onDelete?: (id: string) => Promise<void>
@@ -148,6 +151,17 @@ export function WorkDoneEntryDialog({
     } else {
       const dow = new Date(`${initialDate}T12:00:00Z`).getUTCDay()
       setSelectedWeekdays([dow])
+      let savedPrivacy: WorkDonePrivacyFlags = DEFAULT_WORK_DONE_PRIVACY
+      try {
+        const key = privacyPresetStorageKey(initialScope, initialScope === 'batch' ? initialBatchId : initialStudentId)
+        const raw = window.localStorage.getItem(key)
+        if (raw) {
+          const parsed = JSON.parse(raw) as Partial<WorkDonePrivacyFlags>
+          savedPrivacy = { ...DEFAULT_WORK_DONE_PRIVACY, ...parsed, show_to_student: false }
+        }
+      } catch {
+        /* ignore storage errors */
+      }
       setDraft({
         scope_type: initialScope,
         batch_id: initialBatchId ?? batches[0]?.id ?? null,
@@ -161,10 +175,37 @@ export function WorkDoneEntryDialog({
         pages_completed: '',
         notes: '',
         tutor_id: currentUserId || null,
-        ...DEFAULT_WORK_DONE_PRIVACY,
+        ...savedPrivacy,
       })
     }
   }, [isOpen, existingEntry, initialDate, initialScope, initialBatchId, initialStudentId, currentUserId, batches, students])
+
+  // Load syllabus chapters for optional tagging when batch scope is active
+  const [chapters, setChapters] = useState<{ id: string; title: string }[]>([])
+  const [chapterId, setChapterId] = useState<string>('')
+  useEffect(() => {
+    if (!isOpen) return
+    setChapterId(existingEntry?.chapter_id ?? '')
+  }, [isOpen, existingEntry])
+  useEffect(() => {
+    if (!isOpen || draft.scope_type !== 'batch' || !draft.batch_id) {
+      setChapters([])
+      return
+    }
+    let alive = true
+    const sb = createClient()
+    void sb
+      .from('syllabus_chapters')
+      .select('id, title')
+      .eq('batch_id', draft.batch_id)
+      .order('sort', { ascending: true })
+      .then(({ data }: { data: { id: string; title: string }[] | null }) => {
+        if (alive) setChapters(data || [])
+      })
+    return () => {
+      alive = false
+    }
+  }, [isOpen, draft.scope_type, draft.batch_id])
 
   const filteredStudents = useMemo(() => {
     const term = studentQuery.trim().toLowerCase()
@@ -222,11 +263,36 @@ export function WorkDoneEntryDialog({
 
     setSaving(true)
     try {
-      await onSave(draft, {
-        bulkMode: existingEntry ? 'single' : bulkMode,
-        selectedWeekdays,
-        existingId: existingEntry?.id,
-      })
+      // Remember the tutor's field-level privacy preferences for future entries in this scope
+      try {
+        const key = privacyPresetStorageKey(draft.scope_type, draft.scope_type === 'batch' ? draft.batch_id : draft.student_id)
+        window.localStorage.setItem(
+          key,
+          JSON.stringify({
+            show_subject: draft.show_subject,
+            show_timing: draft.show_timing,
+            show_topic: draft.show_topic,
+            show_portions: draft.show_portions,
+            show_pages: draft.show_pages,
+            show_tutor: draft.show_tutor,
+            show_notes: draft.show_notes,
+          })
+        )
+      } catch {
+        /* ignore storage errors */
+      }
+      await onSave(
+        {
+          ...draft,
+          topic: draft.topic || (chapterId ? chapters.find((ch) => ch.id === chapterId)?.title ?? '' : ''),
+        },
+        {
+          bulkMode: existingEntry ? 'single' : bulkMode,
+          selectedWeekdays,
+          existingId: existingEntry?.id,
+          chapterId: draft.scope_type === 'batch' ? chapterId || null : null,
+        }
+      )
       onClose()
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to save entry')
@@ -412,6 +478,31 @@ export function WorkDoneEntryDialog({
           </div>
 
           {/* Topic, Pages & Tutor */}
+          {draft.scope_type === 'batch' && chapters.length > 0 && (
+            <div className="space-y-1">
+              <Label htmlFor="wd-chapter" className="text-xs font-semibold">Link Syllabus Chapter (Optional)</Label>
+              <select
+                id="wd-chapter"
+                value={chapterId}
+                onChange={(e) => {
+                  const id = e.target.value
+                  setChapterId(id)
+                  const ch = chapters.find((x) => x.id === id)
+                  if (ch && !draft.topic.trim()) {
+                    setDraft((prev) => ({ ...prev, topic: ch.title }))
+                  }
+                }}
+                className="w-full h-9 rounded-lg border border-slate-300 bg-white px-3 text-sm dark:border-slate-700 dark:bg-slate-900"
+              >
+                <option value="">None</option>
+                {chapters.map((ch) => (
+                  <option key={ch.id} value={ch.id}>
+                    {ch.title}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="space-y-1">
               <Label htmlFor="wd-topic" className="text-xs font-semibold">Topic / Chapter</Label>
