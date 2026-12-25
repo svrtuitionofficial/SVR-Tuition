@@ -78,11 +78,21 @@ export default async function TutorDashboard() {
   const adminClient = createAdminClient()
   const countClient = adminClient ?? supabase
 
-  // Fetch tutor's assigned batches. Use schedule JSON because batches table does not have day_of_week/start_time/end_time columns.
-  const { data: batchTutorsData, error: batchTutorError } = await supabase
-    .from('batch_tutors')
-    .select('batch_id, is_primary, batches:batch_id(id, name, subject, schedule, is_active)')
-    .eq('tutor_id', user.id)
+  // Fetch independent data in parallel (Wave 1) to avoid sequential SSR waterfalls.
+  const todayDateStr = getTodayIST()
+  const [batchTutorRes, openDoubtsRes, globalTimingRes] = await Promise.all([
+    supabase
+      .from('batch_tutors')
+      .select('batch_id, is_primary, batches:batch_id(id, name, subject, schedule, is_active)')
+      .eq('tutor_id', user.id),
+    supabase.from('doubts').select('id', { count: 'exact', head: true }).eq('status', 'open'),
+    countClient.from('tuition_timings').select('*').eq('date', todayDateStr).is('batch_id', null).maybeSingle(),
+  ])
+
+  const batchTutorsData = batchTutorRes.data
+  const batchTutorError = batchTutorRes.error
+  const openDoubts = openDoubtsRes.error ? 0 : (openDoubtsRes.count || 0)
+  let todayTiming: any = globalTimingRes.data ?? null
 
   if (batchTutorError) {
     console.error('Failed to load tutor batch links:', batchTutorError)
@@ -106,7 +116,8 @@ export default async function TutorDashboard() {
   let studentIds: string[] = []
 
   if (batchIds.length > 0) {
-    const [enrollmentResult, reviewsResult, attendanceResult] = await Promise.all([
+    // Wave 2: batch-scoped queries (including 21d attendance and batch timing fallback) run in parallel.
+    const [enrollmentResult, reviewsResult, attendanceResult, recentResult, ownTimingResult] = await Promise.all([
       countClient.from('enrollments').select('student_id').in('batch_id', batchIds).eq('is_active', true),
       // "Pending review" = no grade, same as the submissions screens: NULL or a legacy empty string.
       countClient
@@ -115,8 +126,15 @@ export default async function TutorDashboard() {
         .or('grade.is.null,grade.eq.')
         .in('homework.batch_id', batchIds),
       countClient.from('attendance').select('id', { count: 'exact', head: true }).in('batch_id', batchIds).gte('date', getStartOfWeekIST()),
+      countClient.from('attendance').select('student_id, date, status').in('batch_id', batchIds).gte('date', getDaysAgoIST(21)).order('date', { ascending: false }),
+      todayTiming
+        ? Promise.resolve({ data: null })
+        : countClient.from('tuition_timings').select('*').eq('date', todayDateStr).in('batch_id', batchIds).limit(1),
     ])
 
+    if (!todayTiming && ownTimingResult.data?.[0]) {
+      todayTiming = ownTimingResult.data[0]
+    }
     if (enrollmentResult.error) console.error('Failed to load tutor students:', enrollmentResult.error)
     if (reviewsResult.error) console.error('Failed to load pending reviews:', reviewsResult.error)
     if (attendanceResult.error) console.error('Failed to load weekly attendance stats:', attendanceResult.error)
@@ -127,11 +145,10 @@ export default async function TutorDashboard() {
     weekAttendance = attendanceResult.count || 0
 
     if (studentIds.length > 0) {
-      // Digest inputs: this month's fees and the last 3 weeks of attendance for absentee streaks.
+      // Wave 3: student-scoped digest inputs run in parallel.
       const now = getISTDateParts(new Date())
-      const [payResult, recentResult, namesResult] = await Promise.all([
+      const [payResult, namesResult] = await Promise.all([
         supabase.from('payments').select('student_id, amount, status, paid_by').in('student_id', studentIds).eq('month', now.month).eq('year', now.year),
-        countClient.from('attendance').select('student_id, date, status').in('batch_id', batchIds).gte('date', getDaysAgoIST(21)).order('date', { ascending: false }),
         countClient.from('profiles').select('id, full_name, email').in('id', studentIds),
       ])
       const nameOf = new Map<string, string>(
@@ -167,15 +184,6 @@ export default async function TutorDashboard() {
     }
   }
 
-  // RLS scopes doubts to this tutor's batches; a missing table just reads as 0.
-  let openDoubts = 0
-  try {
-    const { count } = await supabase.from('doubts').select('id', { count: 'exact', head: true }).eq('status', 'open')
-    openDoubts = count || 0
-  } catch {
-    openDoubts = 0
-  }
-
   // Build today's classes from batch schedule JSON in IST.
   const { day, month, year } = getISTDateParts(new Date())
   const istDateObj = new Date(Date.UTC(year, month - 1, day, 12, 0, 0))
@@ -199,18 +207,6 @@ export default async function TutorDashboard() {
       batchId: link.batch_id,
     }]
   })
-
-  // Fetch today's tuition timing in IST: centre-wide row first, then this tutor's own batch row.
-  const todayDateStr = getTodayIST()
-  let todayTiming: any = null
-  {
-    const { data } = await countClient.from('tuition_timings').select('*').eq('date', todayDateStr).is('batch_id', null).maybeSingle()
-    todayTiming = data
-    if (!todayTiming && batchIds.length > 0) {
-      const { data: own } = await countClient.from('tuition_timings').select('*').eq('date', todayDateStr).in('batch_id', batchIds).limit(1)
-      todayTiming = own?.[0] ?? null
-    }
-  }
 
   const heroStats = [
     {

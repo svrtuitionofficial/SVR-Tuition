@@ -1,5 +1,6 @@
 'use server'
 
+import { cache } from 'react'
 import { revalidatePath } from 'next/cache'
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
@@ -239,12 +240,12 @@ export async function signOut() {
   redirect('/login')
 }
 
-export async function getCurrentUser(): Promise<Profile | null> {
+const loadCurrentUserCached = cache(async (): Promise<Profile | null> => {
   const supabase = await createClient()
   if (!supabase) return null
 
   const { data: { user } } = await supabase.auth.getUser()
-  
+
   if (!user) return null
 
   const { data: profile } = await supabase
@@ -254,6 +255,10 @@ export async function getCurrentUser(): Promise<Profile | null> {
     .single()
 
   return profile
+})
+
+export async function getCurrentUser(): Promise<Profile | null> {
+  return loadCurrentUserCached()
 }
 
 export async function completeGoogleProfile(formData: FormData) {
