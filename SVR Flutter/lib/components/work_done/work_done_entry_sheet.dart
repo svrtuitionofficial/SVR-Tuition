@@ -116,6 +116,75 @@ class WorkDoneEntrySheet extends HookConsumerWidget {
     final privacy = useState<WorkDonePrivacyFlags>(initialPrivacy);
     final chapters = useState<List<({String id, String title})>>(const []);
     final chapterId = useState<String?>(existing?.chapterId);
+    final timingSlots = useState<List<({String label, String start, String end, String? subject})>>(const []);
+    final holidayNotice = useState<String?>(null);
+
+    useEffect(() {
+      if (existing != null || scope.value != 'batch' || batchId.value == null || batchId.value!.isEmpty || entryDate.value.isEmpty) {
+        timingSlots.value = const [];
+        holidayNotice.value = null;
+        return null;
+      }
+      var alive = true;
+      String hhmm(Object? t) {
+        final s = t is String ? t : '';
+        return s.length >= 5 ? s.substring(0, 5) : s;
+      }
+
+      supabase
+          .from('tuition_timings')
+          .select('batch_id, morning_active, morning_start_time, morning_end_time, morning_subject, evening_active, evening_start_time, evening_end_time, evening_subject, is_holiday, holiday_reason')
+          .eq('date', entryDate.value)
+          .or('batch_id.eq.${batchId.value!},batch_id.is.null')
+          .then((rows) {
+        if (!alive || !context.mounted) return;
+        Map<String, dynamic>? picked;
+        for (final r in rows) {
+          if (r['batch_id'] == batchId.value) {
+            picked = r;
+            break;
+          }
+          picked ??= r;
+        }
+        if (picked == null) {
+          timingSlots.value = const [];
+          holidayNotice.value = null;
+          return;
+        }
+        if (picked['is_holiday'] == true) {
+          timingSlots.value = const [];
+          final reason = picked['holiday_reason'] as String?;
+          holidayNotice.value = (reason != null && reason.isNotEmpty) ? 'Holiday: $reason' : 'Marked as a holiday in Timings';
+          return;
+        }
+        holidayNotice.value = null;
+        final slots = <({String label, String start, String end, String? subject})>[];
+        if (picked['morning_active'] == true && picked['morning_start_time'] != null && picked['morning_end_time'] != null) {
+          final s = hhmm(picked['morning_start_time']);
+          final e = hhmm(picked['morning_end_time']);
+          slots.add((label: 'Morning $s–$e', start: s, end: e, subject: picked['morning_subject'] as String?));
+        }
+        if (picked['evening_active'] == true && picked['evening_start_time'] != null && picked['evening_end_time'] != null) {
+          final s = hhmm(picked['evening_start_time']);
+          final e = hhmm(picked['evening_end_time']);
+          slots.add((label: 'Evening $s–$e', start: s, end: e, subject: picked['evening_subject'] as String?));
+        }
+        timingSlots.value = slots;
+        if (slots.length == 1 && startTime.value.isEmpty && endTime.value.isEmpty) {
+          startTime.value = slots.first.start;
+          endTime.value = slots.first.end;
+          if (subjectCtrl.text.trim().isEmpty && (slots.first.subject?.trim().isNotEmpty ?? false)) {
+            subjectCtrl.text = slots.first.subject!.trim();
+          }
+        }
+      }).catchError((_) {
+        if (alive && context.mounted) {
+          timingSlots.value = const [];
+          holidayNotice.value = null;
+        }
+      });
+      return () => alive = false;
+    }, [existing?.id, scope.value, batchId.value, entryDate.value]);
 
     useEffect(() {
       if (scope.value != 'batch' || batchId.value == null || batchId.value!.isEmpty) {
@@ -354,6 +423,37 @@ class WorkDoneEntrySheet extends HookConsumerWidget {
               ),
             ],
           ),
+          if (holidayNotice.value != null)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: Spacing.sm, vertical: Spacing.xs),
+              decoration: BoxDecoration(
+                color: Palette.amber[50],
+                borderRadius: BorderRadius.circular(Radii.md),
+                border: Border.all(color: Palette.amber[300]!),
+              ),
+              child: AppText(holidayNotice.value!, variant: TextVariant.small),
+            ),
+          if (timingSlots.value.isNotEmpty)
+            Wrap(
+              spacing: Spacing.xs,
+              runSpacing: Spacing.xs,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                const AppText('From Timings:', variant: TextVariant.caption, tone: TextTone.muted),
+                for (final slot in timingSlots.value)
+                  AppChip(
+                    label: slot.label,
+                    selected: startTime.value == slot.start && endTime.value == slot.end,
+                    onTap: () {
+                      startTime.value = slot.start;
+                      endTime.value = slot.end;
+                      if (subjectCtrl.text.trim().isEmpty && (slot.subject?.trim().isNotEmpty ?? false)) {
+                        subjectCtrl.text = slot.subject!.trim();
+                      }
+                    },
+                  ),
+              ],
+            ),
           AppInput(
             label: 'Subject',
             required: true,

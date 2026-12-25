@@ -165,5 +165,67 @@ void main() {
     expect(msg, isNot(contains('Private note')));
     expect(previousWeekMonday('2026-04-15'), '2026-04-06');
     expect(previousWeekMonday('2026-04-12'), '2026-03-30');
+    expect(previousDayIso('2026-05-01'), '2026-04-30');
+    expect(previousDayIso('2026-04-15'), '2026-04-14');
+
+    final monthly = formatWorkDoneWhatsAppMonthlyMessage(const [
+      WorkDoneEntry(
+        id: 'm2',
+        scopeType: 'batch',
+        batchId: 'b1',
+        entryDate: '2026-04-02',
+        subject: 'Maths',
+        notes: 'Secret',
+        showToStudent: true,
+        showSubject: true,
+        showTiming: true,
+        showTopic: true,
+        showPortions: true,
+        showPages: true,
+        showTutor: true,
+        showNotes: false,
+        createdAt: '',
+        updatedAt: '',
+      ),
+      WorkDoneEntry(
+        id: 'm1',
+        scopeType: 'batch',
+        batchId: 'b1',
+        entryDate: '2026-04-01',
+        subject: 'Science',
+        showToStudent: true,
+        showSubject: true,
+        showTiming: true,
+        showTopic: true,
+        showPortions: true,
+        showPages: true,
+        showTutor: true,
+        showNotes: false,
+        createdAt: '',
+        updatedAt: '',
+      ),
+      WorkDoneEntry(
+        id: 'm0',
+        scopeType: 'batch',
+        batchId: 'b1',
+        entryDate: '2026-04-01',
+        subject: 'Hidden Draft',
+        showToStudent: false,
+        showSubject: true,
+        showTiming: true,
+        showTopic: true,
+        showPortions: true,
+        showPages: true,
+        showTutor: true,
+        showNotes: false,
+        createdAt: '',
+        updatedAt: '',
+      ),
+    ], 'Class 8', 'April 2026');
+    expect(monthly.indexOf('*2026-04-01*'), lessThan(monthly.indexOf('*2026-04-02*')));
+    expect(monthly, contains('Science'));
+    expect(monthly, contains('Maths'));
+    expect(monthly, isNot(contains('Hidden Draft')));
+    expect(monthly, isNot(contains('Secret')));
   });
 }

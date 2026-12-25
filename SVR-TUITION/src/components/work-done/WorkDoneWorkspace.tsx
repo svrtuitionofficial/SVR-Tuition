@@ -41,6 +41,8 @@ import {
   expandBulkDates,
   formatWorkDoneTimeRange,
   formatWorkDoneWhatsAppMessage,
+  formatWorkDoneWhatsAppMonthlyMessage,
+  previousDayIso,
   previousWeekMonday,
   TOTAL_PRIVACY_FIELDS,
   type WorkDoneBulkMode,
@@ -456,6 +458,58 @@ export function WorkDoneWorkspace({
     }
   }
 
+  const handleCopyMonthlyWhatsApp = async () => {
+    const label = `${MONTH_NAMES[monthCursor.month0]} ${monthCursor.year}`
+    const text = formatWorkDoneWhatsAppMonthlyMessage(entries, activeScopeLabel, label)
+    if (!text) {
+      toast.info('Share at least one entry this month first')
+      return
+    }
+    try {
+      await navigator.clipboard.writeText(text)
+      toast.success('Copied monthly student-safe summary for WhatsApp')
+    } catch {
+      toast.error('Could not copy to clipboard')
+    }
+  }
+
+  const handleCopyYesterdayToDay = async (targetDate: string) => {
+    if (!activeTargetId || !targetDate) return
+    const srcDate = previousDayIso(targetDate)
+    setCopying(true)
+    try {
+      let query = supabase
+        .from('work_done_entries')
+        .select('scope_type, batch_id, student_id, chapter_id, start_time, end_time, subject, topic, tutor_id, show_subject, show_timing, show_topic, show_portions, show_pages, show_tutor, show_notes')
+        .eq('scope_type', scope)
+        .eq('entry_date', srcDate)
+      query = scope === 'batch' ? query.eq('batch_id', activeTargetId) : query.eq('student_id', activeTargetId)
+      const { data, error } = await query
+      if (error) throw error
+      const prevRows = (data || []) as Array<Record<string, unknown>>
+      if (prevRows.length === 0) {
+        toast.info(`No entries found on ${srcDate}`)
+        return
+      }
+      const inserts = prevRows.map((row) => ({
+        ...row,
+        entry_date: targetDate,
+        portions_completed: null,
+        pages_completed: null,
+        notes: null,
+        show_to_student: false,
+      }))
+      const { error: insertError } = await supabase.from('work_done_entries').insert(inserts)
+      if (insertError) throw insertError
+      toast.success(`Copied ${inserts.length} draft${inserts.length === 1 ? '' : 's'} from ${srcDate}`)
+      await fetchEntries()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to copy yesterday')
+    } finally {
+      setCopying(false)
+    }
+  }
+
   const handleNotifyShared = async (dateLabel: string) => {
     if (!activeTargetId) return
     const sharedCountForDay = dayPanelEntries.filter((e) => e.show_to_student).length
@@ -574,6 +628,16 @@ export function WorkDoneWorkspace({
             >
               <Copy className="h-3.5 w-3.5" />
               {copying ? 'Copying...' : 'Copy Prev. Month'}
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void handleCopyMonthlyWhatsApp()}
+              disabled={entries.length === 0}
+              className="gap-1.5"
+            >
+              <MessageCircle className="h-3.5 w-3.5 text-emerald-600" />
+              Monthly WhatsApp
             </Button>
             <Button
               variant="outline"
@@ -951,31 +1015,44 @@ export function WorkDoneWorkspace({
             </DialogTitle>
           </DialogHeader>
           <div className="space-y-2.5 pt-2">
-            {dayPanelEntries.length > 0 && (
-              <div className="flex flex-wrap gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="h-8 gap-1.5 text-xs"
-                  onClick={() => void handleCopyWhatsApp(dayPanelEntries, dayPanelDate || '')}
-                >
-                  <MessageCircle className="h-3.5 w-3.5 text-emerald-600" />
-                  Copy for WhatsApp
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={notifying}
-                  className="h-8 gap-1.5 text-xs"
-                  onClick={() => void handleNotifyShared(dayPanelDate || '')}
-                >
-                  <Bell className="h-3.5 w-3.5 text-sky-600" />
-                  {notifying ? 'Sending...' : 'Notify Shared'}
-                </Button>
-              </div>
-            )}
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={copying || !dayPanelDate}
+                className="h-8 gap-1.5 text-xs"
+                onClick={() => dayPanelDate && void handleCopyYesterdayToDay(dayPanelDate)}
+              >
+                <Copy className="h-3.5 w-3.5" />
+                Copy Yesterday
+              </Button>
+              {dayPanelEntries.length > 0 && (
+                <>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-8 gap-1.5 text-xs"
+                    onClick={() => void handleCopyWhatsApp(dayPanelEntries, dayPanelDate || '')}
+                  >
+                    <MessageCircle className="h-3.5 w-3.5 text-emerald-600" />
+                    Copy for WhatsApp
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={notifying}
+                    className="h-8 gap-1.5 text-xs"
+                    onClick={() => void handleNotifyShared(dayPanelDate || '')}
+                  >
+                    <Bell className="h-3.5 w-3.5 text-sky-600" />
+                    {notifying ? 'Sending...' : 'Notify Shared'}
+                  </Button>
+                </>
+              )}
+            </div>
             {absentees.length > 0 && (
               <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
                 <span className="font-semibold">Absent on this day ({absentees.length}): </span>

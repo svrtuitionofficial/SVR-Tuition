@@ -18,14 +18,6 @@
       "schedule": "30 3 * * *"
     },
     {
-      "path": "/api/cron/revision-quizzes",
-      "schedule": "0 5 * * *"
-    },
-    {
-      "path": "/api/cron/monthly-report-cards",
-      "schedule": "30 0 1-5 * *"
-    },
-    {
       "path": "/api/cron/weekly-report",
       "schedule": "0 4 * * 1"
     },

@@ -8,7 +8,9 @@ import {
   expandBulkDates,
   formatWorkDoneSummary,
   formatWorkDoneWhatsAppMessage,
+  formatWorkDoneWhatsAppMonthlyMessage,
   hasAnyVisibleField,
+  previousDayIso,
   previousWeekMonday,
   validateWorkDoneDraft,
   type WorkDoneDraft,
@@ -168,5 +170,25 @@ describe('work-done helpers', () => {
     expect(previousWeekMonday('2026-04-15')).toBe('2026-04-06')
     // Sun 2026-04-12 -> prev week Monday is 2026-03-30
     expect(previousWeekMonday('2026-04-12')).toBe('2026-03-30')
+  })
+
+  it('computes previousDayIso across month boundaries and groups monthly WhatsApp digest safely', () => {
+    expect(previousDayIso('2026-05-01')).toBe('2026-04-30')
+    expect(previousDayIso('2026-04-15')).toBe('2026-04-14')
+
+    const msg = formatWorkDoneWhatsAppMonthlyMessage(
+      [
+        baseDraft({ entry_date: '2026-04-02', show_to_student: true, subject: 'Maths', show_notes: false, notes: 'Secret' }),
+        baseDraft({ entry_date: '2026-04-01', show_to_student: true, subject: 'Science', topic: 'Light' }),
+        baseDraft({ entry_date: '2026-04-01', show_to_student: false, subject: 'Hidden Draft' }),
+      ],
+      'Class 8',
+      'April 2026'
+    )
+    expect(msg.indexOf('*2026-04-01*')).toBeLessThan(msg.indexOf('*2026-04-02*'))
+    expect(msg).toContain('Science')
+    expect(msg).toContain('Maths')
+    expect(msg).not.toContain('Hidden Draft')
+    expect(msg).not.toContain('Secret')
   })
 })

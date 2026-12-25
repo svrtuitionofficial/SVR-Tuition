@@ -183,10 +183,82 @@ export function WorkDoneEntryDialog({
   // Load syllabus chapters for optional tagging when batch scope is active
   const [chapters, setChapters] = useState<{ id: string; title: string }[]>([])
   const [chapterId, setChapterId] = useState<string>('')
+  const [timingSlots, setTimingSlots] = useState<{ label: string; start: string; end: string; subject?: string | null }[]>([])
+  const [holidayNotice, setHolidayNotice] = useState<string | null>(null)
   useEffect(() => {
     if (!isOpen) return
     setChapterId(existingEntry?.chapter_id ?? '')
   }, [isOpen, existingEntry])
+  useEffect(() => {
+    if (!isOpen || existingEntry || draft.scope_type !== 'batch' || !draft.batch_id || !draft.entry_date) {
+      setTimingSlots([])
+      setHolidayNotice(null)
+      return
+    }
+    let alive = true
+    const sb = createClient()
+    type TimingRow = {
+      batch_id: string | null
+      morning_active: boolean
+      morning_start_time: string | null
+      morning_end_time: string | null
+      morning_subject: string | null
+      evening_active: boolean
+      evening_start_time: string | null
+      evening_end_time: string | null
+      evening_subject: string | null
+      is_holiday: boolean
+      holiday_reason: string | null
+    }
+    const hhmm = (t: string | null) => (t ? t.slice(0, 5) : '')
+    void sb
+      .from('tuition_timings')
+      .select('batch_id, morning_active, morning_start_time, morning_end_time, morning_subject, evening_active, evening_start_time, evening_end_time, evening_subject, is_holiday, holiday_reason')
+      .eq('date', draft.entry_date)
+      .or(`batch_id.eq.${draft.batch_id},batch_id.is.null`)
+      .then(({ data }: { data: TimingRow[] | null }) => {
+        if (!alive) return
+        const rows = data || []
+        const picked = rows.find((r) => r.batch_id === draft.batch_id) ?? rows.find((r) => r.batch_id === null)
+        if (!picked) {
+          setTimingSlots([])
+          setHolidayNotice(null)
+          return
+        }
+        if (picked.is_holiday) {
+          setTimingSlots([])
+          setHolidayNotice(picked.holiday_reason ? `Holiday: ${picked.holiday_reason}` : 'Marked as a holiday in Timings')
+          return
+        }
+        setHolidayNotice(null)
+        const slots: { label: string; start: string; end: string; subject?: string | null }[] = []
+        if (picked.morning_active && picked.morning_start_time && picked.morning_end_time) {
+          const s = hhmm(picked.morning_start_time)
+          const e = hhmm(picked.morning_end_time)
+          slots.push({ label: `Morning ${s}–${e}`, start: s, end: e, subject: picked.morning_subject })
+        }
+        if (picked.evening_active && picked.evening_start_time && picked.evening_end_time) {
+          const s = hhmm(picked.evening_start_time)
+          const e = hhmm(picked.evening_end_time)
+          slots.push({ label: `Evening ${s}–${e}`, start: s, end: e, subject: picked.evening_subject })
+        }
+        setTimingSlots(slots)
+        if (slots.length === 1) {
+          setDraft((prev) => {
+            if (prev.start_time || prev.end_time) return prev
+            return {
+              ...prev,
+              start_time: slots[0].start,
+              end_time: slots[0].end,
+              subject: prev.subject || slots[0].subject || '',
+            }
+          })
+        }
+      })
+    return () => {
+      alive = false
+    }
+  }, [isOpen, existingEntry, draft.scope_type, draft.batch_id, draft.entry_date])
   useEffect(() => {
     if (!isOpen || draft.scope_type !== 'batch' || !draft.batch_id) {
       setChapters([])
@@ -443,6 +515,34 @@ export function WorkDoneEntryDialog({
               {errors.end_time && <p className="text-xs text-red-600">{errors.end_time}</p>}
             </div>
           </div>
+
+          {holidayNotice && (
+            <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-1.5 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
+              {holidayNotice}
+            </div>
+          )}
+          {timingSlots.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+              <span>From Timings:</span>
+              {timingSlots.map((slot) => (
+                <button
+                  key={slot.label}
+                  type="button"
+                  onClick={() =>
+                    setDraft((prev) => ({
+                      ...prev,
+                      start_time: slot.start,
+                      end_time: slot.end,
+                      subject: prev.subject || slot.subject || '',
+                    }))
+                  }
+                  className="rounded-full border border-sky-200 bg-sky-50 px-2.5 py-0.5 font-medium text-sky-700 hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-950/40 dark:text-sky-300"
+                >
+                  {slot.label}
+                </button>
+              ))}
+            </div>
+          )}
 
           {/* Subject & Quick Chips */}
           <div className="space-y-2">

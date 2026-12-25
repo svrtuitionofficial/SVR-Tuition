@@ -334,3 +334,58 @@ export function previousWeekMonday(anchorDate: string): string {
   base.setUTCDate(base.getUTCDate() + diffToCurrentMonday - 7)
   return base.toISOString().slice(0, 10)
 }
+
+/** Returns YYYY-MM-DD for the calendar day before `dateStr`. */
+export function previousDayIso(dateStr: string): string {
+  const base = new Date(`${dateStr}T12:00:00Z`)
+  base.setUTCDate(base.getUTCDate() - 1)
+  return base.toISOString().slice(0, 10)
+}
+
+/**
+ * Formats a monthly WhatsApp summary grouped by date, containing ONLY
+ * student-visible entries and checked fields.
+ */
+export function formatWorkDoneWhatsAppMonthlyMessage(
+  entries: readonly ExportableWorkDoneEntry[],
+  scopeLabel: string,
+  monthLabel: string
+): string {
+  const shared = entries
+    .filter((e) => e.show_to_student)
+    .slice()
+    .sort((a, b) => a.entry_date.localeCompare(b.entry_date) || (a.start_time || '').localeCompare(b.start_time || ''))
+  if (shared.length === 0) return ''
+
+  const byDate = new Map<string, ExportableWorkDoneEntry[]>()
+  for (const e of shared) {
+    const list = byDate.get(e.entry_date) ?? []
+    list.push(e)
+    byDate.set(e.entry_date, list)
+  }
+
+  const lines: string[] = [
+    `*SVR Tuition — Monthly Work Done*`,
+    `${scopeLabel} • ${monthLabel}`,
+  ]
+
+  for (const [date, items] of byDate.entries()) {
+    lines.push('', `*${date}*`)
+    for (const e of items) {
+      const parts: string[] = []
+      if (e.show_subject && e.subject.trim()) parts.push(e.subject.trim())
+      if (e.show_timing) {
+        const t = formatWorkDoneTimeRange(e.start_time, e.end_time)
+        if (t) parts.push(`(${t})`)
+      }
+      lines.push(`• ${parts.join(' ') || 'Class Update'}`)
+      if (e.show_topic && e.topic?.trim()) lines.push(`  Topic: ${e.topic.trim()}`)
+      if (e.show_portions && e.portions_completed?.trim()) lines.push(`  Portions: ${e.portions_completed.trim()}`)
+      if (e.show_pages && e.pages_completed?.trim()) lines.push(`  Pages: ${e.pages_completed.trim()}`)
+      if (e.show_tutor && e.tutor_name_snapshot?.trim()) lines.push(`  Tutor: ${e.tutor_name_snapshot.trim()}`)
+      if (e.show_notes && e.notes?.trim()) lines.push(`  Note: ${e.notes.trim()}`)
+    }
+  }
+
+  return lines.join('\n')
+}

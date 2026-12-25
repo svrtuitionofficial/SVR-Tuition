@@ -285,3 +285,46 @@ String previousWeekMonday(String anchorDate) {
   final target = base.add(Duration(days: diffToCurrentMonday - 7));
   return target.toIso8601String().substring(0, 10);
 }
+
+/// Returns YYYY-MM-DD for the calendar day before [dateStr].
+String previousDayIso(String dateStr) {
+  final base = DateTime.parse('${dateStr}T12:00:00Z');
+  return base.subtract(const Duration(days: 1)).toIso8601String().substring(0, 10);
+}
+
+/// Formats a monthly WhatsApp summary grouped by date, containing ONLY
+/// student-visible entries and checked fields.
+String formatWorkDoneWhatsAppMonthlyMessage(List<WorkDoneEntry> entries, String scopeLabel, String monthLabel) {
+  final shared = entries.where((e) => e.showToStudent).toList()
+    ..sort((a, b) {
+      final d = a.entryDate.compareTo(b.entryDate);
+      return d != 0 ? d : (a.startTime ?? '').compareTo(b.startTime ?? '');
+    });
+  if (shared.isEmpty) return '';
+
+  final byDate = <String, List<WorkDoneEntry>>{};
+  for (final e in shared) {
+    (byDate[e.entryDate] ??= []).add(e);
+  }
+
+  final lines = <String>['*SVR Tuition — Monthly Work Done*', '$scopeLabel • $monthLabel'];
+  for (final entry in byDate.entries) {
+    lines.add('');
+    lines.add('*${entry.key}*');
+    for (final e in entry.value) {
+      final parts = <String>[];
+      if (e.showSubject && e.subject.trim().isNotEmpty) parts.add(e.subject.trim());
+      if (e.showTiming) {
+        final t = formatWorkDoneTimeRange(e.startTime, e.endTime);
+        if (t.isNotEmpty) parts.add('($t)');
+      }
+      lines.add('• ${parts.isEmpty ? 'Class Update' : parts.join(' ')}');
+      if (e.showTopic && (e.topic?.trim() ?? '').isNotEmpty) lines.add('  Topic: ${e.topic!.trim()}');
+      if (e.showPortions && (e.portionsCompleted?.trim() ?? '').isNotEmpty) lines.add('  Portions: ${e.portionsCompleted!.trim()}');
+      if (e.showPages && (e.pagesCompleted?.trim() ?? '').isNotEmpty) lines.add('  Pages: ${e.pagesCompleted!.trim()}');
+      if (e.showTutor && (e.tutorNameSnapshot?.trim() ?? '').isNotEmpty) lines.add('  Tutor: ${e.tutorNameSnapshot!.trim()}');
+      if (e.showNotes && (e.notes?.trim() ?? '').isNotEmpty) lines.add('  Note: ${e.notes!.trim()}');
+    }
+  }
+  return lines.join('\n');
+}

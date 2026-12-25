@@ -83,6 +83,22 @@ const nextConfig: NextConfig = {
     formats: ['image/avif', 'image/webp'],
   },
 
+  // Redirect legacy /parent/* routes to the unified /student/* portal.
+  async redirects() {
+    return [
+      {
+        source: '/parent',
+        destination: '/student',
+        permanent: false,
+      },
+      {
+        source: '/parent/:path*',
+        destination: '/student/:path*',
+        permanent: false,
+      },
+    ]
+  },
+
   // Security Headers
   async headers() {
     return [

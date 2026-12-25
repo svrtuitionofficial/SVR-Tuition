@@ -252,6 +252,45 @@ class WorkDoneWorkspace extends HookConsumerWidget {
                     openEntrySheet(date: dateStr);
                   },
                 ),
+                AppButton(
+                  title: 'Copy Yesterday',
+                  size: ButtonSize.sm,
+                  variant: ButtonVariant.outline,
+                  icon: Icon(LucideIcons.copy, size: 15, color: c.foreground),
+                  onPressed: () async {
+                    if (targetId == null) return;
+                    final srcDate = previousDayIso(dateStr);
+                    try {
+                      final base = supabase
+                          .from('work_done_entries')
+                          .select('scope_type, batch_id, student_id, chapter_id, start_time, end_time, subject, topic, tutor_id, show_subject, show_timing, show_topic, show_portions, show_pages, show_tutor, show_notes')
+                          .eq('scope_type', scope.value)
+                          .eq('entry_date', srcDate);
+                      final rows = await (scope.value == 'batch' ? base.eq('batch_id', targetId) : base.eq('student_id', targetId));
+                      if (rows.isEmpty) {
+                        toast.info('No entries found on $srcDate');
+                        return;
+                      }
+                      final inserts = [
+                        for (final r in rows)
+                          {
+                            ...r,
+                            'entry_date': dateStr,
+                            'portions_completed': null,
+                            'pages_completed': null,
+                            'notes': null,
+                            'show_to_student': false,
+                          },
+                      ];
+                      await supabase.from('work_done_entries').insert(inserts);
+                      toast.success('Copied ${inserts.length} draft${inserts.length == 1 ? '' : 's'} from $srcDate');
+                      await fetchEntries();
+                      if (sheetCtx.mounted) Navigator.of(sheetCtx).pop();
+                    } catch (e) {
+                      toast.error('Copy failed', errorMessage(e, ''));
+                    }
+                  },
+                ),
                 if (list.isNotEmpty)
                   AppButton(
                     title: 'WhatsApp Copy',
@@ -439,6 +478,25 @@ class WorkDoneWorkspace extends HookConsumerWidget {
               disabled: targetId == null,
               icon: Icon(LucideIcons.copy, size: 15, color: c.foreground),
               onPressed: copyPrevMonth,
+            ),
+            AppButton(
+              title: 'Monthly WhatsApp',
+              size: ButtonSize.sm,
+              variant: ButtonVariant.outline,
+              disabled: entries.value.isEmpty,
+              icon: Icon(LucideIcons.messageCircle, size: 15, color: Palette.emerald[600]),
+              onPressed: () async {
+                final scopeLabel = scope.value == 'batch'
+                    ? (batches.where((b) => b.id == selectedBatchId.value).firstOrNull?.name ?? 'Batch')
+                    : (students.where((s) => s.id == selectedStudentId.value).firstOrNull?.name ?? 'Student');
+                final msg = formatWorkDoneWhatsAppMonthlyMessage(entries.value, scopeLabel, '${monthNames[month - 1]} $year');
+                if (msg.isEmpty) {
+                  toast.info('Share at least one entry this month first');
+                  return;
+                }
+                await Clipboard.setData(ClipboardData(text: msg));
+                toast.success('Copied monthly student-safe summary');
+              },
             ),
           ],
         ),
