@@ -12,13 +12,13 @@ const ALLOWED_UTM_KEYS = new Set([
 ])
 
 /**
- * Scrubs sensitive paths, tokens, and arbitrary query parameters before events
- * leave the browser for Vercel Web Analytics.
+ * Scrubs sensitive paths, tokens, and arbitrary query parameters before any
+ * Vercel Web Analytics or Speed Insights payload leaves the browser.
  */
-export function sanitizeAnalyticsEvent(event: BeforeSendEvent): BeforeSendEvent | null {
+export function sanitizeTelemetryUrl(rawUrl: string): string | null {
   let parsed: URL
   try {
-    parsed = new URL(event.url)
+    parsed = new URL(rawUrl)
   } catch {
     return null
   }
@@ -44,8 +44,17 @@ export function sanitizeAnalyticsEvent(event: BeforeSendEvent): BeforeSendEvent 
   parsed.search = kept.toString()
   parsed.hash = ''
 
-  return {
-    ...event,
-    url: parsed.toString(),
-  }
+  return parsed.toString()
+}
+
+export function sanitizeAnalyticsEvent(event: BeforeSendEvent): BeforeSendEvent | null {
+  const url = sanitizeTelemetryUrl(event.url)
+  if (!url) return null
+  return { ...event, url }
+}
+
+export function sanitizeSpeedInsightsEvent<T extends { url: string }>(event: T): T | null {
+  const url = sanitizeTelemetryUrl(event.url)
+  if (!url) return null
+  return { ...event, url }
 }

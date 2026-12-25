@@ -1,8 +1,14 @@
 'use client'
 
 import { Analytics } from '@vercel/analytics/next'
-import { sanitizeAnalyticsEvent } from '@/lib/vercel-analytics'
+import { SpeedInsights } from '@vercel/speed-insights/next'
+import { sanitizeAnalyticsEvent, sanitizeSpeedInsightsEvent } from '@/lib/vercel-analytics'
 
 export function VercelAnalytics() {
-  return <Analytics beforeSend={sanitizeAnalyticsEvent} />
+  return (
+    <>
+      <Analytics beforeSend={sanitizeAnalyticsEvent} />
+      <SpeedInsights beforeSend={sanitizeSpeedInsightsEvent} />
+    </>
+  )
 }
