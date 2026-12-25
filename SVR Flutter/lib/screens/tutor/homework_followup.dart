@@ -21,7 +21,7 @@ List<RosterEntry> notSubmitted(List<RosterEntry> roster, Iterable<String> submit
   return [for (final s in roster) if (!done.contains(s.id)) s];
 }
 
-/// "Not submitted" follow-up: exact list (read on open), one-tap reminder to all of them (+ linked parents).
+/// "Not submitted" follow-up: exact list (read on open), one-tap reminder to all pending accounts.
 class HomeworkFollowUpSheet extends HookConsumerWidget {
   final Homework homework;
   final List<RosterEntry> roster;
@@ -31,7 +31,6 @@ class HomeworkFollowUpSheet extends HookConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final c = ref.watch(colorsProvider);
     final toast = ref.read(toastProvider);
-    final includeParents = useState(true);
     final sending = useState(false);
 
     final pending = useAsyncData<List<RosterEntry>>(
@@ -58,10 +57,10 @@ class HomeworkFollowUpSheet extends HookConsumerWidget {
             'priority': 'high',
             'relatedId': homework.id,
           },
-          includeParents: includeParents.value,
+          includeParents: false,
         );
         haptics.successPattern();
-        toast.success('Reminder sent', '${list.length} student${list.length == 1 ? '' : 's'}${includeParents.value ? ' + parents' : ''} · $reached notified');
+        toast.success('Reminder sent', '${list.length} student${list.length == 1 ? '' : 's'} · $reached notified');
         if (context.mounted) Navigator.of(context).pop();
       } catch (e) {
         toast.error('Could not send reminder', errorMessage(e));
@@ -102,14 +101,6 @@ class HomeworkFollowUpSheet extends HookConsumerWidget {
                           ),
           ),
           if (list.isNotEmpty) ...[
-            MergeSemantics(
-              child: Row(
-                children: [
-                  const Expanded(child: AppText('Also notify linked parents', variant: TextVariant.label)),
-                  Switch.adaptive(value: includeParents.value, onChanged: sending.value ? null : (v) => includeParents.value = v),
-                ],
-              ),
-            ),
             AppButton(
               title: sending.value ? 'Sending…' : 'Remind all ${list.length}',
               onPressed: remindAll,

@@ -9,7 +9,7 @@ import { Label } from '@/components/ui/label'
 import { createClient } from '@/lib/supabase/client'
 import { readOfflineCache, writeOfflineCache } from '@/lib/offline-store'
 import { toast } from 'sonner'
-import { BookOpen, Plus, Edit, Trash2, Clock, FileText, Users, Eye, Search, AlertTriangle, CheckCircle2, Calendar, UserPlus } from 'lucide-react'
+import { BookOpen, Plus, Edit, Trash2, Clock, FileText, Users, Eye, Search, AlertTriangle, CheckCircle2, Calendar, UserPlus, BellRing } from 'lucide-react'
 import { Batch, Homework, Profile } from '@/types/database'
 import { uploadFile } from '@/lib/upload-file'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -34,6 +34,63 @@ export default function TutorHomeworkPage() {
   const [uploading, setUploading] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [dueFilter, setDueFilter] = useState<'all' | 'upcoming' | 'overdue' | 'undated'>('all')
+  const [followUpHomework, setFollowUpHomework] = useState<(Homework & { batch?: Batch }) | null>(null)
+  const [followUpPending, setFollowUpPending] = useState<StudentOption[]>([])
+  const [followUpLoading, setFollowUpLoading] = useState(false)
+  const [followUpSending, setFollowUpSending] = useState(false)
+
+  const openFollowUp = useCallback(async (hw: Homework & { batch?: Batch }) => {
+    setFollowUpHomework(hw)
+    setFollowUpPending([])
+    setFollowUpLoading(true)
+    try {
+      const batchRoster = studentsByBatch[hw.batch_id] || []
+      const roster = hw.student_id
+        ? batchRoster.filter((s) => s.id === hw.student_id)
+        : batchRoster
+      const { data: subs, error } = await supabase
+        .from('homework_submissions')
+        .select('student_id')
+        .eq('homework_id', hw.id)
+      if (error) throw error
+      const done = new Set((subs || []).map((s: { student_id: string }) => s.student_id))
+      setFollowUpPending(roster.filter((s) => !done.has(s.id)))
+    } catch {
+      toast.error('Could not load pending students')
+    } finally {
+      setFollowUpLoading(false)
+    }
+  }, [studentsByBatch, supabase])
+
+  const remindAllPending = async () => {
+    if (!followUpHomework || followUpPending.length === 0 || followUpSending) return
+    setFollowUpSending(true)
+    try {
+      const due = followUpHomework.due_date ? formatDateIST(followUpHomework.due_date) : null
+      const res = await fetch('/api/notifications/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: `Homework reminder: ${followUpHomework.title}`,
+          message: `Please submit "${followUpHomework.title}"${due ? ` (due ${due})` : ''}.`,
+          type: 'homework',
+          priority: 'high',
+          relatedId: followUpHomework.id,
+          recipients: followUpPending.map((s) => s.id),
+        }),
+      })
+      if (!res.ok) {
+        const err = await res.json().catch(() => null)
+        throw new Error(err?.error || 'Failed to send reminders')
+      }
+      toast.success(`Reminder sent to ${followUpPending.length} student${followUpPending.length === 1 ? '' : 's'}`)
+      setFollowUpHomework(null)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not send reminders')
+    } finally {
+      setFollowUpSending(false)
+    }
+  }
   
   const [formData, setFormData] = useState({
     title: '',
@@ -695,7 +752,7 @@ export default function TutorHomeworkPage() {
                         </div>
                       )}
 
-                      <div className="flex gap-2 pt-2">
+                        <div className="flex flex-wrap gap-2 pt-2">
                         {hw.file_url && (
                           <a
                             href={`/api/tutor/homework/${hw.id}/material`}
@@ -707,6 +764,14 @@ export default function TutorHomeworkPage() {
                             View File
                           </a>
                         )}
+                        <button
+                          type="button"
+                          onClick={() => void openFollowUp(hw)}
+                          className="flex items-center gap-1 px-3 py-1.5 text-sm bg-amber-100 dark:bg-amber-900/30 text-amber-800 dark:text-amber-300 rounded-lg hover:bg-amber-200 dark:hover:bg-amber-900/50"
+                        >
+                          <BellRing className="h-4 w-4" />
+                          Remind
+                        </button>
                         <a
                           href={`${basePath}/homework/${hw.id}/submissions`}
                           className="flex items-center gap-1 px-3 py-1.5 text-sm bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 rounded-lg hover:bg-emerald-200 dark:hover:bg-emerald-900/50"
@@ -892,6 +957,54 @@ export default function TutorHomeworkPage() {
               </Button>
             </DialogFooter>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={Boolean(followUpHomework)} onOpenChange={(open) => !open && !followUpSending && setFollowUpHomework(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <BellRing className="h-5 w-5 text-amber-600" />
+              Not Submitted — Remind Students
+            </DialogTitle>
+            <DialogDescription>
+              {followUpHomework?.title}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="max-h-64 overflow-y-auto space-y-2 py-2">
+            {followUpLoading ? (
+              <p className="text-sm text-muted-foreground">Loading pending students...</p>
+            ) : followUpPending.length === 0 ? (
+              <p className="text-sm font-medium text-emerald-600 dark:text-emerald-400">Everyone has submitted.</p>
+            ) : (
+              followUpPending.map((student) => (
+                <div key={student.id} className="flex items-center justify-between rounded-lg border px-3 py-2 text-sm">
+                  <span className="truncate font-medium">{student.full_name || student.email}</span>
+                </div>
+              ))
+            )}
+          </div>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setFollowUpHomework(null)}
+              disabled={followUpSending}
+            >
+              Close
+            </Button>
+            {followUpPending.length > 0 && (
+              <Button
+                type="button"
+                onClick={() => void remindAllPending()}
+                disabled={followUpSending}
+                className="gap-1.5 bg-amber-600 text-white hover:bg-amber-700"
+              >
+                <BellRing className="h-4 w-4" />
+                {followUpSending ? 'Sending...' : `Remind all ${followUpPending.length}`}
+              </Button>
+            )}
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </div>
