@@ -159,7 +159,7 @@ export function apiRouteClass(pathname: string, method: string): ApiRouteClass {
   if (p === '/api/admin/users/reset-password') return 'password'
   if (/^\/api\/doubts\/[^/]+\/ai$/.test(p)) return 'ai'
   if (p.startsWith('/api/report-cards/')) return 'report'
-  if (p.startsWith('/api/sheets/') || /\/download-all$/.test(p)) return 'export'
+  if (p.startsWith('/api/sheets/') || p.endsWith('/download-all')) return 'export'
   if (
     write &&
     (p === '/api/notifications/send' ||
