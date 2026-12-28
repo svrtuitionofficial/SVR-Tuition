@@ -28,17 +28,35 @@ List<List<String>> statementRows(String text) {
   ];
 }
 
+final _wsRe = RegExp(r'\s+');
+final _commaRe = RegExp(r',');
+final _isoDateRe = RegExp(r'^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})');
+final _numDateRe = RegExp(r'^(\d{1,2})[-/. ](\d{1,2})[-/. ](\d{2,4})(?!\d)');
+final _dmyNamedDateRe = RegExp(r'^(\d{1,2})[-/. ]?([a-z]{3,4})[a-z]*[-/. ]?(\d{2,4})(?!\d)');
+final _mdyNamedDateRe = RegExp(r'^([a-z]{3,4})[a-z]* (\d{1,2}) (\d{4})');
+final _amtStripRe = RegExp(r'(inr|rs\.?|₹|cr\.?$|dr\.?$|[,()\s])');
+final _failedStatusRe = RegExp(r'^(fail|failed|failure|declined|rejected|reversed|refunded|pending|cancel)', caseSensitive: false);
+final _upiUtrRe = RegExp(r'UPI[\s/:\-]*(?:CR|IN|DR|P2P|P2M)?[\s/:\-]*(\d{12})(?!\d)');
+final _nonDigitsRe = RegExp(r'\D');
+final _leadZeros12Re = RegExp(r'^0+(?=\d{12}$)');
+final _zerosOnlyRe = RegExp(r'^0+$');
+final _nonAlnumRe = RegExp(r'[^a-z0-9]+');
+final _brRe = RegExp(r'<br\s*/?>', caseSensitive: false);
+final _tagRe = RegExp(r'<[^>]+>');
+final _trRe = RegExp(r'<tr[^>]*>(.*?)</tr>', caseSensitive: false, dotAll: true);
+final _tdRe = RegExp(r'<t[dh][^>]*>(.*?)</t[dh]>', caseSensitive: false, dotAll: true);
+
 List<List<String>> _htmlRows(String html) {
   String clean(String cell) => cell
-      .replaceAll(RegExp(r'<br\s*/?>', caseSensitive: false), ' ')
-      .replaceAll(RegExp(r'<[^>]+>'), '')
+      .replaceAll(_brRe, ' ')
+      .replaceAll(_tagRe, '')
       .replaceAll('&nbsp;', ' ')
       .replaceAll('&amp;', '&')
-      .replaceAll(RegExp(r'\s+'), ' ')
+      .replaceAll(_wsRe, ' ')
       .trim();
   final out = <List<String>>[];
-  for (final tr in RegExp(r'<tr[^>]*>(.*?)</tr>', caseSensitive: false, dotAll: true).allMatches(html)) {
-    final cells = [for (final td in RegExp(r'<t[dh][^>]*>(.*?)</t[dh]>', caseSensitive: false, dotAll: true).allMatches(tr[1]!)) clean(td[1]!)];
+  for (final tr in _trRe.allMatches(html)) {
+    final cells = [for (final td in _tdRe.allMatches(tr[1]!)) clean(td[1]!)];
     if (cells.any((c) => c.isNotEmpty)) out.add(cells);
   }
   return out;
@@ -73,7 +91,7 @@ class ColumnMap {
       );
 }
 
-String _norm(String h) => h.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), ' ').trim();
+String _norm(String h) => h.toLowerCase().replaceAll(_nonAlnumRe, ' ').trim();
 
 bool _has(String h, List<String> words) => words.any((w) => RegExp('(^| )$w').hasMatch(h));
 
@@ -170,29 +188,29 @@ String _iso(int y, int m, int d) => '$y-${m.toString().padLeft(2, '0')}-${d.toSt
 /// Statement date → `yyyy-MM-dd`. Indian banks write day first (dd/MM/yyyy, dd-MMM-yy, "06 Oct 2026"); ISO and
 /// "Oct 06, 2026" are accepted too. A trailing time is ignored.
 String? parseStatementDate(String raw) {
-  final s = raw.trim().toLowerCase().replaceAll(',', ' ').replaceAll(RegExp(r'\s+'), ' ');
+  final s = raw.trim().toLowerCase().replaceAll(_commaRe, ' ').replaceAll(_wsRe, ' ');
   if (s.isEmpty) return null;
   int fullYear(int y) => y < 100 ? 2000 + y : y;
-  bool ok(int y, int m, int d) => y >= 2000 && y <= 2100 && m >= 1 && m <= 12 && d >= 1 && d <= DateTime(y, m + 1, 0).day;
+  bool ok(int y, int m, int d) => y >= 2000 && y <= 2100 && m >= 1 && m <= 12 && d >= 1 && d <= DateTime.utc(y, m + 1, 0).day;
 
-  var m = RegExp(r'^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})').firstMatch(s);
+  var m = _isoDateRe.firstMatch(s);
   if (m != null) {
     final y = int.parse(m[1]!), mo = int.parse(m[2]!), d = int.parse(m[3]!);
     return ok(y, mo, d) ? _iso(y, mo, d) : null;
   }
-  m = RegExp(r'^(\d{1,2})[-/. ](\d{1,2})[-/. ](\d{2,4})(?!\d)').firstMatch(s);
+  m = _numDateRe.firstMatch(s);
   if (m != null) {
     var d = int.parse(m[1]!), mo = int.parse(m[2]!);
     final y = fullYear(int.parse(m[3]!));
     if (mo > 12 && d <= 12) (d, mo) = (mo, d);
     return ok(y, mo, d) ? _iso(y, mo, d) : null;
   }
-  m = RegExp(r'^(\d{1,2})[-/. ]?([a-z]{3,4})[a-z]*[-/. ]?(\d{2,4})(?!\d)').firstMatch(s);
+  m = _dmyNamedDateRe.firstMatch(s);
   if (m != null && _mon.containsKey(m[2])) {
     final d = int.parse(m[1]!), mo = _mon[m[2]]!, y = fullYear(int.parse(m[3]!));
     return ok(y, mo, d) ? _iso(y, mo, d) : null;
   }
-  m = RegExp(r'^([a-z]{3,4})[a-z]* (\d{1,2}) (\d{4})').firstMatch(s);
+  m = _mdyNamedDateRe.firstMatch(s);
   if (m != null && _mon.containsKey(m[1])) {
     final d = int.parse(m[2]!), mo = _mon[m[1]]!, y = int.parse(m[3]!);
     return ok(y, mo, d) ? _iso(y, mo, d) : null;
@@ -208,7 +226,7 @@ int? parseStatementAmount(String raw) {
   var sign = 1;
   if (s.endsWith('dr') || s.endsWith('dr.')) sign = -1;
   if (s.startsWith('(') && s.endsWith(')')) sign = -1;
-  s = s.replaceAll(RegExp(r'(inr|rs\.?|₹|cr\.?$|dr\.?$|[,()\s])'), '');
+  s = s.replaceAll(_amtStripRe, '');
   if (s.startsWith('-')) {
     sign = -sign;
     s = s.substring(1);
@@ -225,7 +243,7 @@ bool _isCreditFlag(String v) {
   return s == 'cr' || s == 'c' || s == 'credit' || s == 'cr.' || s.startsWith('credit') || s == 'deposit' || s == 'received';
 }
 
-bool _isFailedStatus(String v) => RegExp(r'^(fail|failed|failure|declined|rejected|reversed|refunded|pending|cancel)', caseSensitive: false).hasMatch(v.trim());
+bool _isFailedStatus(String v) => _failedStatusRe.hasMatch(v.trim());
 
 // --------------------------------------------------------------------------------------- lines
 
@@ -256,10 +274,10 @@ class StatementLine {
 /// any lone 12-digit number.
 String? lineUtr(String narration, String? ref) {
   final t = narration.toUpperCase();
-  final upi = RegExp(r'UPI[\s/:\-]*(?:CR|IN|DR|P2P|P2M)?[\s/:\-]*(\d{12})(?!\d)').firstMatch(t);
+  final upi = _upiUtrRe.firstMatch(t);
   if (upi != null) return upi[1];
   // HDFC pads the reference with zeros to 16 digits.
-  final r = (ref ?? '').replaceAll(RegExp(r'\D'), '').replaceFirst(RegExp(r'^0+(?=\d{12}$)'), '');
+  final r = (ref ?? '').replaceAll(_nonDigitsRe, '').replaceFirst(_leadZeros12Re, '');
   if (r.length == 12) return r;
   return extractUtr(narration) ?? extractUtr(ref);
 }
@@ -336,8 +354,8 @@ ParsedStatement extractCredits(List<List<String>> rows, int headerIndex, ColumnM
         ? cell(r, map.narration)
         : [for (final c in textCols) cell(r, c)].where((s) => s.isNotEmpty).join(' / ');
     final refRaw = cell(r, map.ref);
-    final ref = refRaw.isEmpty || RegExp(r'^0+$').hasMatch(refRaw) ? null : refRaw;
-    final key = '$date|$amount|${narration.toUpperCase().replaceAll(RegExp(r'\s+'), ' ')}|${ref ?? ''}';
+    final ref = refRaw.isEmpty || _zerosOnlyRe.hasMatch(refRaw) ? null : refRaw;
+    final key = '$date|$amount|${narration.toUpperCase().replaceAll(_wsRe, ' ')}|${ref ?? ''}';
     final n = seen[key] = (seen[key] ?? 0) + 1;
     final utr = lineUtr(narration, ref);
     credits.add(StatementLine(

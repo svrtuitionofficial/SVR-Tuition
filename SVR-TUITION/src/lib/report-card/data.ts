@@ -143,62 +143,96 @@ export function summarizeFee(payments: RawReportInput['payments']): ReportCardDa
 export function buildReportCard(input: RawReportInput): ReportCardData {
   const sid = input.student.id
 
-  // Attendance: late still came to class.
-  const present = input.attendance.filter((a) => a.status === 'present').length
-  const late = input.attendance.filter((a) => a.status === 'late').length
-  const absent = input.attendance.filter((a) => a.status === 'absent').length
+  // Attendance: late still came to class (single pass).
+  let present = 0
+  let late = 0
+  let absent = 0
+  let lateMinutes = 0
+  for (const a of input.attendance) {
+    if (a.status === 'present') present++
+    else if (a.status === 'late') {
+      late++
+      if (a.late_minutes) lateMinutes += Number(a.late_minutes)
+    } else if (a.status === 'absent') absent++
+  }
   const total = present + late + absent
-  const lateMinutes = input.attendance.reduce((sum, a) => sum + (a.status === 'late' && a.late_minutes ? Number(a.late_minutes) : 0), 0)
   const attendance = { present, late, absent, total, percent: total ? Math.round(((present + late) / total) * 100) : null, lateMinutes }
 
-  // Tests & exams (quiz-backed exams excluded), with the class average of everyone marked.
+  // Index scored marks by exam and collect student remarks in one pass (avoids O(exams × marks)).
   const quizExams = new Set(input.quizExamIds)
+  const marksByExam = new Map<string, RawReportInput['marks']>()
+  const ownRemarks: string[] = []
+  for (const m of input.marks) {
+    if (m.student_id === sid && !quizExams.has(m.exam_id)) {
+      const r = (m.remarks ?? '').trim()
+      if (r && r !== QUIZ_REMARK) ownRemarks.push(r)
+    }
+    if (m.score == null) continue
+    const list = marksByExam.get(m.exam_id)
+    if (list) list.push(m)
+    else marksByExam.set(m.exam_id, [m])
+  }
+
+  // Tests & exams (quiz-backed exams excluded), with the class average of everyone marked.
   const assessments = input.exams
     .filter((e) => !quizExams.has(e.id))
     .sort((a, b) => a.exam_date.localeCompare(b.exam_date))
     .map((e) => {
       const totalMarks = Number(e.total_marks) || 0
-      const rows = input.marks.filter((m) => m.exam_id === e.id && m.score != null)
-      const own = rows.find((m) => m.student_id === sid)
-      const percent = pct(own?.score, totalMarks)
-      const classAverage = mean(rows.map((m) => pct(m.score, totalMarks)).filter((p): p is number => p != null))
-      return { name: e.name, date: e.exam_date, score: own?.score ?? null, total: totalMarks, percent, classAverage, grade: gradeFor(percent) }
+      const rows = marksByExam.get(e.id) ?? []
+      let ownScore: number | null = null
+      let classSum = 0
+      let classCount = 0
+      for (const m of rows) {
+        if (m.student_id === sid) ownScore = m.score
+        const p = pct(m.score, totalMarks)
+        if (p != null) {
+          classSum += p
+          classCount++
+        }
+      }
+      const percent = pct(ownScore, totalMarks)
+      const classAverage = classCount ? Math.round(classSum / classCount) : null
+      return { name: e.name, date: e.exam_date, score: ownScore, total: totalMarks, percent, classAverage, grade: gradeFor(percent) }
     })
   const averagePercent = mean(assessments.map((a) => a.percent).filter((p): p is number => p != null))
 
   const paperIds = new Set(input.testPapers.map((p) => p.id))
-  const papersDone = input.testSubmissions.filter((s) => paperIds.has(s.test_paper_id))
-  const testPapers = {
-    assigned: paperIds.size,
-    submitted: new Set(papersDone.map((s) => s.test_paper_id)).size,
-    graded: new Set(papersDone.filter((s) => s.graded_at || s.grade).map((s) => s.test_paper_id)).size,
+  const papersSubmitted = new Set<string>()
+  const papersGraded = new Set<string>()
+  for (const s of input.testSubmissions) {
+    if (!paperIds.has(s.test_paper_id)) continue
+    papersSubmitted.add(s.test_paper_id)
+    if (s.graded_at || s.grade) papersGraded.add(s.test_paper_id)
   }
+  const testPapers = { assigned: paperIds.size, submitted: papersSubmitted.size, graded: papersGraded.size }
 
-  const dueById = new Map(input.homework.map((h) => [h.id, h.due_date]))
+  const dueById = new Map(input.homework.map((h) => [h.id, h.due_date ? new Date(h.due_date).getTime() : null]))
   const submittedHw = new Map<string, boolean>()
   for (const s of input.homeworkSubmissions) {
     if (!dueById.has(s.homework_id)) continue
-    const due = dueById.get(s.homework_id)
-    const onTime = !due || !s.submitted_at || new Date(s.submitted_at).getTime() <= new Date(due).getTime()
+    const dueMs = dueById.get(s.homework_id)
+    const onTime = dueMs == null || !s.submitted_at || new Date(s.submitted_at).getTime() <= dueMs
     submittedHw.set(s.homework_id, (submittedHw.get(s.homework_id) ?? false) || onTime)
   }
-  const homework = { assigned: dueById.size, submitted: submittedHw.size, onTime: [...submittedHw.values()].filter(Boolean).length }
+  let hwOnTime = 0
+  for (const ok of submittedHw.values()) if (ok) hwOnTime++
+  const homework = { assigned: dueById.size, submitted: submittedHw.size, onTime: hwOnTime }
 
-  const quizPercents = input.quizSubmissions.map((q) => pct(q.score, q.max_score)).filter((p): p is number => p != null)
+  const quizPercents: number[] = []
+  for (const q of input.quizSubmissions) {
+    const p = pct(q.score, q.max_score)
+    if (p != null) quizPercents.push(p)
+  }
   const quizzes = { attempted: input.quizSubmissions.length, averagePercent: mean(quizPercents) }
 
   const fee = summarizeFee(input.payments)
 
   const remarks = [
-    ...new Set(
-      [
-        ...(input.approvedRemarks ?? []).map((r) => r.trim()).filter(Boolean),
-        ...input.marks
-        .filter((m) => m.student_id === sid && !quizExams.has(m.exam_id))
-        .map((m) => (m.remarks ?? '').trim())
-        .filter((r) => r && r !== QUIZ_REMARK),
-      ]
-    ),
+    ...new Set([
+      ...(input.approvedRemarks ?? []).map((r) => r.trim()).filter(Boolean),
+      ...ownRemarks,
+    ]),
   ]
 
   const overallPercent = averagePercent ?? quizzes.averagePercent

@@ -184,14 +184,23 @@ async function cachedRead(event, request, cacheName, immutable = false) {
   const hit = cache && await cache.match(request).catch(() => null);
   if (immutable && hit) return hit;
 
-  const network = fetch(request);
-  if (cache) {
-    event.waitUntil(network.then(response => {
-      if (api ? !shouldCacheApiResponse(response) : forbidsStorage(response)) return cache.delete(request);
-      if (response.ok) return cache.put(request, response.clone());
-    }).catch(() => {}));
+  const network = fetch(request).then(response => {
+    if (cache) {
+      // Clone BEFORE returning the response to the browser so body consumption cannot race with cache.put().
+      const copy = response.ok && !(api ? !shouldCacheApiResponse(response) : forbidsStorage(response))
+        ? response.clone()
+        : null;
+      const write = copy
+        ? cache.put(request, copy)
+        : cache.delete(request);
+      event.waitUntil(write.catch(() => {}));
+    }
+    return response;
+  });
+  if (hit) {
+    event.waitUntil(network.catch(() => {}));
+    return hit;
   }
-  if (hit) return hit;
   try {
     return await network;
   } catch {

@@ -92,16 +92,28 @@ String getEndOfMonthIST([Object? baseDate]) {
   return '${p.year}-${_pad2(p.month)}-${_pad2(lastDay)}';
 }
 
+final _amRe = RegExp(r'\bAM\b');
+final _pmRe = RegExp(r'\bPM\b');
+final _dateFmtCache = <String, DateFormat>{};
+
+DateFormat _dateFormat(String pattern) {
+  final hit = _dateFmtCache[pattern];
+  if (hit != null) return hit;
+  final created = DateFormat(pattern);
+  if (_dateFmtCache.length < 32) _dateFmtCache[pattern] = created;
+  return created;
+}
+
 /// Formats a Date/timestamp into a localized human-readable string in Asia/Kolkata.
 /// [pattern] is an intl DateFormat pattern (RN: Intl.DateTimeFormatOptions). Default "29 Aug 2026".
 /// am/pm is lower-cased to match the `en-IN` locale output.
 String formatDisplayDateIST([Object? dateInput, String pattern = 'd MMM y']) {
   final d = _toDate(dateInput);
   if (d == null) return '';
-  return _lowerAmPm(DateFormat(pattern).format(_ist(d)));
+  return _lowerAmPm(_dateFormat(pattern).format(_ist(d)));
 }
 
-String _lowerAmPm(String s) => s.replaceAll(RegExp(r'\bAM\b'), 'am').replaceAll(RegExp(r'\bPM\b'), 'pm');
+String _lowerAmPm(String s) => s.replaceAll(_amRe, 'am').replaceAll(_pmRe, 'pm');
 
 /// Validates whether a string is in valid YYYY-MM-DD calendar format.
 bool isValidDateString(Object? value) {
@@ -213,8 +225,8 @@ String formatNotificationTime(String? value) {
   final now = DateTime.now();
   bool sameDay(DateTime a, DateTime b) => a.day == b.day && a.month == b.month && a.year == b.year;
   final yesterday = now.subtract(const Duration(days: 1));
-  final timeStr = _lowerAmPm(DateFormat('h:mm a').format(date));
+  final timeStr = _lowerAmPm(_dateFormat('h:mm a').format(date));
   if (sameDay(date, now)) return 'Today, $timeStr';
   if (sameDay(date, yesterday)) return 'Yesterday, $timeStr';
-  return '${DateFormat('d MMM').format(date)} • $timeStr';
+  return '${_dateFormat('d MMM').format(date)} • $timeStr';
 }

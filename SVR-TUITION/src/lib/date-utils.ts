@@ -40,6 +40,8 @@ function toDate(input?: Date | string | number | null): Date | null {
   return null
 }
 
+const IST_OFFSET_MS = 330 * 60 * 1000 // Asia/Kolkata is fixed UTC+05:30 (no DST since 1945)
+
 /**
  * Extracts numeric components of a date in the Asia/Kolkata (IST) timezone.
  */
@@ -52,33 +54,14 @@ export function getISTDateParts(dateInput?: Date | string | number | null): {
   second: number
 } {
   const d = toDate(dateInput) || new Date()
-  
-  const formatter = new Intl.DateTimeFormat('en-US', {
-    timeZone: IST_TIMEZONE,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false,
-  })
-
-  const parts = formatter.formatToParts(d)
-  const partMap: Record<string, string> = {}
-  for (const part of parts) {
-    if (part.type !== 'literal') {
-      partMap[part.type] = part.value
-    }
-  }
-
+  const ist = new Date(d.getTime() + IST_OFFSET_MS)
   return {
-    year: Number(partMap.year || d.getUTCFullYear()),
-    month: Number(partMap.month || (d.getUTCMonth() + 1)),
-    day: Number(partMap.day || d.getUTCDate()),
-    hour: Number(partMap.hour === '24' ? '00' : partMap.hour || 0),
-    minute: Number(partMap.minute || 0),
-    second: Number(partMap.second || 0),
+    year: ist.getUTCFullYear(),
+    month: ist.getUTCMonth() + 1,
+    day: ist.getUTCDate(),
+    hour: ist.getUTCHours(),
+    minute: ist.getUTCMinutes(),
+    second: ist.getUTCSeconds(),
   }
 }
 
@@ -174,8 +157,8 @@ export function getStartOfMonthIST(baseDate?: Date | string | number | null): st
 export function getEndOfMonthIST(baseDate?: Date | string | number | null): string {
   const d = toDate(baseDate) || new Date()
   const { year, month } = getISTDateParts(d)
-  // Day 0 of next month is the last day of the current month
-  const lastDay = new Date(year, month, 0).getDate()
+  // Day 0 of next month is the last day of the current month (UTC avoids host-TZ drift).
+  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate()
   return `${year}-${String(month).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`
 }
 

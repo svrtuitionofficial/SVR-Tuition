@@ -46,8 +46,8 @@ export async function GET(req: NextRequest) {
     if (!supabase) {
       return NextResponse.json({ error: 'Service unavailable' }, { status: 503 })
     }
-    const { data: { session } } = await supabase.auth.getSession()
-    if (!session) {
+    const { data: { user } } = await supabase.auth.getUser()
+    if (!user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
@@ -66,7 +66,8 @@ export async function GET(req: NextRequest) {
     const safeAsciiName = finalFileName.replace(/[^\w\s\-\.\(\)\[\]]/g, '_').trim() || 'question-paper.pdf'
     const encodedFileName = encodeURIComponent(finalFileName)
 
-    return new NextResponse(new Uint8Array(buffer), {
+    const body = new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength) as unknown as BodyInit
+    return new NextResponse(body, {
       status: 200,
       headers: {
         'Content-Type': mimeType,

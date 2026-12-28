@@ -43,7 +43,8 @@ export async function GET(request: NextRequest) {
   if (!limit.success) return tooManyRequests(limit, 'Too many downloads this hour. Please try again later.')
   try {
     const { zip, name } = await buildDownload(db, viewer.userId, deadline())
-    return new NextResponse(new Uint8Array(zip), {
+    const body = new Uint8Array(zip.buffer, zip.byteOffset, zip.byteLength) as unknown as BodyInit
+    return new NextResponse(body, {
       headers: {
         'Content-Type': 'application/zip',
         'Content-Disposition': `attachment; filename="${name}"`,

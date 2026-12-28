@@ -94,6 +94,8 @@ export interface ZipOptions {
   level?: number
   /** Timestamp written to ZIP headers (UTC). Defaults to now. */
   date?: Date
+  /** Max concurrent zlib deflate tasks. Defaults to 4 (matches Node's default libuv threadpool). */
+  concurrency?: number
 }
 
 interface PreparedEntry {
@@ -115,9 +117,16 @@ const VERSION_NEEDED = 20 // 2.0 (supports DEFLATE + UTF-8)
 export async function buildZipBuffer(entries: ZipEntry[], options: ZipOptions = {}): Promise<Buffer> {
   const level = options.level ?? 6
   const { dosTime, dosDate } = toDosDateTime(options.date ?? new Date())
+  const concurrency = Math.max(1, Math.floor(options.concurrency ?? 4))
 
-  const prepared: PreparedEntry[] = await Promise.all(
-    entries.map(async (entry) => {
+  const prepared: PreparedEntry[] = new Array(entries.length)
+  let nextIndex = 0
+  const workerCount = Math.min(concurrency, entries.length)
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (true) {
+      const i = nextIndex++
+      if (i >= entries.length) return
+      const entry = entries[i]
       const name = entry.name.replace(/^\/+/, '')
       const nameBytes = Buffer.from(name, 'utf8')
       const raw =
@@ -133,12 +142,14 @@ export async function buildZipBuffer(entries: ZipEntry[], options: ZipOptions = 
       if (shouldCompress) {
         const deflated = await deflateRawAsync(raw, { level })
         if (deflated.length < raw.length) {
-          return { nameBytes, rawSize: raw.length, payload: deflated, method: 8 as const, checksum }
+          prepared[i] = { nameBytes, rawSize: raw.length, payload: deflated, method: 8 as const, checksum }
+          continue
         }
       }
-      return { nameBytes, rawSize: raw.length, payload: raw, method: 0 as const, checksum }
-    })
-  )
+      prepared[i] = { nameBytes, rawSize: raw.length, payload: raw, method: 0 as const, checksum }
+    }
+  })
+  await Promise.all(workers)
 
   // Compute exact output size up front so we do a single Buffer allocation.
   let centralSize = 0

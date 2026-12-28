@@ -199,28 +199,46 @@ async function syncTutors(): Promise<SyncResult> {
   }
 }
 
-async function syncBatches(): Promise<SyncResult> {
+type SharedRef = {
+  profiles?: Array<{ id: string; full_name: string | null; email: string; role: string }>
+  batches?: Array<{ id: string; name: string }>
+}
+
+async function loadProfiles(supabase: NonNullable<ReturnType<typeof createAdminClient>>, shared?: SharedRef) {
+  if (shared?.profiles) return shared.profiles
+  const { data, error } = await all(supabase.from('profiles').select('id, full_name, email, role'))
+  if (error) throw error
+  return (data ?? []) as Array<{ id: string; full_name: string | null; email: string; role: string }>
+}
+
+async function loadBatchesRef(supabase: NonNullable<ReturnType<typeof createAdminClient>>, shared?: SharedRef) {
+  if (shared?.batches) return shared.batches
+  const { data, error } = await all(supabase.from('batches').select('id, name'))
+  if (error) throw error
+  return (data ?? []) as Array<{ id: string; name: string }>
+}
+
+async function syncBatches(shared?: SharedRef): Promise<SyncResult> {
   const supabase = createAdminClient()
   if (!supabase) return { sheet: 'Batches', rowCount: 0, success: false, error: 'Supabase admin client not configured' }
 
   try {
-    const [batchesRes, enrollmentsRes, batchTutorsRes, profilesRes] = await Promise.all([
-      all(supabase.from('batches').select('*').order('name')),
+    const [batchesRes, enrollmentsRes, batchTutorsRes, allProfiles] = await Promise.all([
+      all(supabase.from('batches').select('id, name, subject, capacity, is_active, created_at').order('name')),
       all(supabase.from('enrollments').select('batch_id, student_id').eq('is_active', true)),
       all(supabase.from('batch_tutors').select('batch_id, tutor_id, is_primary')),
-      all(supabase.from('profiles').select('id, full_name').eq('role', 'tutor')),
+      loadProfiles(supabase, shared),
     ])
 
     if (batchesRes.error) throw batchesRes.error
 
     type EnrollmentRow = { batch_id: string; student_id: string }
     type BatchTutorRow = { batch_id: string; tutor_id: string; is_primary: boolean }
-    type ProfileRow = { id: string; full_name: string | null }
     type BatchRow = { id: string; name: string; subject: string; capacity: number; is_active: boolean; created_at: string }
 
     const enrollments = (enrollmentsRes.data ?? []) as EnrollmentRow[]
     const batchTutors = (batchTutorsRes.data ?? []) as BatchTutorRow[]
-    const profiles = (profilesRes.data ?? []) as ProfileRow[]
+    const profiles = allProfiles.filter((p) => p.role === 'tutor')
     const batches = (batchesRes.data ?? []) as BatchRow[]
 
     const enrollmentCounts = new Map<string, number>()
@@ -255,19 +273,19 @@ async function syncBatches(): Promise<SyncResult> {
   }
 }
 
-async function syncAttendance(): Promise<SyncResult> {
+async function syncAttendance(shared?: SharedRef): Promise<SyncResult> {
   const supabase = createAdminClient()
   if (!supabase) return { sheet: 'Attendance', rowCount: 0, success: false, error: 'Supabase admin client not configured' }
 
   try {
-    const [attendanceRes, profilesRes, batchesRes] = await Promise.all([
+    const [attendanceRes, profileRows, batchRows] = await Promise.all([
       all(supabase
         .from('attendance')
-        .select('*')
+        .select('date, student_id, batch_id, status, notes, marked_by')
         .order('date', { ascending: false })
         .limit(5000), 5000),
-      all(supabase.from('profiles').select('id, full_name')),
-      all(supabase.from('batches').select('id, name')),
+      loadProfiles(supabase, shared),
+      loadBatchesRef(supabase, shared),
     ])
 
     if (attendanceRes.error) throw attendanceRes.error
@@ -280,8 +298,6 @@ async function syncAttendance(): Promise<SyncResult> {
       notes: string | null
       marked_by: string | null
     }>
-    const profileRows = (profilesRes.data ?? []) as Array<{ id: string; full_name: string | null }>
-    const batchRows = (batchesRes.data ?? []) as Array<{ id: string; name: string }>
 
     const studentMap = new Map(profileRows.map((p) => [p.id, p.full_name ?? 'Unknown']))
     const batchMap = new Map(batchRows.map((b) => [b.id, b.name]))
@@ -304,14 +320,14 @@ async function syncAttendance(): Promise<SyncResult> {
   }
 }
 
-async function syncPayments(): Promise<SyncResult> {
+async function syncPayments(shared?: SharedRef): Promise<SyncResult> {
   const supabase = createAdminClient()
   if (!supabase) return { sheet: 'Payments', rowCount: 0, success: false, error: 'Supabase admin client not configured' }
 
   try {
-    const [paymentsRes, profilesRes] = await Promise.all([
-      all(supabase.from('payments').select('*').order('created_at', { ascending: false })),
-      all(supabase.from('profiles').select('id, full_name, email').eq('role', 'student')),
+    const [paymentsRes, allProfiles] = await Promise.all([
+      all(supabase.from('payments').select('student_id, amount, status, month, year, due_date, paid_at, description, is_overdue, payment_method').order('created_at', { ascending: false })),
+      loadProfiles(supabase, shared),
     ])
 
     if (paymentsRes.error) throw paymentsRes.error
@@ -328,7 +344,7 @@ async function syncPayments(): Promise<SyncResult> {
       is_overdue: boolean
       payment_method: string | null
     }>
-    const paymentStudentRows = (profilesRes.data ?? []) as Array<{ id: string; full_name: string | null; email: string }>
+    const paymentStudentRows = allProfiles.filter((p) => p.role === 'student')
 
     const studentMap = new Map(paymentStudentRows.map((p) => [p.id, `${p.full_name ?? 'Unknown'} (${p.email})`]))
 
@@ -352,16 +368,16 @@ async function syncPayments(): Promise<SyncResult> {
   }
 }
 
-async function syncMarks(): Promise<SyncResult> {
+async function syncMarks(shared?: SharedRef): Promise<SyncResult> {
   const supabase = createAdminClient()
   if (!supabase) return { sheet: 'Marks', rowCount: 0, success: false, error: 'Supabase admin client not configured' }
 
   try {
-    const [marksRes, examsRes, profilesRes, batchesRes] = await Promise.all([
-      all(supabase.from('marks').select('*').order('created_at', { ascending: false })),
+    const [marksRes, examsRes, markStudentRows, markBatchRows] = await Promise.all([
+      all(supabase.from('marks').select('exam_id, student_id, score, remarks').order('created_at', { ascending: false })),
       all(supabase.from('exams').select('id, name, batch_id, total_marks, exam_date')),
-      all(supabase.from('profiles').select('id, full_name')),
-      all(supabase.from('batches').select('id, name')),
+      loadProfiles(supabase, shared),
+      loadBatchesRef(supabase, shared),
     ])
 
     if (marksRes.error) throw marksRes.error
@@ -379,8 +395,6 @@ async function syncMarks(): Promise<SyncResult> {
       total_marks: number
       exam_date: string
     }>
-    const markStudentRows = (profilesRes.data ?? []) as Array<{ id: string; full_name: string | null }>
-    const markBatchRows = (batchesRes.data ?? []) as Array<{ id: string; name: string }>
 
     const examMap = new Map(examRows.map((e) => [e.id, e]))
     const studentMap = new Map(markStudentRows.map((p) => [p.id, p.full_name ?? 'Unknown']))
@@ -413,15 +427,15 @@ async function syncMarks(): Promise<SyncResult> {
   }
 }
 
-async function syncHomework(): Promise<SyncResult> {
+async function syncHomework(shared?: SharedRef): Promise<SyncResult> {
   const supabase = createAdminClient()
   if (!supabase) return { sheet: 'Homework', rowCount: 0, success: false, error: 'Supabase admin client not configured' }
 
   try {
-    const [hwRes, submissionsRes, batchesRes] = await Promise.all([
-      all(supabase.from('homework').select('*').order('created_at', { ascending: false })),
+    const [hwRes, submissionsRes, homeworkBatchRows] = await Promise.all([
+      all(supabase.from('homework').select('id, title, batch_id, due_date, is_locked, created_at').order('created_at', { ascending: false })),
       all(supabase.from('homework_submissions').select('homework_id')),
-      all(supabase.from('batches').select('id, name')),
+      loadBatchesRef(supabase, shared),
     ])
 
     if (hwRes.error) throw hwRes.error
@@ -435,7 +449,6 @@ async function syncHomework(): Promise<SyncResult> {
       created_at: string
     }>
     const homeworkSubmissionRows = (submissionsRes.data ?? []) as Array<{ homework_id: string }>
-    const homeworkBatchRows = (batchesRes.data ?? []) as Array<{ id: string; name: string }>
 
     const batchMap = new Map(homeworkBatchRows.map((b) => [b.id, b.name]))
     const submissionCounts = new Map<string, number>()
@@ -470,15 +483,33 @@ export async function runSync(type: SyncType): Promise<SyncResult[]> {
   // Ensure all required sheets exist first
   await ensureSheets(ALL_SHEETS)
 
+  const shared: SharedRef | undefined =
+    type === 'all'
+      ? await (async () => {
+          const supabase = createAdminClient()
+          if (!supabase) return undefined
+          try {
+            const [profiles, batches] = await Promise.all([
+              loadProfiles(supabase),
+              loadBatchesRef(supabase),
+            ])
+            return { profiles, batches }
+          } catch {
+            // Preserve per-sheet error reporting if preloading fails.
+            return undefined
+          }
+        })()
+      : undefined
+
   const syncMap: Record<Exclude<SyncType, 'all'>, () => Promise<SyncResult>> = {
     dashboard: syncDashboard,
     students: syncStudents,
     tutors: syncTutors,
-    batches: syncBatches,
-    attendance: syncAttendance,
-    payments: syncPayments,
-    marks: syncMarks,
-    homework: syncHomework,
+    batches: () => syncBatches(shared),
+    attendance: () => syncAttendance(shared),
+    payments: () => syncPayments(shared),
+    marks: () => syncMarks(shared),
+    homework: () => syncHomework(shared),
   }
 
   if (type === 'all') {

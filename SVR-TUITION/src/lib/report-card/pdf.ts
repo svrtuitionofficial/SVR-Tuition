@@ -106,10 +106,18 @@ class Writer {
   }
 
   fit(t: string, size: number, font: PDFFont, maxWidth?: number): string {
-    let s = pdfSafe(t)
-    if (!maxWidth) return s
-    while (s.length > 1 && font.widthOfTextAtSize(s, size) > maxWidth) s = s.slice(0, -2) + '…'
-    return s
+    const s = pdfSafe(t)
+    if (!maxWidth || s.length <= 1 || font.widthOfTextAtSize(s, size) <= maxWidth) return s
+    // Binary search matches the exact prefix length of trimming 2 chars + '…' (O(log n) font measurements).
+    const ellW = font.widthOfTextAtSize('…', size)
+    let lo = 0
+    let hi = s.length - 1
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1
+      if (font.widthOfTextAtSize(s.slice(0, mid), size) + ellW <= maxWidth) lo = mid
+      else hi = mid - 1
+    }
+    return lo <= 0 ? s.slice(0, 1) : s.slice(0, lo) + '…'
   }
 
   text(t: string, x: number, size: number, opts: { font?: PDFFont; color?: RGB; y?: number; maxWidth?: number } = {}) {

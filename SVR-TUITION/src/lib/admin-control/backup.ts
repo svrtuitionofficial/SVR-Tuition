@@ -113,7 +113,7 @@ export async function zipExport(exp: TableExport, createdAt = new Date()): Promi
     },
     ...Object.entries(exp.files).map(([name, content]) => ({ name, data: content })),
   ]
-  return buildZipBuffer(entries, { level: 6, date: createdAt })
+  return buildZipBuffer(entries, { level: 6, date: createdAt, concurrency: 4 })
 }
 
 async function recordStart(db: AnyDb, trigger: 'manual' | 'cron' | 'download', userId: string | null): Promise<string> {

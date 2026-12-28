@@ -54,6 +54,11 @@ const supabaseRemotePatterns: RemotePattern[] = supabaseHost
   ])
   : []
 
+const isProduction = process.env.NODE_ENV === 'production'
+const cspScriptSrc = isProduction
+  ? "script-src 'self' 'unsafe-inline'"
+  : "script-src 'self' 'unsafe-eval' 'unsafe-inline'"
+
 const nextConfig: NextConfig = {
   ...(isStagingBuild ? { env: { NEXT_PUBLIC_APP_ENV: 'staging' } } : {}),
 
@@ -151,11 +156,11 @@ const nextConfig: NextConfig = {
             ? [{ key: 'X-Robots-Tag', value: 'noindex, nofollow, noarchive' }]
             : []),
           {
-            // Content Security Policy
+            // Content Security Policy (drop 'unsafe-eval' in production builds)
             key: 'Content-Security-Policy',
             value: [
               "default-src 'self'",
-              "script-src 'self' 'unsafe-eval' 'unsafe-inline'",
+              cspScriptSrc,
               "style-src 'self' 'unsafe-inline'",
               "font-src 'self' data:",
               "img-src 'self' data: blob: https: http:",
@@ -190,9 +195,9 @@ const nextConfig: NextConfig = {
   },
 
   // Experimental features for critical-path CSS handling and optimized barrel imports.
+  // Keep inlineCss disabled so the CSS bundle is cached once instead of duplicated across HTML & RSC payloads.
   experimental: {
     optimizeCss: true,
-    inlineCss: true,
     optimizePackageImports: ['lucide-react', 'date-fns', 'framer-motion', 'recharts'],
   },
 

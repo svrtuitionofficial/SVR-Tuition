@@ -55,13 +55,24 @@ function transactionDone(tx: IDBTransaction): Promise<void> {
   })
 }
 
+let cachedDbName: string | null = null
+let cachedDbPromise: Promise<IDBDatabase | null> | null = null
+let cachedIndexedDB: IDBFactory | null = null
+
 async function openDatabase(): Promise<IDBDatabase | null> {
   if (!isBrowser()) {
     return null
   }
 
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open(getOfflineDbName(), DB_VERSION)
+  const dbName = getOfflineDbName()
+  if (cachedDbPromise && cachedDbName === dbName && cachedIndexedDB === indexedDB) {
+    return cachedDbPromise
+  }
+
+  cachedDbName = dbName
+  cachedIndexedDB = indexedDB
+  const promise = new Promise<IDBDatabase | null>((resolve, reject) => {
+    const request = indexedDB.open(dbName, DB_VERSION)
 
     request.onupgradeneeded = () => {
       const db = request.result
@@ -75,9 +86,34 @@ async function openDatabase(): Promise<IDBDatabase | null> {
       }
     }
 
-    request.onsuccess = () => resolve(request.result)
-    request.onerror = () => reject(request.error)
+    request.onsuccess = () => {
+      const db = request.result
+      const reset = () => {
+        if (cachedDbPromise === promise) {
+          cachedDbPromise = null
+          cachedDbName = null
+          cachedIndexedDB = null
+        }
+      }
+      db.onversionchange = () => {
+        reset()
+        db.close?.()
+      }
+      db.onclose = reset
+      resolve(db)
+    }
+    request.onerror = () => {
+      if (cachedDbPromise === promise) {
+        cachedDbPromise = null
+        cachedDbName = null
+        cachedIndexedDB = null
+      }
+      reject(request.error)
+    }
   })
+
+  cachedDbPromise = promise
+  return promise
 }
 
 function createQueueId() {

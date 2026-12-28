@@ -16,9 +16,9 @@ export async function GET(
     if (!supabase) {
       return NextResponse.json({ error: 'Service unavailable' }, { status: 503 })
     }
-    const { data: { session } } = await supabase.auth.getSession()
+    const { data: { user } } = await supabase.auth.getUser()
 
-    if (!session) {
+    if (!user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
@@ -26,7 +26,7 @@ export async function GET(
     const { data: enrollments } = await supabase
       .from('enrollments')
       .select('batch_id')
-      .eq('student_id', session.user.id)
+      .eq('student_id', user.id)
       .eq('is_active', true)
 
     const batchIds = enrollments?.map(e => e.batch_id).filter(Boolean) || []
@@ -37,9 +37,9 @@ export async function GET(
       .select('folder:question_paper_folders!inner(drive_folder_id)')
 
     if (batchIds.length > 0) {
-      query = query.or(`student_id.eq.${session.user.id},batch_id.in.(${batchIds.join(',')})`)
+      query = query.or(`student_id.eq.${user.id},batch_id.in.(${batchIds.join(',')})`)
     } else {
-      query = query.eq('student_id', session.user.id)
+      query = query.eq('student_id', user.id)
     }
 
     const { data: assignments, error: assignError } = await query

@@ -39,6 +39,16 @@ test('quota errors do not discard a network response', async () => {
   await Promise.all(background)
 })
 
+test('cache miss clones response before caller consumes the body', async () => {
+  const { request, cache, background } = worker()
+  const res = await request('/logo.png')
+  expect(await res?.text()).toBe('live')
+  await Promise.all(background)
+  expect(cache.put).toHaveBeenCalledTimes(1)
+  const stored = cache.put.mock.calls[0][1] as Response
+  expect(await stored.text()).toBe('live')
+})
+
 test('immutable cache hits skip the network', async () => {
   const { request, cache, fetch } = worker()
   cache.match.mockResolvedValue(new Response('cached'))

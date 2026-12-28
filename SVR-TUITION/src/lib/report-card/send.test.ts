@@ -8,7 +8,7 @@ vi.mock('./data', async (orig) => ({
 }))
 vi.mock('./pdf', () => ({ buildReportCardPdf: vi.fn(async () => new Uint8Array([37, 80, 68, 70])) }))
 
-import { dedupeRecipients, isDailyLimitError, isDeliverableEmail, ReportCardsUnavailableError, runReportCardEmails } from './send'
+import { alreadyEmailed, dedupeRecipients, isDailyLimitError, isDeliverableEmail, ReportCardsUnavailableError, runReportCardEmails } from './send'
 import { buildWhatsAppQueue, canViewReportCard, decideScope, phoneKey, type ScopeStudent } from './scope'
 
 describe('recipients', () => {
@@ -45,12 +45,23 @@ function fakeDb(opts: { sent?: string[]; missingTable?: boolean; parents?: Array
           ? { data: opts.parents ? [{ parent_id: 'p1', can_receive_notifications: true }] : [], error: null }
           : { data: opts.parents ?? [], error: null }
     const q: Record<string, unknown> = {}
-    for (const m of ['select', 'eq', 'in']) q[m] = () => q
+    let slice: [number, number] | null = null
+    for (const m of ['select', 'eq', 'in', 'order']) q[m] = () => q
+    q.range = (from: number, to: number) => {
+      slice = [from, to]
+      return q
+    }
     q.insert = async (row: Record<string, unknown>) => {
       inserts.push(row)
       return { error: null }
     }
-    q.then = (res: (v: unknown) => unknown) => Promise.resolve(result).then(res)
+    q.then = (res: (v: unknown) => unknown) => {
+      const r =
+        slice && Array.isArray(result.data)
+          ? { data: result.data.slice(slice[0], slice[1] + 1), error: result.error }
+          : result
+      return Promise.resolve(r).then(res)
+    }
     return q
   }
   return { db: { from }, inserts }
@@ -97,6 +108,15 @@ describe('runReportCardEmails', () => {
     const { db } = fakeDb({ missingTable: true })
     await expect(run(db, ['a'])).rejects.toBeInstanceOf(ReportCardsUnavailableError)
     expect(sendMail).not.toHaveBeenCalled()
+  })
+
+  it('paginates alreadyEmailed past the 1000-row PostgREST cap', async () => {
+    const sentIds = Array.from({ length: 1205 }, (_, i) => `s-${i}`)
+    const { db } = fakeDb({ sent: sentIds })
+    const found = await alreadyEmailed(db as never, 9, 2026)
+    expect(found.size).toBe(1205)
+    expect(found.has('s-0')).toBe(true)
+    expect(found.has('s-1204')).toBe(true)
   })
 })
 

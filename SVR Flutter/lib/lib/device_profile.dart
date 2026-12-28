@@ -124,17 +124,22 @@ class PerfBudget {
     required this.isolateJsonThresholdBytes,
   });
 
+  static const _ultra = PerfBudget(level: PerfLevel.ultra, motionScale: 1, staggerLimit: 30, decorativeMotion: true, shadows: true, ripples: true, haptics: true, imageCacheBytes: 200 << 20, imageCacheEntries: 1500, imageDecodeScale: 2, listPageSize: 80, listCacheExtent: 1000, downloadConcurrency: 6, realtimeEventsPerSecond: 20, presenceBroadcast: true, prefetch: true, isolateJsonThresholdBytes: 256 << 10);
+  static const _ultraReduced = PerfBudget(level: PerfLevel.ultra, motionScale: 0, staggerLimit: 30, decorativeMotion: false, shadows: true, ripples: true, haptics: true, imageCacheBytes: 200 << 20, imageCacheEntries: 1500, imageDecodeScale: 2, listPageSize: 80, listCacheExtent: 1000, downloadConcurrency: 6, realtimeEventsPerSecond: 20, presenceBroadcast: true, prefetch: true, isolateJsonThresholdBytes: 256 << 10);
+  static const _high = PerfBudget(level: PerfLevel.high, motionScale: 1, staggerLimit: 24, decorativeMotion: true, shadows: true, ripples: true, haptics: true, imageCacheBytes: 120 << 20, imageCacheEntries: 1000, imageDecodeScale: 2, listPageSize: 60, listCacheExtent: 800, downloadConcurrency: 6, realtimeEventsPerSecond: 15, presenceBroadcast: true, prefetch: true, isolateJsonThresholdBytes: 128 << 10);
+  static const _highReduced = PerfBudget(level: PerfLevel.high, motionScale: 0, staggerLimit: 24, decorativeMotion: false, shadows: true, ripples: true, haptics: true, imageCacheBytes: 120 << 20, imageCacheEntries: 1000, imageDecodeScale: 2, listPageSize: 60, listCacheExtent: 800, downloadConcurrency: 6, realtimeEventsPerSecond: 15, presenceBroadcast: true, prefetch: true, isolateJsonThresholdBytes: 128 << 10);
+  static const _balanced = PerfBudget(level: PerfLevel.balanced, motionScale: 0.8, staggerLimit: 12, decorativeMotion: true, shadows: true, ripples: true, haptics: true, imageCacheBytes: 60 << 20, imageCacheEntries: 500, imageDecodeScale: 1.5, listPageSize: 40, listCacheExtent: 500, downloadConcurrency: 4, realtimeEventsPerSecond: 10, presenceBroadcast: true, prefetch: false, isolateJsonThresholdBytes: 64 << 10);
+  static const _balancedReduced = PerfBudget(level: PerfLevel.balanced, motionScale: 0, staggerLimit: 12, decorativeMotion: false, shadows: true, ripples: true, haptics: true, imageCacheBytes: 60 << 20, imageCacheEntries: 500, imageDecodeScale: 1.5, listPageSize: 40, listCacheExtent: 500, downloadConcurrency: 4, realtimeEventsPerSecond: 10, presenceBroadcast: true, prefetch: false, isolateJsonThresholdBytes: 64 << 10);
+  static const _lite = PerfBudget(level: PerfLevel.lite, motionScale: 0.55, staggerLimit: 5, decorativeMotion: false, shadows: false, ripples: false, haptics: true, imageCacheBytes: 24 << 20, imageCacheEntries: 150, imageDecodeScale: 1, listPageSize: 20, listCacheExtent: 250, downloadConcurrency: 2, realtimeEventsPerSecond: 5, presenceBroadcast: false, prefetch: false, isolateJsonThresholdBytes: 32 << 10);
+  static const _liteReduced = PerfBudget(level: PerfLevel.lite, motionScale: 0, staggerLimit: 5, decorativeMotion: false, shadows: false, ripples: false, haptics: true, imageCacheBytes: 24 << 20, imageCacheEntries: 150, imageDecodeScale: 1, listPageSize: 20, listCacheExtent: 250, downloadConcurrency: 2, realtimeEventsPerSecond: 5, presenceBroadcast: false, prefetch: false, isolateJsonThresholdBytes: 32 << 10);
+
   factory PerfBudget.forLevel(PerfLevel level, {bool reduceMotion = false, double refreshRate = 60}) {
-    switch (level) {
-      case PerfLevel.ultra:
-        return PerfBudget(level: level, motionScale: reduceMotion ? 0 : 1, staggerLimit: 30, decorativeMotion: !reduceMotion, shadows: true, ripples: true, haptics: true, imageCacheBytes: 200 << 20, imageCacheEntries: 1500, imageDecodeScale: 2, listPageSize: 80, listCacheExtent: 1000, downloadConcurrency: 6, realtimeEventsPerSecond: 20, presenceBroadcast: true, prefetch: true, isolateJsonThresholdBytes: 256 << 10);
-      case PerfLevel.high:
-        return PerfBudget(level: level, motionScale: reduceMotion ? 0 : 1, staggerLimit: 24, decorativeMotion: !reduceMotion, shadows: true, ripples: true, haptics: true, imageCacheBytes: 120 << 20, imageCacheEntries: 1000, imageDecodeScale: 2, listPageSize: 60, listCacheExtent: 800, downloadConcurrency: 6, realtimeEventsPerSecond: 15, presenceBroadcast: true, prefetch: true, isolateJsonThresholdBytes: 128 << 10);
-      case PerfLevel.balanced:
-        return PerfBudget(level: level, motionScale: reduceMotion ? 0 : 0.8, staggerLimit: 12, decorativeMotion: !reduceMotion, shadows: true, ripples: true, haptics: true, imageCacheBytes: 60 << 20, imageCacheEntries: 500, imageDecodeScale: 1.5, listPageSize: 40, listCacheExtent: 500, downloadConcurrency: 4, realtimeEventsPerSecond: 10, presenceBroadcast: true, prefetch: false, isolateJsonThresholdBytes: 64 << 10);
-      case PerfLevel.lite:
-        return PerfBudget(level: level, motionScale: reduceMotion ? 0 : 0.55, staggerLimit: 5, decorativeMotion: false, shadows: false, ripples: false, haptics: true, imageCacheBytes: 24 << 20, imageCacheEntries: 150, imageDecodeScale: 1, listPageSize: 20, listCacheExtent: 250, downloadConcurrency: 2, realtimeEventsPerSecond: 5, presenceBroadcast: false, prefetch: false, isolateJsonThresholdBytes: 32 << 10);
-    }
+    return switch (level) {
+      PerfLevel.ultra => reduceMotion ? _ultraReduced : _ultra,
+      PerfLevel.high => reduceMotion ? _highReduced : _high,
+      PerfLevel.balanced => reduceMotion ? _balancedReduced : _balanced,
+      PerfLevel.lite => reduceMotion ? _liteReduced : _lite,
+    };
   }
 }
 

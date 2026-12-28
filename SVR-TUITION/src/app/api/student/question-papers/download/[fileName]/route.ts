@@ -29,8 +29,8 @@ export async function GET(
     if (!supabase) {
       return NextResponse.json({ error: 'Service unavailable' }, { status: 503 })
     }
-    const { data: { session } } = await supabase.auth.getSession()
-    if (!session) {
+    const { data: { user } } = await supabase.auth.getUser()
+    if (!user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
@@ -48,7 +48,8 @@ export async function GET(
     const buffer = await downloadFileBufferFromDrive(fileId)
     const safeHeaderFileName = finalFileName.replace(/["\r\n]/g, '_').trim()
 
-    return new NextResponse(new Uint8Array(buffer), {
+    const body = new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength) as unknown as BodyInit
+    return new NextResponse(body, {
       status: 200,
       headers: {
         'Content-Type': mimeType,

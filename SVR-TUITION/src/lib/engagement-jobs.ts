@@ -56,7 +56,11 @@ async function familyOf(client: Db, studentIds: string[]) {
       client.from('parent_student').select('parent_id, student_id').in('student_id', ids).eq('can_receive_notifications', true),
     ])
     for (const s of (students || []) as { id: string; full_name: string | null; email: string }[]) names.set(s.id, s.full_name?.trim() || s.email)
-    for (const l of (links || []) as { parent_id: string; student_id: string }[]) parents.set(l.student_id, [...(parents.get(l.student_id) || []), l.parent_id])
+    for (const l of (links || []) as { parent_id: string; student_id: string }[]) {
+      const list = parents.get(l.student_id)
+      if (list) list.push(l.parent_id)
+      else parents.set(l.student_id, [l.parent_id])
+    }
   }
   return { names, parents }
 }
@@ -70,7 +74,11 @@ async function deliver(client: Db, items: Delivery[], opts: DeliverOptions = {})
   const out = { notifications: 0, pushSent: 0, alreadySent: 0, remaining: 0, stoppedEarly: false }
   if (items.length === 0) return out
   const groups = new Map<string, Delivery[]>()
-  for (const item of items) groups.set(item.claim, [...(groups.get(item.claim) || []), item])
+  for (const item of items) {
+    const list = groups.get(item.claim)
+    if (list) list.push(item)
+    else groups.set(item.claim, [item])
+  }
   const keys = [...groups.keys()]
   for (let i = 0; i < keys.length; i += 100) {
     if (opts.deadlineAt !== undefined && Date.now() >= opts.deadlineAt) {
@@ -195,7 +203,14 @@ export async function runWeeklyDigest({ deadlineAt, scheduled = false }: { deadl
 
   const enrollments = await fetchAll<{ student_id: string; batch_id: string }>((f, t) => client.from('enrollments').select('student_id, batch_id').eq('is_active', true).range(f, t))
   const batchesOf = new Map<string, Set<string>>()
-  for (const e of enrollments) batchesOf.set(e.student_id, (batchesOf.get(e.student_id) || new Set()).add(e.batch_id))
+  for (const e of enrollments) {
+    let set = batchesOf.get(e.student_id)
+    if (!set) {
+      set = new Set()
+      batchesOf.set(e.student_id, set)
+    }
+    set.add(e.batch_id)
+  }
   const studentIds = [...batchesOf.keys()]
   if (studentIds.length === 0) return { success: true, skipped: true, reason: 'No enrolled students.' }
 
@@ -211,26 +226,54 @@ export async function runWeeklyDigest({ deadlineAt, scheduled = false }: { deadl
     for (const s of rows) submitted.add(`${s.homework_id}:${s.student_id}`)
   }
 
-  const group = <T extends { student_id: string }>(rows: T[]) => rows.reduce((m, r) => m.set(r.student_id, [...(m.get(r.student_id) || []), r]), new Map<string, T[]>())
+  const group = <T extends { student_id: string }>(rows: T[]) => {
+    const m = new Map<string, T[]>()
+    for (const r of rows) {
+      const list = m.get(r.student_id)
+      if (list) list.push(r)
+      else m.set(r.student_id, [r])
+    }
+    return m
+  }
   const attBy = group(attendance)
   const marksBy = group(marks)
+  const hwByStudent = new Map<string, typeof homework>()
+  const hwByBatch = new Map<string, typeof homework>()
+  for (const h of homework) {
+    const target = h.student_id ? hwByStudent : hwByBatch
+    const key = h.student_id ?? h.batch_id
+    const list = target.get(key)
+    if (list) list.push(h)
+    else target.set(key, [h])
+  }
   const feeBy = new Map<string, number>()
   for (const p of payments) feeBy.set(p.student_id, (feeBy.get(p.student_id) || 0) + p.amount)
 
   const { names, parents } = await familyOf(client, studentIds)
   const items: Delivery[] = []
   for (const [studentId, name] of names) {
-    const batches = batchesOf.get(studentId) || new Set<string>()
-    const att = attBy.get(studentId) || []
-    const present = att.filter((a) => a.status === 'present' || a.status === 'late').length
-    const myHw = homework.filter((h) => (h.student_id ? h.student_id === studentId : batches.has(h.batch_id)))
-    const done = myHw.filter((h) => submitted.has(`${h.id}:${studentId}`)).length
+    const batches = batchesOf.get(studentId)
+    const att = attBy.get(studentId) ?? []
+    let present = 0
+    for (const a of att) if (a.status === 'present' || a.status === 'late') present++
+    const personalHw = hwByStudent.get(studentId) ?? []
+    let hwTotal = personalHw.length
+    let done = 0
+    for (const h of personalHw) if (submitted.has(`${h.id}:${studentId}`)) done++
+    if (batches) {
+      for (const b of batches) {
+        const batchHw = hwByBatch.get(b)
+        if (!batchHw) continue
+        hwTotal += batchHw.length
+        for (const h of batchHw) if (submitted.has(`${h.id}:${studentId}`)) done++
+      }
+    }
     const myMarks = (marksBy.get(studentId) || []).map((m) => ({ ...m, exam: Array.isArray(m.exams) ? m.exams[0] : m.exams }))
     const fee = feeBy.get(studentId) || 0
     const note = myMarks.find((m) => m.remarks?.trim() && m.remarks !== 'Auto-graded online quiz')?.remarks?.trim()
     const lines = [
       att.length ? `Attendance: ${present}/${att.length} classes (${Math.round((present / att.length) * 100)}%)` : 'Attendance: no classes marked this week',
-      myHw.length ? `Homework: ${done} submitted, ${myHw.length - done} pending` : 'Homework: none due this week',
+      hwTotal ? `Homework: ${done} submitted, ${hwTotal - done} pending` : 'Homework: none due this week',
       myMarks.length ? `Tests: ${myMarks.slice(0, 3).map((m) => `${m.exam?.name || 'Test'} ${m.score}/${m.exam?.total_marks ?? 100}`).join(', ')}` : null,
       `Fees: ${fee > 0 ? `${rupees(fee)} due` : 'Clear (no dues)'}`,
       note ? `Teacher note: "${note.slice(0, 120)}"` : null,

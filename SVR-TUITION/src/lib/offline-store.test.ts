@@ -112,6 +112,19 @@ describe('offline-store', () => {
     expect((await listOfflineQueue()).map((e) => e.id)).toEqual(['b'])
   })
 
+  it('reuses a single IndexedDB connection across operations', async () => {
+    const fake = createFakeIndexedDB()
+    const openSpy = vi.spyOn(fake, 'open')
+    vi.stubGlobal('window', {})
+    vi.stubGlobal('indexedDB', fake)
+
+    await writeOfflineCache('k1', 'v1')
+    await readOfflineCache('k1')
+    await enqueueOfflineRequest({ id: 'q1', ownerId: 'u1', url: '/1', method: 'POST', headers: {}, body: null, credentials: 'include', createdAt: 100 })
+    await listOfflineQueue()
+    expect(openSpy).toHaveBeenCalledTimes(1)
+  })
+
   it('isolates staging IndexedDB name from production', () => {
     const prev = process.env.NEXT_PUBLIC_APP_ENV
     try {

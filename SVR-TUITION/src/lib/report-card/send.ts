@@ -116,18 +116,26 @@ const MISSING_TABLE = /42P01|PGRST205|report_card_sends/
  * resume runs do not re-check the same students. Throws [ReportCardsUnavailableError] when the table is missing.
  */
 export async function alreadyEmailed(db: Db, month: number, year: number, statuses: string[] = ['sent']): Promise<Set<string>> {
-  const { data, error } = await db
-    .from('report_card_sends')
-    .select('student_id')
-    .eq('channel', 'email')
-    .in('status', statuses)
-    .eq('month', month)
-    .eq('year', year)
-  if (error) {
-    if (MISSING_TABLE.test(`${error.code ?? ''} ${error.message ?? ''}`)) throw new ReportCardsUnavailableError()
-    throw new Error(error.message || 'Could not read report card history')
+  const PAGE = 1000
+  const ids = new Set<string>()
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await db
+      .from('report_card_sends')
+      .select('student_id')
+      .eq('channel', 'email')
+      .in('status', statuses)
+      .eq('month', month)
+      .eq('year', year)
+      .order('id')
+      .range(from, from + PAGE - 1)
+    if (error) {
+      if (MISSING_TABLE.test(`${error.code ?? ''} ${error.message ?? ''}`)) throw new ReportCardsUnavailableError()
+      throw new Error(error.message || 'Could not read report card history')
+    }
+    const page = (data ?? []) as Array<{ student_id: string }>
+    for (const r of page) ids.add(r.student_id)
+    if (page.length < PAGE) return ids
   }
-  return new Set(((data ?? []) as Array<{ student_id: string }>).map((r) => r.student_id))
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
