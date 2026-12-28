@@ -67,38 +67,53 @@ export async function GET() {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
-  const { data: enrollments, error: enrollmentError } = await supabase
-    .from('enrollments')
-    .select('batch_id')
-    .eq('student_id', user.id)
-    .eq('is_active', true)
+  // Run the enrollment->batch_tutors lookup and recent-messages scan in parallel after authorization.
+  const [batchTutorsResult, messagesResult] = await Promise.all([
+    (async () => {
+      const { data: enrollments, error: enrollmentError } = await supabase
+        .from('enrollments')
+        .select('batch_id')
+        .eq('student_id', user.id)
+        .eq('is_active', true)
 
-  if (enrollmentError) {
-    return NextResponse.json({ error: enrollmentError.message }, { status: 500 })
+      if (enrollmentError) {
+        return { tutorIds: [] as string[], error: enrollmentError }
+      }
+
+      const batchIds = [...new Set((enrollments || []).map((row: { batch_id: string }) => row.batch_id))]
+      if (batchIds.length === 0) {
+        return { tutorIds: [] as string[], error: null }
+      }
+
+      const { data: batchTutors, error: batchTutorError } = await supabase
+        .from('batch_tutors')
+        .select('tutor_id')
+        .in('batch_id', batchIds)
+
+      if (batchTutorError) {
+        return { tutorIds: [] as string[], error: batchTutorError }
+      }
+
+      return {
+        tutorIds: [...new Set((batchTutors || []).map((row: { tutor_id: string }) => row.tutor_id))],
+        error: null,
+      }
+    })(),
+    supabase
+      .from('messages')
+      .select('sender_id, receiver_id')
+      .or(`sender_id.eq.${user.id},receiver_id.eq.${user.id}`)
+      .order('created_at', { ascending: false })
+      .limit(200),
+  ])
+
+  if (batchTutorsResult.error) {
+    return NextResponse.json({ error: batchTutorsResult.error.message }, { status: 500 })
   }
 
-  const batchIds = [...new Set((enrollments || []).map((row: { batch_id: string }) => row.batch_id))]
-  let tutorIds: string[] = []
-  if (batchIds.length > 0) {
-    const { data: batchTutors, error: batchTutorError } = await supabase
-      .from('batch_tutors')
-      .select('tutor_id')
-      .in('batch_id', batchIds)
-
-    if (batchTutorError) {
-      return NextResponse.json({ error: batchTutorError.message }, { status: 500 })
-    }
-    tutorIds = [...new Set((batchTutors || []).map((row: { tutor_id: string }) => row.tutor_id))]
-  }
-
-  const { data: recentMessages } = await supabase
-    .from('messages')
-    .select('sender_id, receiver_id')
-    .or(`sender_id.eq.${user.id},receiver_id.eq.${user.id}`)
-    .order('created_at', { ascending: false })
-    .limit(200)
+  const tutorIds = batchTutorsResult.tutorIds
   const peerIdsFromChat = new Set<string>()
-  for (const m of recentMessages || []) {
+  for (const m of messagesResult.data || []) {
     const other = m.sender_id === user.id ? m.receiver_id : m.sender_id
     if (other && other !== user.id) peerIdsFromChat.add(other)
   }
