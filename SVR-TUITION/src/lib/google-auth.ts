@@ -1,4 +1,4 @@
-import { google } from 'googleapis'
+import { JWT, OAuth2Client } from 'google-auth-library'
 import { getConfiguredSpreadsheetId } from './google-config'
 import { isStaging, isStagingGoogleSyncEnabled, StagingConfigurationError } from '@/lib/staging-guard'
 
@@ -24,7 +24,7 @@ export function getGoogleAuth(scopes: string[]) {
     throw new Error('Google credentials not configured. Set GOOGLE_SERVICE_ACCOUNT_EMAIL and GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY in .env.local')
   }
 
-  return new google.auth.JWT({
+  return new JWT({
     email,
     key,
     scopes,
@@ -58,7 +58,7 @@ function getGoogleDriveOAuthAuth(scopes: string[]) {
     )
   }
 
-  const oauth2Client = new google.auth.OAuth2(clientId, clientSecret, redirectUri)
+  const oauth2Client = new OAuth2Client(clientId, clientSecret, redirectUri)
   oauth2Client.setCredentials({
     refresh_token: refreshToken,
     scope: scopes.join(' '),

@@ -1,4 +1,4 @@
-import { google, drive_v3 } from 'googleapis'
+import { drive as googleDrive, type drive_v3 } from '@googleapis/drive'
 import { Readable } from 'stream'
 import {
   getGoogleAuth,
@@ -25,12 +25,12 @@ const SHARED_DRIVE_FILE_OPTIONS = {
 
 function getDriveClient(): drive_v3.Drive {
   const auth = getGoogleDriveAuth(DRIVE_SCOPES)
-  return google.drive({ version: 'v3', auth })
+  return googleDrive({ version: 'v3', auth })
 }
 
 function getDriveClientWithServiceAccount(): drive_v3.Drive {
   const auth = getGoogleAuth(DRIVE_SCOPES)
-  return google.drive({ version: 'v3', auth })
+  return googleDrive({ version: 'v3', auth })
 }
 
 function isOAuthAuthError(error: unknown): boolean {

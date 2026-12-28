@@ -1,4 +1,4 @@
-import { google, sheets_v4 } from 'googleapis'
+import { sheets as googleSheets, type sheets_v4 } from '@googleapis/sheets'
 import { getGoogleAuth } from './google-auth'
 import { getConfiguredSpreadsheetId } from './google-config'
 
@@ -8,7 +8,7 @@ export type SheetRow = (string | number | boolean | null)[]
 
 function getSheetsClient(): sheets_v4.Sheets {
   const auth = getGoogleAuth(SHEETS_SCOPES)
-  return google.sheets({ version: 'v4', auth })
+  return googleSheets({ version: 'v4', auth })
 }
 
 function getSpreadsheetId(): string {

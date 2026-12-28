@@ -1,6 +1,7 @@
 import nextEnv from '@next/env'
 import { createClient } from '@supabase/supabase-js'
-import { google } from 'googleapis'
+import { sheets as googleSheets } from '@googleapis/sheets'
+import { JWT } from 'google-auth-library'
 
 const { loadEnvConfig } = nextEnv
 loadEnvConfig(process.cwd())
@@ -125,12 +126,12 @@ async function checkGoogleSheets() {
   }
 
   try {
-    const auth = new google.auth.JWT({
+    const auth = new JWT({
       email,
       key,
       scopes: ['https://www.googleapis.com/auth/spreadsheets'],
     })
-    const sheets = google.sheets({ version: 'v4', auth })
+    const sheets = googleSheets({ version: 'v4', auth })
     const res = await withTimeout(
       sheets.spreadsheets.get({
         spreadsheetId,
