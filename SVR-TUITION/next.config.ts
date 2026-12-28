@@ -201,8 +201,14 @@ const nextConfig: NextConfig = {
     optimizePackageImports: ['lucide-react', 'date-fns', 'framer-motion', 'recharts'],
   },
 
+  // Ensure bundled report-card Noto fonts are traced into serverless functions that build PDFs.
+  outputFileTracingIncludes: {
+    '/api/report-cards/**': ['./src/lib/report-card/fonts/**/*'],
+    '/api/cron/weekly-report': ['./src/lib/report-card/fonts/**/*'],
+  },
+
   // Increase body size limit for Google Drive file uploads (25MB)
-  serverExternalPackages: [],
+  serverExternalPackages: ['fontkit'],
 };
 
 export default nextConfig;

@@ -1,4 +1,27 @@
-import { PDFDocument, PDFFont, PDFImage, PDFPage, StandardFonts, rgb, type RGB } from 'pdf-lib'
+import fs from 'node:fs'
+import path from 'node:path'
+import * as fontkit from 'fontkit'
+import {
+  PDFDict,
+  PDFDocument,
+  PDFFont,
+  PDFHexString,
+  PDFImage,
+  PDFName,
+  PDFNumber,
+  PDFOperator,
+  PDFOperatorNames,
+  PDFPage,
+  StandardFonts,
+  beginText,
+  endText,
+  popGraphicsState,
+  pushGraphicsState,
+  rgb,
+  setFontAndSize,
+  setTextMatrix,
+  type RGB,
+} from 'pdf-lib'
 import { lateArrivalsLabel, type ReportCardData } from './data'
 import { SVR_LOGO_JPEG_BASE64 } from './logo'
 
@@ -43,7 +66,253 @@ export function pdfSafe(text: string): string {
   return text.replace(/₹/g, 'Rs.').replace(/[^\x20-\x7E\xA0-\xFF–—‘’“”•…]/g, '?')
 }
 
-const rupees = (paise: number) => `Rs. ${(paise / 100).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`
+/**
+ * Keeps Latin-1, common typographic marks, ₹ (U+20B9), and Tamil (U+0B80–U+0BFF + ZWJ/ZWNJ).
+ * Strips control chars, emoji, and other unsupported symbols so standard report fonts never render stray glyphs.
+ */
+export function unicodeSafe(text: string): string {
+  return text.replace(/[^\x20-\x7E\xA0-\xFF–—‘’“”•…₹\u0B80-\u0BFF\u200C\u200D]/g, '')
+}
+
+const TAMIL_RUN_CHECK = /[\u0B80-\u0BFF]/
+const isTamilCode = (code: number) => (code >= 0x0b80 && code <= 0x0bff) || code === 0x200c || code === 0x200d
+
+type ScriptRun = { text: string; tamil: boolean }
+
+function splitScriptRuns(text: string): ScriptRun[] {
+  const runs: ScriptRun[] = []
+  let cur = ''
+  let curTamil: boolean | null = null
+  for (const ch of text) {
+    const t = isTamilCode(ch.codePointAt(0) ?? 0)
+    if (curTamil === null) {
+      curTamil = t
+      cur = ch
+    } else if (t === curTamil) {
+      cur += ch
+    } else {
+      runs.push({ text: cur, tamil: curTamil })
+      curTamil = t
+      cur = ch
+    }
+  }
+  if (cur) runs.push({ text: cur, tamil: curTamil ?? false })
+  return runs
+}
+
+type FontPair = { latin: PDFFont; tamil: PDFFont | null }
+type RawGlyph = { id: number }
+type RawFont = {
+  unitsPerEm: number
+  layout: (text: string) => {
+    glyphs: RawGlyph[]
+    positions: Array<{ xAdvance: number; xOffset: number; yOffset: number }>
+  }
+}
+type SubsetEmbedder = {
+  font?: RawFont
+  subset?: { includeGlyph: (glyph: RawGlyph) => number }
+  glyphs?: RawGlyph[]
+  glyphIdMap?: Map<number, number>
+  glyphCache?: { invalidate: () => void }
+  glyphId?: (glyph: RawGlyph) => number
+  encodeText?: (text: string) => unknown
+}
+
+function createSubsettableFontkit() {
+  return {
+    ...fontkit,
+    create(data: Uint8Array, postscriptName?: string) {
+      const font = fontkit.create(data, postscriptName) as unknown as { createSubset: () => { encode: () => Uint8Array; encodeStream?: () => unknown } }
+      const origCreateSubset = font.createSubset.bind(font)
+      // pdf-lib 1.17 expects fontkit v1's subset.encodeStream(), while fontkit v3 exposes synchronous subset.encode().
+      font.createSubset = () => {
+        const sub = origCreateSubset()
+        if (typeof sub.encodeStream !== 'function' && typeof sub.encode === 'function') {
+          sub.encodeStream = () => {
+            const handlers: Record<string, Array<(arg?: unknown) => void>> = {}
+            const emitter = {
+              on(ev: string, fn: (arg?: unknown) => void) {
+                ;(handlers[ev] ||= []).push(fn)
+                return emitter
+              },
+            }
+            queueMicrotask(() => {
+              try {
+                const bytes = sub.encode()
+                for (const fn of handlers.data ?? []) fn(bytes)
+                for (const fn of handlers.end ?? []) fn()
+              } catch (err) {
+                for (const fn of handlers.error ?? []) fn(err)
+              }
+            })
+            return emitter
+          }
+        }
+        return sub
+      }
+      return font
+    },
+  }
+}
+const subsettableFontkit = createSubsettableFontkit()
+
+function toUtf16BeHex(text: string): string {
+  // PDF ActualText requires a UTF-16BE BOM (FEFF) so copy/paste preserves logical Tamil vowel order.
+  let hex = 'FEFF'
+  for (let i = 0; i < text.length; i++) {
+    hex += text.charCodeAt(i).toString(16).padStart(4, '0').toUpperCase()
+  }
+  return hex
+}
+
+function getEmbedder(font: PDFFont): SubsetEmbedder | undefined {
+  return (font as unknown as { embedder?: SubsetEmbedder }).embedder
+}
+
+/**
+ * Verifies the pdf-lib CustomFontSubsetEmbedder internals required by our fontkit v3 shaping + subsetting adapter.
+ * Throws a descriptive error if an upgrade changes any expected field.
+ */
+export function assertSubsetAdapter(font: PDFFont): void {
+  const e = getEmbedder(font)
+  const missing: string[] = []
+  if (typeof e?.font?.layout !== 'function') missing.push('embedder.font.layout')
+  if (typeof e?.subset?.includeGlyph !== 'function') missing.push('embedder.subset.includeGlyph')
+  if (!Array.isArray(e?.glyphs)) missing.push('embedder.glyphs')
+  if (!(e?.glyphIdMap instanceof Map)) missing.push('embedder.glyphIdMap')
+  if (typeof e?.glyphCache?.invalidate !== 'function') missing.push('embedder.glyphCache.invalidate')
+  if (typeof e?.glyphId !== 'function') missing.push('embedder.glyphId')
+  if (missing.length > 0) {
+    throw new Error(`pdf-lib/fontkit subset adapter incompatible: missing ${missing.join(', ')}`)
+  }
+}
+
+function getRawFont(font: PDFFont): RawFont | null {
+  const embedder = getEmbedder(font)
+  return embedder?.font && typeof embedder.font.layout === 'function' ? embedder.font : null
+}
+
+function measureShaped(text: string, size: number, latin: PDFFont, tamil: PDFFont | null): number {
+  if (!getRawFont(latin)) return latin.widthOfTextAtSize(text, size)
+  let total = 0
+  for (const run of splitScriptRuns(text)) {
+    const f = run.tamil && tamil ? tamil : latin
+    const raw = getRawFont(f)
+    if (!raw) {
+      total += f.widthOfTextAtSize(run.text, size)
+      continue
+    }
+    const scale = size / raw.unitsPerEm
+    const layout = raw.layout(run.text)
+    for (const pos of layout.positions) total += pos.xAdvance * scale
+  }
+  return total
+}
+
+const pageFontKeys = new WeakMap<PDFPage, Map<PDFFont, PDFName>>()
+function getPageFontKey(page: PDFPage, font: PDFFont): PDFName {
+  let map = pageFontKeys.get(page)
+  if (!map) {
+    map = new Map()
+    pageFontKeys.set(page, map)
+  }
+  let key = map.get(font)
+  if (!key) {
+    key = page.node.newFontDictionary(font.name, font.ref)
+    map.set(font, key)
+  }
+  return key
+}
+
+function drawShapedText(page: PDFPage, text: string, x: number, y: number, size: number, color: RGB, latin: PDFFont, tamil: PDFFont | null) {
+  if (!text) return
+  if (!getRawFont(latin)) {
+    page.drawText(text, { x, y, size, font: latin, color })
+    return
+  }
+  let cursorX = x
+  for (const run of splitScriptRuns(text)) {
+    const f = run.tamil && tamil ? tamil : latin
+    const raw = getRawFont(f)
+    if (!raw) {
+      page.drawText(run.text, { x: cursorX, y, size, font: f, color })
+      cursorX += f.widthOfTextAtSize(run.text, size)
+      continue
+    }
+    const scale = size / raw.unitsPerEm
+    const layout = raw.layout(run.text)
+    const embedder = getEmbedder(f)
+    const isSubset = Boolean(embedder?.subset && embedder.glyphs && embedder.glyphIdMap && typeof embedder.glyphId === 'function')
+    if (isSubset && embedder?.subset && embedder.glyphs && embedder.glyphIdMap) {
+      for (const glyph of layout.glyphs) {
+        const subId = embedder.subset.includeGlyph(glyph)
+        embedder.glyphs[subId - 1] = glyph
+        embedder.glyphIdMap.set(glyph.id, subId)
+      }
+      embedder.glyphCache?.invalidate()
+    } else {
+      embedder?.encodeText?.(run.text)
+    }
+    const fontKey = getPageFontKey(page, f)
+    const ops: PDFOperator[] = []
+    if (run.tamil) {
+      const props = PDFDict.withContext(page.doc.context)
+      props.set(PDFName.of('ActualText'), PDFHexString.of(toUtf16BeHex(run.text)))
+      ops.push(
+        PDFOperator.of(PDFOperatorNames.BeginMarkedContentSequence, [
+          PDFName.of('Span'),
+          props as unknown as NonNullable<Parameters<typeof PDFOperator.of>[1]>[number],
+        ])
+      )
+    }
+    ops.push(
+      pushGraphicsState(),
+      beginText(),
+      PDFOperator.of(PDFOperatorNames.NonStrokingColorRgb, [PDFNumber.of(color.red), PDFNumber.of(color.green), PDFNumber.of(color.blue)]),
+      setFontAndSize(fontKey, size),
+    )
+    for (let i = 0; i < layout.glyphs.length; i++) {
+      const glyph = layout.glyphs[i]
+      const pos = layout.positions[i]
+      const gid = isSubset && embedder?.glyphId ? embedder.glyphId(glyph) : glyph.id
+      ops.push(
+        setTextMatrix(1, 0, 0, 1, cursorX + pos.xOffset * scale, y + pos.yOffset * scale),
+        PDFOperator.of(PDFOperatorNames.ShowText, [PDFHexString.of(gid.toString(16).padStart(4, '0').toUpperCase())])
+      )
+      cursorX += pos.xAdvance * scale
+    }
+    ops.push(endText(), popGraphicsState())
+    if (run.tamil) ops.push(PDFOperator.of(PDFOperatorNames.EndMarkedContent))
+    page.pushOperators(...ops)
+  }
+}
+
+type FontBytesBundle = {
+  regular: Buffer
+  bold: Buffer
+  tamilRegular: Buffer
+  tamilBold: Buffer
+}
+let cachedFonts: FontBytesBundle | null | undefined
+function getReportFonts(): FontBytesBundle | null {
+  if (cachedFonts !== undefined) return cachedFonts
+  try {
+    const dir = path.join(process.cwd(), 'src', 'lib', 'report-card', 'fonts')
+    cachedFonts = {
+      regular: fs.readFileSync(path.join(dir, 'NotoSans-Regular.ttf')),
+      bold: fs.readFileSync(path.join(dir, 'NotoSans-Bold.ttf')),
+      tamilRegular: fs.readFileSync(path.join(dir, 'NotoSansTamil-Regular.ttf')),
+      tamilBold: fs.readFileSync(path.join(dir, 'NotoSansTamil-Bold.ttf')),
+    }
+  } catch {
+    cachedFonts = null
+  }
+  return cachedFonts
+}
+
+const rupees = (paise: number, unicode: boolean) =>
+  `${unicode ? '₹' : 'Rs.'} ${(paise / 100).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`
 const num = (v: number | null) => (v == null ? '-' : Number.isInteger(v) ? String(v) : v.toFixed(1))
 const pctText = (v: number | null | undefined) => (v == null ? '-' : `${v}%`)
 const ddmmm = (iso: string) => {
@@ -73,6 +342,14 @@ function roundRect(page: PDFPage, x: number, y: number, w: number, h: number, r:
   page.drawSvgPath(path, { x, y, color: opts.fill, borderColor: opts.border, borderWidth: opts.border ? (opts.borderWidth ?? 0.8) : undefined })
 }
 
+const graphemeSegmenter = typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
+  ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+  : null
+function splitGraphemes(s: string): string[] {
+  if (!graphemeSegmenter) return Array.from(s)
+  return Array.from(graphemeSegmenter.segment(s), (seg) => seg.segment)
+}
+
 class Writer {
   page!: PDFPage
   y = 0
@@ -81,9 +358,26 @@ class Writer {
     private doc: PDFDocument,
     public regular: PDFFont,
     public bold: PDFFont,
-    private continuation: string
+    private continuation: string,
+    public readonly unicode: boolean,
+    public readonly tamilRegular: PDFFont | null,
+    public readonly tamilBold: PDFFont | null
   ) {
     this.newPage()
+  }
+
+  private sanitize(t: string): string {
+    return this.unicode ? unicodeSafe(t) : pdfSafe(t)
+  }
+
+  private pairFor(font: PDFFont): FontPair {
+    return font === this.bold ? { latin: this.bold, tamil: this.tamilBold } : { latin: this.regular, tamil: this.tamilRegular }
+  }
+
+  width(t: string, size: number, font: PDFFont = this.regular): number {
+    const s = this.sanitize(t)
+    const pair = this.pairFor(font)
+    return measureShaped(s, size, pair.latin, pair.tamil)
   }
 
   newPage() {
@@ -106,47 +400,54 @@ class Writer {
   }
 
   fit(t: string, size: number, font: PDFFont, maxWidth?: number): string {
-    const s = pdfSafe(t)
-    if (!maxWidth || s.length <= 1 || font.widthOfTextAtSize(s, size) <= maxWidth) return s
-    // Binary search matches the exact prefix length of trimming 2 chars + '…' (O(log n) font measurements).
-    const ellW = font.widthOfTextAtSize('…', size)
+    const s = this.sanitize(t)
+    const pair = this.pairFor(font)
+    if (!maxWidth || s.length <= 1 || measureShaped(s, size, pair.latin, pair.tamil) <= maxWidth) return s
+    // Split on grapheme clusters so Tamil base consonants and combining marks are never torn apart during truncation.
+    const chars = splitGraphemes(s)
+    const ellW = measureShaped('…', size, pair.latin, pair.tamil)
     let lo = 0
-    let hi = s.length - 1
+    let hi = chars.length - 1
     while (lo < hi) {
       const mid = (lo + hi + 1) >> 1
-      if (font.widthOfTextAtSize(s.slice(0, mid), size) + ellW <= maxWidth) lo = mid
+      if (measureShaped(chars.slice(0, mid).join(''), size, pair.latin, pair.tamil) + ellW <= maxWidth) lo = mid
       else hi = mid - 1
     }
-    return lo <= 0 ? s.slice(0, 1) : s.slice(0, lo) + '…'
+    return lo <= 0 ? chars[0] : chars.slice(0, lo).join('') + '…'
   }
 
   text(t: string, x: number, size: number, opts: { font?: PDFFont; color?: RGB; y?: number; maxWidth?: number } = {}) {
     const font = opts.font ?? this.regular
-    this.page.drawText(this.fit(t, size, font, opts.maxWidth), { x, y: opts.y ?? this.y, size, font, color: opts.color ?? C.ink })
+    const pair = this.pairFor(font)
+    const s = this.fit(t, size, font, opts.maxWidth)
+    drawShapedText(this.page, s, x, opts.y ?? this.y, size, opts.color ?? C.ink, pair.latin, pair.tamil)
   }
 
   textRight(t: string, right: number, size: number, opts: { font?: PDFFont; color?: RGB; y?: number; maxWidth?: number } = {}) {
     const font = opts.font ?? this.regular
+    const pair = this.pairFor(font)
     const s = this.fit(t, size, font, opts.maxWidth)
-    this.page.drawText(s, { x: right - font.widthOfTextAtSize(s, size), y: opts.y ?? this.y, size, font, color: opts.color ?? C.ink })
+    drawShapedText(this.page, s, right - measureShaped(s, size, pair.latin, pair.tamil), opts.y ?? this.y, size, opts.color ?? C.ink, pair.latin, pair.tamil)
   }
 
   textCenter(t: string, cx: number, size: number, opts: { font?: PDFFont; color?: RGB; y: number; maxWidth?: number }) {
     const font = opts.font ?? this.regular
+    const pair = this.pairFor(font)
     const s = this.fit(t, size, font, opts.maxWidth)
-    this.page.drawText(s, { x: cx - font.widthOfTextAtSize(s, size) / 2, y: opts.y, size, font, color: opts.color ?? C.ink })
+    drawShapedText(this.page, s, cx - measureShaped(s, size, pair.latin, pair.tamil) / 2, opts.y, size, opts.color ?? C.ink, pair.latin, pair.tamil)
   }
 
   /** Word-wrapped lines of [t] within [width]. */
   wrap(t: string, size: number, width: number, font = this.regular): string[] {
+    const pair = this.pairFor(font)
     const lines: string[] = []
-    for (const para of pdfSafe(t).split(/\n+/)) {
+    for (const para of this.sanitize(t).split(/\n+/)) {
       let line = ''
-      for (const w of para.split(/\s+/).filter(Boolean)) {
-        const next = line ? `${line} ${w}` : w
-        if (line && font.widthOfTextAtSize(next, size) > width) {
+      for (const word of para.split(/\s+/).filter(Boolean)) {
+        const next = line ? `${line} ${word}` : word
+        if (line && measureShaped(next, size, pair.latin, pair.tamil) > width) {
           lines.push(line)
-          line = w
+          line = word
         } else line = next
       }
       if (line) lines.push(line)
@@ -160,7 +461,7 @@ class Writer {
     this.y -= 7
     this.page.drawRectangle({ x: M, y: this.y - 2, width: 3, height: 12, color: C.gold })
     this.text(t.toUpperCase(), M + 9, 10, { font: this.bold, color: C.ink })
-    this.page.drawLine({ start: { x: M + 9 + this.bold.widthOfTextAtSize(t.toUpperCase(), 10) + 8, y: this.y + 3 }, end: { x: W - M, y: this.y + 3 }, thickness: 0.5, color: C.line })
+    this.page.drawLine({ start: { x: M + 9 + this.width(t.toUpperCase(), 10, this.bold) + 8, y: this.y + 3 }, end: { x: W - M, y: this.y + 3 }, thickness: 0.5, color: C.line })
     this.y -= 13
   }
 
@@ -175,28 +476,72 @@ class Writer {
   }
 }
 
-let cachedLogoBytes: Buffer | null = null
-function getLogoBytes(): Buffer {
-  if (!cachedLogoBytes) cachedLogoBytes = Buffer.from(SVR_LOGO_JPEG_BASE64, 'base64')
+let cachedLogoBytes: Uint8Array | null = null
+function getLogoBytes(): Uint8Array {
+  if (!cachedLogoBytes) {
+    const buf = Buffer.from(SVR_LOGO_JPEG_BASE64, 'base64')
+    // Copy out of Node's pooled Buffer so byteOffset is 0 (pdf-lib's JpegEmbedder reads bytes.buffer directly).
+    const copy = new Uint8Array(buf.byteLength)
+    copy.set(buf)
+    cachedLogoBytes = copy
+  }
   return cachedLogoBytes
 }
 
 /** A4 monthly report card for one student. */
 export async function buildReportCardPdf(d: ReportCardData, generatedOn = new Date()): Promise<Uint8Array> {
   const doc = await PDFDocument.create()
-  doc.setTitle(pdfSafe(`${d.studentName} - Report Card ${d.monthLabel}`))
+  const fontBytes = getReportFonts()
+  const hasTamil =
+    TAMIL_RUN_CHECK.test(d.studentName) ||
+    d.batchNames.some((b) => TAMIL_RUN_CHECK.test(b)) ||
+    d.assessments.some((a) => TAMIL_RUN_CHECK.test(a.name)) ||
+    d.remarks.some((r) => TAMIL_RUN_CHECK.test(r)) ||
+    TAMIL_RUN_CHECK.test(d.summary)
+
+  let unicode = false
+  let regular: PDFFont
+  let bold: PDFFont
+  let tamilRegular: PDFFont | null = null
+  let tamilBold: PDFFont | null = null
+  if (fontBytes) {
+    try {
+      doc.registerFontkit(subsettableFontkit as unknown as Parameters<typeof doc.registerFontkit>[0])
+      // Subset via fontkit v3 encodeStream() adapter so PDFs stay small, fast, and preserve clean /ToUnicode CMaps.
+      regular = await doc.embedFont(fontBytes.regular, { subset: true })
+      bold = await doc.embedFont(fontBytes.bold, { subset: true })
+      assertSubsetAdapter(regular)
+      assertSubsetAdapter(bold)
+      if (hasTamil) {
+        tamilRegular = await doc.embedFont(fontBytes.tamilRegular, { subset: true })
+        tamilBold = await doc.embedFont(fontBytes.tamilBold, { subset: true })
+        assertSubsetAdapter(tamilRegular)
+        assertSubsetAdapter(tamilBold)
+      }
+      unicode = true
+    } catch (err) {
+      console.error('[report-card/pdf] Falling back to Helvetica:', err)
+      tamilRegular = null
+      tamilBold = null
+      regular = await doc.embedFont(StandardFonts.Helvetica)
+      bold = await doc.embedFont(StandardFonts.HelveticaBold)
+    }
+  } else {
+    regular = await doc.embedFont(StandardFonts.Helvetica)
+    bold = await doc.embedFont(StandardFonts.HelveticaBold)
+  }
+
+  doc.setTitle((unicode ? unicodeSafe : pdfSafe)(`${d.studentName} - Report Card ${d.monthLabel}`))
   doc.setAuthor('SVR Tuition')
-  doc.setSubject(pdfSafe(`Monthly progress report - ${d.monthLabel}`))
+  doc.setSubject((unicode ? unicodeSafe : pdfSafe)(`Monthly progress report - ${d.monthLabel}`))
   doc.setCreator('SVR Tuition')
-  const regular = await doc.embedFont(StandardFonts.Helvetica)
-  const bold = await doc.embedFont(StandardFonts.HelveticaBold)
   let logo: PDFImage | null = null
   try {
     logo = await doc.embedJpg(getLogoBytes())
   } catch {
     logo = null // a broken asset must never stop the report card
   }
-  const w = new Writer(doc, regular, bold, `${d.studentName} · ${d.monthLabel}`)
+  const w = new Writer(doc, regular, bold, `${d.studentName} · ${d.monthLabel}`, unicode, tamilRegular, tamilBold)
   const p = () => w.page
 
   // ── Header band ───────────────────────────────────────────────────────────────────────────────────────
@@ -257,7 +602,7 @@ export async function buildReportCardPdf(d: ReportCardData, generatedOn = new Da
     {
       label: 'FEE',
       value: d.fee.status === 'pending' ? 'Pending' : d.fee.label,
-      sub: [d.fee.status === 'pending' ? 'Awaiting approval' : null, d.fee.amountPaise ? rupees(d.fee.amountPaise) : null, d.fee.method, d.fee.paidAt ? ddmmm(d.fee.paidAt) : null].filter(Boolean).join(' · ') || d.monthLabel,
+      sub: [d.fee.status === 'pending' ? 'Awaiting approval' : null, d.fee.amountPaise ? rupees(d.fee.amountPaise, unicode) : null, d.fee.method, d.fee.paidAt ? ddmmm(d.fee.paidAt) : null].filter(Boolean).join(' · ') || d.monthLabel,
       color: feeColor(d.fee.status),
     },
   ]
@@ -425,17 +770,13 @@ export async function buildReportCardPdf(d: ReportCardData, generatedOn = new Da
 
   // ── Footer on every page ─────────────────────────────────────────────────────────────────────────────
   const pages = doc.getPages()
+  const footerNote = (unicode ? unicodeSafe : pdfSafe)(`SVR Tuition  ·  Computer-generated report  ·  ${reportNumber(d)}  ·  Generated ${dateIST(generatedOn)}`)
   pages.forEach((pg, i) => {
     pg.drawLine({ start: { x: M, y: M + 14 }, end: { x: W - M, y: M + 14 }, thickness: 0.5, color: C.line })
-    pg.drawText(pdfSafe(`SVR Tuition  ·  Computer-generated report  ·  ${reportNumber(d)}  ·  Generated ${dateIST(generatedOn)}`), {
-      x: M,
-      y: M,
-      size: 7.5,
-      font: regular,
-      color: C.muted,
-    })
+    drawShapedText(pg, footerNote, M, M, 7.5, C.muted, regular, tamilRegular)
     const label = `Page ${i + 1} of ${pages.length}`
-    pg.drawText(label, { x: W - M - regular.widthOfTextAtSize(label, 7.5), y: M, size: 7.5, font: regular, color: C.muted })
+    const labelW = measureShaped(label, 7.5, regular, tamilRegular)
+    drawShapedText(pg, label, W - M - labelW, M, 7.5, C.muted, regular, tamilRegular)
   })
 
   return doc.save()
