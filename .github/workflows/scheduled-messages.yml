@@ -17,6 +17,7 @@ concurrency:
 
 jobs:
   run:
+    if: github.repository == 'svrtuitionofficial/SVR-Tuition'
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:

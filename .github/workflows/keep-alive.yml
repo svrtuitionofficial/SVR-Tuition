@@ -8,6 +8,7 @@ on:
 
 jobs:
   ping:
+    if: github.repository == 'svrtuitionofficial/SVR-Tuition'
     runs-on: ubuntu-latest
     steps:
       - name: Ping Supabase API
